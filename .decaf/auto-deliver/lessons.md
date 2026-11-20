@@ -139,3 +139,27 @@
 ## dotlens-xs35 — active solution race (2026-11-20)
 - An acceptance rule that names only the race it fixes ("the auto-load stays inactive after an explicit request") left the unload path order-dependent; two review rounds each found one more interleaving. For activation/ownership races, brief the implementer to make every outcome independent of completion order and to check each pre-existing fallback (unload, reload) against that, not just the listed interleavings.
 - A fake loader the test completes by hand made 29 interleaving tests deterministic and fast; three reruns each stayed 29/29.
+
+## dotlens-3wnq — record ToString reads (2026-11-20)
+- A "lean wide" over-approximation still went three review rounds, each finding a family of flows the shape table missed (method groups and delegate variance, generic types in source, inheritance of type-parameter marks). For "can a value reach X" rules, brief the flow families up front: conversions, delegates, generic type and method parameters, inheritance, reflection-created instances.
+
+## Compiler-inserted calls — 56s0, l4ju (2026-11-20)
+- Adding references that Roslyn misses also means deciding which of Roslyn's own implicit references to keep: matching new sites against the whole find-references cascade listed every foreach in the solution for any Dispose. Decide the matching rule (the searched member's hierarchy plus receiver dispatch) before the scan, and apply it to Roslyn's implicit results too, or the answers mix two rules.
+- Receiver-dispatch rules need generics enumerated on both sides: the implementation's type parameters, the calling code's type parameters, variance, arrays of type parameters. Each side cost one review or verifier round.
+
+## dotlens-ou0x — dispatch-aware override calls (2026-11-20)
+- Reusing the receiver-dispatch filter built for 56s0 made this a one-review fix (one Medium, tuple elements); building it once as a shared rule paid off within the same day.
+
+## dotlens-ar54 — record equality reads (2026-11-20)
+- An exact-set fixture test can pass for the wrong reason when another rule (formatting) already keeps the member used; a seed-disable pass (turn off each rule once, see which test fails) exposed eight blind records. Ask for it whenever two rules can mark the same member used.
+- An operator-refined nib with the rule and the hard trade-off decided went through one review round with fixes and one confirming re-review.
+
+## dotlens-e8cv — no-API implicit calls (2026-11-20)
+- Name-based gates for very common member names (Add, Create, ==) cost real time in find_unused_code (~15% on DotLens.slnx); measure on the repo's own solution before and after, and gate on the type's role, then re-check the role gate for inherited and extension members, which the verifier caught.
+
+## Formatters and dynamic — 3wxk, r1yq (2026-11-20)
+- "Which method runs" questions (inherited formatters, re-overrides, new-slot ToString, interface implementations overridden in derived classes) took two review rounds to pin; brief the runtime-dispatch table (implementation, nearest override, re-implementation, new slots) up front for any rule about which override a call reaches.
+
+## ot9m, 130f (2026-11-20)
+- A reviewer's "not found anywhere" claim filed as a bug was half wrong; brief the implementer to reproduce every form first and report what already works, which kept the change to the real gap.
+- Speculative binds over synthesized syntax that copies user code must find their own nodes by annotation; a .Single() over descendants crashed every search the shape covered.
