@@ -4,7 +4,7 @@ namespace DotLens.Tools.Analysis;
 
 internal sealed partial class UsageAnalysis
 {
-   private RecordSiteIndex? _recordSiteIndex;
+   private SiteIndex? _siteIndex;
 
    /// <summary>
    /// A way that code starts code that the compiler generates for a record.
@@ -33,27 +33,46 @@ internal sealed partial class UsageAnalysis
    private readonly record struct RecordSite(RecordEntry Entry, ITypeSymbol Target, ITypeParameterSymbol? Through = null);
 
    /// <summary>
-   /// The referrers of the sites that start an entry, keyed by the entry and <see cref="SymbolKey"/> of the record or
-   /// interface, and the members that an entry reads whose types mention a record or interface, keyed the same way.
+   /// The sites of the solution that the analysis finds in one scan of its code.
    /// </summary>
-   private sealed record RecordSiteIndex(
+   /// <param name="Sites">
+   /// The referrers of the sites that start an entry, keyed by the entry and <see cref="SymbolKey"/> of the record or
+   /// interface.
+   /// </param>
+   /// <param name="Holders">
+   /// The members that an entry reads whose types mention a record or interface, keyed the same way.
+   /// </param>
+   /// <param name="Formats">
+   /// The referrers of the sites that format a value, keyed by each key that <see cref="FormatKeys"/> finds in the
+   /// value's type. The index keeps the keys of <see cref="GetFormatterKeysAsync"/>.
+   /// </param>
+   /// <param name="DynamicUses">
+   /// The sites that use a member on a dynamic value, keyed by the kind of use and the name it matches, see
+   /// <see cref="GetDynamicUses"/>.
+   /// </param>
+   private sealed record SiteIndex(
       Dictionary<(RecordEntry Entry, string Target), List<ISymbol?>> Sites,
-      Dictionary<(RecordEntry Entry, string Target), List<ISymbol>> Holders);
+      Dictionary<(RecordEntry Entry, string Target), List<ISymbol>> Holders,
+      Dictionary<string, List<ISymbol?>> Formats,
+      Dictionary<(DynamicUseKind Kind, string Name), List<DynamicSite>> DynamicUses);
 
    /// <summary>
-   /// Returns the sites of the solution that start an entry on a record, found in one scan of its code.
+   /// Returns the sites of the solution, found in one scan of its code.
    /// </summary>
    /// <remarks>
    /// A generic type in source starts an entry on its type parameter when its code starts the entry on a value of the type
    /// parameter, or hands the type parameter on to a generic type that starts it. A record that is a type argument for such
    /// a type parameter starts the entry where code uses the constructed type.
    /// </remarks>
-   private async Task<RecordSiteIndex> GetRecordSiteIndexAsync(CancellationToken cancellationToken)
+   private async Task<SiteIndex> GetSiteIndexAsync(CancellationToken cancellationToken)
    {
-      if (_recordSiteIndex is { } known)
+      if (_siteIndex is { } known)
          return known;
 
-      var index = new RecordSiteIndex([], []);
+      var index = new SiteIndex([], [], [], []);
+      await FillDerivedRecordsAsync(cancellationToken);
+      var formatted = await GetFormatterKeysAsync(cancellationToken);
+      var supplied = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
       var startedTypeParameters = new HashSet<(RecordEntry Entry, string TypeParameter)>();
       var typeParameterFlows = new HashSet<(RecordEntry Entry, string Target, string Through)>();
       var recordFlows = new List<(RecordEntry Entry, string Record, string Through, List<ISymbol?> Referrers)>();
@@ -68,6 +87,9 @@ internal sealed partial class UsageAnalysis
             typeParameterFlows.Add((RecordEntry.Format, target, through));
             typeParameterFlows.Add((RecordEntry.Equality, target, through));
          }
+
+         foreach (var (parameter, argument) in types.SelectMany(GetInheritedTypeArgumentSupplies))
+            Supply(parameter, argument);
 
          foreach (var record in types.Where(type => type.IsRecord))
          {
@@ -102,27 +124,47 @@ internal sealed partial class UsageAnalysis
 
             var root = await model.SyntaxTree.GetRootAsync(cancellationToken);
             var referrersAt = new Dictionary<TextSpan, List<ISymbol?>>();
-            foreach (var (site, span) in FindRecordSites(model, root, cancellationToken))
+            foreach (var operation in FindOperations(model, root, cancellationToken))
             {
-               var through = site.Through is { } parameter ? TypeParameterKey(parameter) : null;
-               switch (site.Target)
+               var span = operation.Syntax.Span;
+               foreach (var site in GetRecordSites(operation, cancellationToken))
                {
-                  case ITypeParameterSymbol target when TypeParameterKey(target) is { } targetKey:
-                     if (site.Through is null)
-                        startedTypeParameters.Add((site.Entry, targetKey));
-                     else if (through is not null)
-                        typeParameterFlows.Add((site.Entry, targetKey, through));
-                     break;
-                  case INamedTypeSymbol record when SymbolKey(record) is { } recordKey:
-                     if (!referrersAt.TryGetValue(span, out var referrers))
-                        referrersAt[span] = referrers = GetReferrersAt(model, root, span, cancellationToken);
-
-                     if (site.Through is null)
-                        AddRange(index.Sites, (site.Entry, recordKey), referrers);
-                     else if (through is not null)
-                        recordFlows.Add((site.Entry, recordKey, through, referrers));
-                     break;
+                  var through = site.Through is { } parameter ? TypeParameterKey(parameter) : null;
+                  switch (site.Target)
+                  {
+                     case ITypeParameterSymbol target when TypeParameterKey(target) is { } targetKey:
+                        if (site.Through is null)
+                           startedTypeParameters.Add((site.Entry, targetKey));
+                        else if (through is not null)
+                           typeParameterFlows.Add((site.Entry, targetKey, through));
+                        break;
+                     case INamedTypeSymbol record when SymbolKey(record) is { } recordKey:
+                        if (site.Through is null)
+                           AddRange(index.Sites, (site.Entry, recordKey), ReferrersAt(span));
+                        else if (through is not null)
+                           recordFlows.Add((site.Entry, recordKey, through, ReferrersAt(span)));
+                        break;
+                  }
                }
+
+               foreach (var key in GetFormattedTypes(operation).SelectMany(FormatKeys).Where(IsIndexedFormat).Distinct())
+                  AddRange(index.Formats, key, ReferrersAt(span));
+
+               foreach (var (parameter, argument) in GetTypeArgumentSupplies(operation))
+                  Supply(parameter, argument);
+
+               foreach (var use in GetDynamicUses(operation))
+               {
+                  var site = new DynamicSite(use.Arguments, use.TypeArguments, ReferrersAt(span));
+                  AddRange(index.DynamicUses, (use.Kind, use.Name), [site]);
+               }
+            }
+
+            List<ISymbol?> ReferrersAt(TextSpan span)
+            {
+               if (!referrersAt.TryGetValue(span, out var referrers))
+                  referrersAt[span] = referrers = GetReferrersAt(model, root, span, cancellationToken);
+               return referrers;
             }
          }
       }
@@ -139,8 +181,23 @@ internal sealed partial class UsageAnalysis
       foreach (var (entry, record, _, referrers) in recordFlows.Where(flow => startedTypeParameters.Contains((flow.Entry, flow.Through))))
          AddRange(index.Sites, (entry, record), referrers);
 
-      _recordSiteIndex = index;
+      ResolveTypeParameterFormats(index.Formats, supplied, formatted);
+
+      _siteIndex = index;
       return index;
+
+      bool IsIndexedFormat(string key) =>
+         formatted.Contains(key) || key.StartsWith(TypeParameterKeyPrefix, StringComparison.Ordinal);
+
+      void Supply(ITypeParameterSymbol parameter, ITypeSymbol argument)
+      {
+         if (FormatTypeParameterKey(parameter) is not { } parameterKey)
+            return;
+
+         if (!supplied.TryGetValue(parameterKey, out var keys))
+            supplied[parameterKey] = keys = new HashSet<string>(StringComparer.Ordinal);
+         keys.UnionWith(FormatKeys(argument));
+      }
 
       void AddHolder(RecordEntry entry, ISymbol member, ITypeSymbol type)
       {
@@ -151,7 +208,8 @@ internal sealed partial class UsageAnalysis
          }
       }
 
-      static void AddRange<TValue>(Dictionary<(RecordEntry, string), List<TValue>> lists, (RecordEntry, string) key, IEnumerable<TValue> values)
+      static void AddRange<TKey, TValue>(Dictionary<TKey, List<TValue>> lists, TKey key, IEnumerable<TValue> values)
+         where TKey : notnull
       {
          if (!lists.TryGetValue(key, out var list))
             lists[key] = list = [];
@@ -194,13 +252,9 @@ internal sealed partial class UsageAnalysis
       parameter.DeclaringType is { } type && SymbolKey(type) is { } key ? $"{key}`{parameter.Ordinal}" : null;
 
    /// <summary>
-   /// Returns the sites in the syntax tree that start an entry on a record, each with the span of the code that holds it.
+   /// Returns each operation in the syntax tree once.
    /// </summary>
-   /// <remarks>
-   /// The value of an escape, see <see cref="GetEscapes"/>, can reach code that formats it or compares it, so an escape
-   /// starts both entries.
-   /// </remarks>
-   private static IEnumerable<(RecordSite Site, TextSpan Span)> FindRecordSites(
+   private static IEnumerable<IOperation> FindOperations(
       SemanticModel model, SyntaxNode root, CancellationToken cancellationToken)
    {
       var visited = new HashSet<IOperation>();
@@ -216,18 +270,7 @@ internal sealed partial class UsageAnalysis
             if (visited.Add(top))
             {
                foreach (var descendant in top.DescendantsAndSelf())
-               {
-                  var escapes = GetEscapes(descendant, cancellationToken).ToList();
-                  IEnumerable<RecordSite> sites =
-                  [
-                     .. Starts(RecordEntry.Format, escapes),
-                     .. Starts(RecordEntry.Equality, escapes),
-                     .. GetPrintSites(descendant),
-                     .. GetEqualitySites(descendant),
-                  ];
-                  foreach (var site in sites)
-                     yield return (site, descendant.Syntax.Span);
-               }
+                  yield return descendant;
             }
 
             // The operation of a type covers only its primary constructor, so its members need their own visit.
@@ -238,6 +281,25 @@ internal sealed partial class UsageAnalysis
          foreach (var child in node.ChildNodes())
             pending.Push(child);
       }
+   }
+
+   /// <summary>
+   /// Returns the sites of the operation that start an entry on a record.
+   /// </summary>
+   /// <remarks>
+   /// The value of an escape, see <see cref="GetEscapes"/>, can reach code that formats it or compares it, so an escape
+   /// starts both entries.
+   /// </remarks>
+   private static IEnumerable<RecordSite> GetRecordSites(IOperation operation, CancellationToken cancellationToken)
+   {
+      var escapes = GetEscapes(operation, cancellationToken).ToList();
+      return
+      [
+         .. Starts(RecordEntry.Format, escapes),
+         .. Starts(RecordEntry.Equality, escapes),
+         .. GetPrintSites(operation),
+         .. GetEqualitySites(operation),
+      ];
    }
 
    /// <summary>

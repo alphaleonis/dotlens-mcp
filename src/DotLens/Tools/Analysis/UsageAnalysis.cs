@@ -266,6 +266,9 @@ internal sealed partial class UsageAnalysis
    /// <see cref="GetGeneratedDeconstructReadersAsync"/>. A member that a record's generated printing reads also has the
    /// code that formats such a record, see <see cref="GetFormattingReferrersAsync"/>, and a member that its generated
    /// equality reads has the code that compares or hashes such a record, see <see cref="GetEqualityReferrersAsync"/>.
+   /// A hand-written ToString has the code that formats a value that can hold an instance of its type, see
+   /// <see cref="GetFormatterReferrersAsync"/>. A member also has the code that uses a member of its name on a dynamic
+   /// value, see <see cref="GetDynamicReferrersAsync"/>.
    /// </remarks>
    private async Task<IReadOnlyList<ISymbol?>> GetReferrersAsync(ISymbol symbol, CancellationToken cancellationToken)
    {
@@ -319,6 +322,12 @@ internal sealed partial class UsageAnalysis
 
       foreach (var formatter in await GetFormattingReferrersAsync(symbol, cancellationToken))
          Add(formatter);
+
+      foreach (var formatter in await GetFormatterReferrersAsync(symbol, cancellationToken))
+         Add(formatter);
+
+      foreach (var caller in await GetDynamicReferrersAsync(symbol, cancellationToken))
+         Add(caller);
 
       foreach (var comparer in await GetEqualityReferrersAsync(symbol, cancellationToken))
          Add(comparer);

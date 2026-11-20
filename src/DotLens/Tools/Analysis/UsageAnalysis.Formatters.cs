@@ -1,0 +1,564 @@
+using Microsoft.CodeAnalysis.FindSymbols;
+using Microsoft.CodeAnalysis.Operations;
+
+namespace DotLens.Tools.Analysis;
+
+internal sealed partial class UsageAnalysis
+{
+   private const string ObjectKey = "T:System.Object";
+
+   private const string TypeParameterKeyPrefix = "TP:";
+
+   private readonly Dictionary<ISymbol, HashSet<string>> _formatterKeys = new(SymbolEqualityComparer.Default);
+
+   /// <summary>
+   /// The records of the solution, by <see cref="SymbolKey"/> of each record they derive from, for
+   /// <see cref="FormatKeys"/>. <see cref="GetSiteIndexAsync"/> fills it before its scan.
+   /// </summary>
+   private readonly Dictionary<string, List<INamedTypeSymbol>> _derivedRecords = new(StringComparer.Ordinal);
+
+   /// <summary>
+   /// The interfaces whose members code outside the solution calls to format a value, with the names of those members.
+   /// </summary>
+   private static readonly (string Interface, string Member)[] FormattingInterfaceMembers =
+   [
+      ("System.IFormattable", WellKnownMemberNames.ObjectToString),
+      ("System.ISpanFormattable", "TryFormat"),
+      ("System.IUtf8SpanFormattable", "TryFormat"),
+   ];
+
+   /// <summary>
+   /// Returns the symbols whose code formats a value that can be an instance of the hand-written formatter's type, with
+   /// null for code that belongs to no symbol.
+   /// </summary>
+   /// <remarks>
+   /// A format of a value runs the formatter of the value's runtime type, which can run this formatter when the value's
+   /// type can hold the formatter's type or a type that inherits the formatter, see
+   /// <see cref="GetFormatterKeysAsync(IMethodSymbol, CancellationToken)"/>. Reflection or a deserializer can create
+   /// the type without a conversion in source, so every such site counts. A value of type object can hold any instance,
+   /// so a format of an object counts for every hand-written formatter. The sites are those of
+   /// <see cref="GetFormattedTypes"/>, and a site on a type parameter counts for the types that code supplies for it,
+   /// see <see cref="FormatKeys"/>.
+   /// </remarks>
+   private async Task<IReadOnlyList<ISymbol?>> GetFormatterReferrersAsync(ISymbol symbol, CancellationToken cancellationToken)
+   {
+      if (!IsHandWrittenFormatter(symbol) || symbol is not IMethodSymbol formatter)
+         return [];
+
+      var index = await GetSiteIndexAsync(cancellationToken);
+      var referrers = new List<ISymbol?>();
+      foreach (var key in await GetFormatterKeysAsync(formatter, cancellationToken))
+      {
+         if (index.Formats.TryGetValue(key, out var sites))
+            referrers.AddRange(sites);
+      }
+
+      return referrers;
+   }
+
+   /// <summary>
+   /// Returns whether the symbol is a method in source that formats an instance of its type when code outside the
+   /// solution formats the instance, see <see cref="GetFormatters"/>.
+   /// </summary>
+   private static bool IsHandWrittenFormatter(ISymbol symbol) =>
+      symbol is IMethodSymbol { IsImplicitlyDeclared: false, IsStatic: false, ContainingType: { } type } method
+      && GetFormatters(type).Any(formatter => IsSameDefinition(formatter.OriginalDefinition, method.OriginalDefinition));
+
+   /// <summary>
+   /// Returns the methods that a format of an instance of the type runs: the override of object.ToString nearest to the
+   /// type, and the implementation of each member of <see cref="FormattingInterfaceMembers"/> that the type implements.
+   /// </summary>
+   /// <remarks>
+   /// A virtual or abstract implementation runs as its override nearest to the type. A ToString that overrides a
+   /// <c>new virtual</c> ToString does not override object.ToString, so a format does not run it.
+   /// </remarks>
+   private static IEnumerable<IMethodSymbol> GetFormatters(INamedTypeSymbol type)
+   {
+      for (INamedTypeSymbol? current = type; current is not null; current = current.BaseType)
+      {
+         if (current.GetMembers(WellKnownMemberNames.ObjectToString).OfType<IMethodSymbol>()
+            .FirstOrDefault(method => method is { IsStatic: false, IsOverride: true, Parameters.IsEmpty: true } && OverridesObjectToString(method))
+            is { } toString)
+         {
+            yield return toString;
+            break;
+         }
+      }
+
+      foreach (var (interfaceName, memberName) in FormattingInterfaceMembers)
+      {
+         foreach (var implemented in type.AllInterfaces.Where(candidate => candidate.ToDisplayString() == interfaceName))
+         {
+            foreach (var member in implemented.GetMembers(memberName))
+            {
+               if (type.FindImplementationForInterfaceMember(member) is IMethodSymbol implementation)
+                  yield return FindNearestOverride(type, implementation);
+            }
+         }
+      }
+
+      static bool OverridesObjectToString(IMethodSymbol method)
+      {
+         var overridden = method;
+         while (overridden.OverriddenMethod is { } next)
+            overridden = next;
+
+         return overridden.ContainingType.SpecialType == SpecialType.System_Object;
+      }
+   }
+
+   /// <summary>
+   /// Returns the override of the method nearest to the type, or the method itself when the type does not override it.
+   /// </summary>
+   private static IMethodSymbol FindNearestOverride(INamedTypeSymbol type, IMethodSymbol method)
+   {
+      if (method is { IsVirtual: false, IsAbstract: false, IsOverride: false })
+         return method;
+
+      for (INamedTypeSymbol? current = type; current is not null; current = current.BaseType)
+      {
+         if (IsSameDefinition(current.OriginalDefinition, method.ContainingType.OriginalDefinition))
+            return method;
+
+         foreach (var candidate in current.GetMembers(method.Name).OfType<IMethodSymbol>().Where(candidate => candidate.IsOverride))
+         {
+            for (var overridden = candidate.OverriddenMethod; overridden is not null; overridden = overridden.OverriddenMethod)
+            {
+               if (IsSameDefinition(overridden.OriginalDefinition, method.OriginalDefinition))
+                  return candidate;
+            }
+         }
+      }
+
+      return method;
+   }
+
+   /// <summary>
+   /// Returns the keys of the types whose formatted values can be an instance of the type: the type, the types it
+   /// derives from and the interfaces it implements.
+   /// </summary>
+   private static IEnumerable<string> GetFormatterTypeKeys(INamedTypeSymbol type)
+   {
+      for (INamedTypeSymbol? current = type; current is not null; current = current.BaseType)
+      {
+         if (FormatKey(current) is { } key)
+            yield return key;
+      }
+
+      foreach (var implemented in type.AllInterfaces)
+      {
+         if (FormatKey(implemented) is { } key)
+            yield return key;
+      }
+   }
+
+   /// <summary>
+   /// Returns the keys of the types whose values can run the hand-written formatter: the keys of
+   /// <see cref="GetFormatterTypeKeys"/> for the formatter's type and for each type derived from it that inherits the
+   /// formatter, see <see cref="RunsFormatter"/>.
+   /// </summary>
+   private async Task<HashSet<string>> GetFormatterKeysAsync(IMethodSymbol formatter, CancellationToken cancellationToken)
+   {
+      if (_formatterKeys.TryGetValue(formatter, out var known))
+         return known;
+
+      var keys = new HashSet<string>(StringComparer.Ordinal);
+      if (formatter.ContainingType is { } type)
+      {
+         IEnumerable<INamedTypeSymbol> runtimes = type is { TypeKind: TypeKind.Class, IsSealed: false }
+            ? [type, .. await SymbolFinder.FindDerivedClassesAsync(type.OriginalDefinition, _solution, transitive: true, cancellationToken: cancellationToken)]
+            : [type];
+         foreach (var runtime in runtimes.Where(runtime => RunsFormatter(runtime, formatter)))
+            keys.UnionWith(GetFormatterTypeKeys(runtime));
+      }
+
+      _formatterKeys[formatter] = keys;
+      return keys;
+   }
+
+   /// <summary>
+   /// Returns whether a format of an instance of the type runs the formatter, see <see cref="GetFormatters"/>.
+   /// </summary>
+   private static bool RunsFormatter(INamedTypeSymbol runtime, IMethodSymbol formatter) =>
+      GetFormatters(runtime).Any(runs => IsSameDefinition(runs.OriginalDefinition, formatter.OriginalDefinition));
+
+   /// <summary>
+   /// Fills <see cref="_derivedRecords"/> with every record of the solution under each record it derives from.
+   /// </summary>
+   private async Task FillDerivedRecordsAsync(CancellationToken cancellationToken)
+   {
+      foreach (var project in _solution.Projects)
+      {
+         if (!project.SupportsCompilation || await project.GetCompilationAsync(cancellationToken) is not { } compilation)
+            continue;
+
+         foreach (var record in compilation.GetSymbolsWithName(_ => true, SymbolFilter.Type, cancellationToken).OfType<INamedTypeSymbol>().Where(type => type.IsRecord))
+         {
+            foreach (var key in BaseRecords(record).Skip(1).Select(SymbolKey).OfType<string>())
+            {
+               if (!_derivedRecords.TryGetValue(key, out var derived))
+                  _derivedRecords[key] = derived = [];
+               derived.Add(record);
+            }
+         }
+      }
+   }
+
+   /// <summary>
+   /// Returns the keys of <see cref="GetFormatterKeysAsync(IMethodSymbol, CancellationToken)"/> for every hand-written
+   /// formatter of the solution, so the scan indexes only the format sites that can reach one.
+   /// </summary>
+   private async Task<HashSet<string>> GetFormatterKeysAsync(CancellationToken cancellationToken)
+   {
+      var keys = new HashSet<string>(StringComparer.Ordinal);
+      foreach (var project in _solution.Projects)
+      {
+         if (!project.SupportsCompilation || await project.GetCompilationAsync(cancellationToken) is not { } compilation)
+            continue;
+
+         foreach (var type in compilation.GetSymbolsWithName(_ => true, SymbolFilter.Type, cancellationToken).OfType<INamedTypeSymbol>())
+         {
+            foreach (var formatter in type.GetMembers().Where(IsHandWrittenFormatter).OfType<IMethodSymbol>())
+               keys.UnionWith(await GetFormatterKeysAsync(formatter, cancellationToken));
+         }
+      }
+
+      return keys;
+   }
+
+   /// <summary>
+   /// Returns a key that matches a type in every compilation that sees it: <see cref="SymbolKey"/> for a type in
+   /// source, and the documentation ID for a type from metadata, or null when it has no documentation ID.
+   /// </summary>
+   /// <remarks>
+   /// A type from metadata, such as object, lives in another assembly for each target framework.
+   /// </remarks>
+   private static string? FormatKey(INamedTypeSymbol type) =>
+      type.OriginalDefinition.Locations.Any(location => location.IsInSource)
+         ? SymbolKey(type)
+         : type.OriginalDefinition.GetDocumentationCommentId();
+
+   /// <summary>
+   /// Returns the static types of the values that the operation formats, or hands to code outside the solution that can
+   /// format them.
+   /// </summary>
+   /// <remarks>
+   /// An interpolation formats its value, and a string concatenation each operand. An addition with a dynamic operand
+   /// counts as a concatenation, because the runtime picks the operator. Code outside the solution can format
+   /// a value that it takes as object or dynamic, as a type parameter of a generic method, or in a sequence of those,
+   /// see <see cref="TakesAnyValue"/>. That covers Console.WriteLine, string.Format and the AppendFormatted of an
+   /// interpolated string handler, a property or field that holds such a value, and a delegate for such a method, see
+   /// <see cref="HandedToMethodGroup"/>. A dynamic call hands its arguments, and a dynamic member or indexer the value
+   /// assigned to it, to code that only the runtime picks. A value counts as the type it has before the conversions
+   /// that the operation applies.
+   /// </remarks>
+   private static IEnumerable<ITypeSymbol> GetFormattedTypes(IOperation operation)
+   {
+      if (operation is IDelegateCreationOperation { Target: IMethodReferenceOperation group, Type: INamedTypeSymbol { DelegateInvokeMethod: { } invoke } }
+         && IsOutsideSolution(group.Method))
+      {
+         return HandedToMethodGroup(group, invoke);
+      }
+
+      IEnumerable<IOperation> values = operation switch
+      {
+         IInterpolationOperation interpolation => [interpolation.Expression],
+         IBinaryOperation { OperatorKind: BinaryOperatorKind.Add, OperatorMethod: null } binary
+            when MayConcatenate(binary.LeftOperand) || MayConcatenate(binary.RightOperand) => [binary.LeftOperand, binary.RightOperand],
+         ICompoundAssignmentOperation { OperatorKind: BinaryOperatorKind.Add, OperatorMethod: null } concatenation
+            when MayConcatenate(concatenation.Target) || MayConcatenate(concatenation.Value) => [concatenation.Value],
+         IArgumentOperation { Parameter: { } parameter } argument
+            when IsOutsideSolution(parameter.ContainingSymbol) && TakesAnyValue(parameter.OriginalDefinition.Type) =>
+            argument.ArgumentKind is ArgumentKind.ParamArray or ArgumentKind.ParamCollection ? Elements(argument.Value) : [argument.Value],
+         ISimpleAssignmentOperation { Target: IMemberReferenceOperation { Member: IPropertySymbol or IFieldSymbol } target } assignment
+            when IsOutsideSolution(target.Member) && TakesAnyValue(MemberType(target.Member.OriginalDefinition)) => [assignment.Value],
+         ISimpleAssignmentOperation { Target: IDynamicMemberReferenceOperation or IDynamicIndexerAccessOperation } assignment => [assignment.Value],
+         IDynamicInvocationOperation invocation => invocation.Arguments,
+         IDynamicObjectCreationOperation creation => creation.Arguments,
+         IDynamicIndexerAccessOperation indexer => indexer.Arguments,
+         _ => [],
+      };
+
+      return values.Select(value => Unconverted(value).Type).OfType<ITypeSymbol>();
+
+      static bool MayConcatenate(IOperation operand) =>
+         operand.Type is { SpecialType: SpecialType.System_String } or { TypeKind: TypeKind.Dynamic };
+
+      static IEnumerable<IOperation> Elements(IOperation value) => value switch
+      {
+         IArrayCreationOperation { Initializer: { } initializer } => initializer.ElementValues,
+         ICollectionExpressionOperation collection => collection.Elements,
+         _ => [value],
+      };
+
+      static ITypeSymbol? MemberType(ISymbol member) => member switch
+      {
+         IPropertySymbol property => property.Type,
+         IFieldSymbol field => field.Type,
+         _ => null,
+      };
+   }
+
+   /// <summary>
+   /// Returns the types of the values that a delegate hands to the parameters of a method group outside the solution
+   /// that take any value, see <see cref="TakesAnyValue"/>, and the type of an extension method's receiver when its
+   /// parameter takes any value.
+   /// </summary>
+   /// <remarks>
+   /// The parameters match as in <see cref="MethodGroupEscapes"/>.
+   /// </remarks>
+   private static IEnumerable<ITypeSymbol> HandedToMethodGroup(IMethodReferenceOperation group, IMethodSymbol invoke)
+   {
+      var method = group.Method;
+      var offset = 0;
+      if (method.IsExtensionMethod && group.Instance is { } receiver)
+      {
+         var receiverParameter = (method.ReducedFrom ?? method).Parameters.FirstOrDefault();
+         if (TakesAnyValue(receiverParameter?.OriginalDefinition.Type) && Unconverted(receiver).Type is { } receiverType)
+            yield return receiverType;
+
+         offset = method.ReducedFrom is null ? 1 : 0;
+      }
+
+      for (var i = 0; i < invoke.Parameters.Length && i + offset < method.Parameters.Length; i++)
+      {
+         if (TakesAnyValue(method.Parameters[i + offset].OriginalDefinition.Type))
+            yield return invoke.Parameters[i].Type;
+      }
+   }
+
+   /// <summary>
+   /// Returns the operation that a chain of conversions that are not user-defined starts from.
+   /// </summary>
+   private static IOperation Unconverted(IOperation value)
+   {
+      while (value is IConversionOperation { Conversion.IsUserDefined: false } conversion)
+         value = conversion.Operand;
+
+      return value;
+   }
+
+   private static bool IsOutsideSolution(ISymbol symbol)
+   {
+      var definition = symbol is IMethodSymbol { ReducedFrom: { } reduced } ? reduced : symbol.OriginalDefinition;
+      return !definition.Locations.Any(location => location.IsInSource);
+   }
+
+   /// <summary>
+   /// Returns whether a parameter or member of the type takes a value of any type: object, dynamic or a type parameter
+   /// of a generic method, or an array, span or sequence of such values.
+   /// </summary>
+   private static bool TakesAnyValue(ITypeSymbol? type) => type switch
+   {
+      { SpecialType: SpecialType.System_Object } or { TypeKind: TypeKind.Dynamic } => true,
+      ITypeParameterSymbol { TypeParameterKind: TypeParameterKind.Method } => true,
+      IArrayTypeSymbol array => TakesAnyValue(array.ElementType),
+      INamedTypeSymbol { TypeArguments: [var element] } named => IsSequence(named) && TakesAnyValue(element),
+      _ => false,
+   };
+
+   private static bool IsSequence(INamedTypeSymbol type) =>
+      type.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T
+      || type.OriginalDefinition.ToDisplayString() is "System.ReadOnlySpan<T>" or "System.Span<T>";
+
+   /// <summary>
+   /// Returns the keys, see <see cref="FormatKey"/>, of the types whose values a format of a value of the type can
+   /// format.
+   /// </summary>
+   /// <remarks>
+   /// A value of the type holds values of its type arguments, array elements and the properties of an anonymous type,
+   /// and a record with a generated ToString formats its printed members. The code that formats such a value, such as
+   /// the ToString of a tuple, can format those values too. Dynamic counts as object. A type parameter counts as its
+   /// constraint types. A type parameter without them has a key of its own, see <see cref="FormatTypeParameterKey"/>,
+   /// that stands for the type arguments that code supplies for it, see <see cref="ResolveTypeParameterFormats"/>. It
+   /// also counts as object when code outside the analysis can supply any type for it.
+   /// </remarks>
+   private IEnumerable<string> FormatKeys(ITypeSymbol type)
+   {
+      var visited = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
+      var pending = new Stack<ITypeSymbol>([type]);
+      while (pending.TryPop(out var current))
+      {
+         if (!visited.Add(current))
+            continue;
+
+         switch (current)
+         {
+            case { TypeKind: TypeKind.Dynamic }:
+               yield return ObjectKey;
+               break;
+            case ITypeParameterSymbol parameter:
+               foreach (var constraint in parameter.ConstraintTypes)
+                  pending.Push(constraint);
+
+               if (parameter.ConstraintTypes.IsEmpty)
+               {
+                  var parameterKey = FormatTypeParameterKey(parameter);
+                  if (parameterKey is not null)
+                     yield return parameterKey;
+
+                  var definition = (parameter.ReducedFrom ?? parameter).OriginalDefinition;
+                  if (parameterKey is null || IsOpen(definition.DeclaringMethod ?? (ISymbol?)definition.DeclaringType ?? definition))
+                     yield return ObjectKey;
+               }
+
+               break;
+            case IArrayTypeSymbol array:
+               pending.Push(array.ElementType);
+               break;
+            case INamedTypeSymbol named:
+               if (FormatKey(named) is { } key)
+                  yield return key;
+
+               for (INamedTypeSymbol? holder = named; holder is not null; holder = holder.ContainingType)
+               {
+                  foreach (var argument in holder.TypeArguments)
+                     pending.Push(argument);
+               }
+
+               if (named.IsAnonymousType)
+               {
+                  foreach (var property in named.GetMembers().OfType<IPropertySymbol>())
+                     pending.Push(property.Type);
+               }
+
+               if (named.IsRecord)
+               {
+                  var derived = SymbolKey(named.OriginalDefinition) is { } recordKey ? _derivedRecords.GetValueOrDefault(recordKey) ?? [] : [];
+                  foreach (var record in derived.Prepend(named).Where(HasGeneratedToString))
+                  {
+                     foreach (var printed in GetPrintedByPrintMembers(record))
+                     {
+                        if (printed is IPropertySymbol { Type: var propertyType })
+                           pending.Push(propertyType);
+                        else if (printed is IFieldSymbol { Type: var fieldType })
+                           pending.Push(fieldType);
+                     }
+                  }
+               }
+
+               break;
+         }
+      }
+   }
+
+   /// <summary>
+   /// Returns the key that the formats of a value of the type parameter have before
+   /// <see cref="ResolveTypeParameterFormats"/>, or null when its method or type has no documentation ID.
+   /// </summary>
+   private static string? FormatTypeParameterKey(ITypeParameterSymbol parameter)
+   {
+      var definition = (parameter.ReducedFrom ?? parameter).OriginalDefinition;
+      var owner = definition.DeclaringMethod ?? (ISymbol?)definition.DeclaringType;
+      return owner is not null && SymbolKey(owner) is { } key ? $"{TypeParameterKeyPrefix}{key}`{definition.Ordinal}" : null;
+   }
+
+   /// <summary>
+   /// Returns the type arguments that the operation supplies for the type parameters of generic methods and types in
+   /// source: those of a called or referenced method, and those of the type, and its containing types, of a called,
+   /// referenced or created member.
+   /// </summary>
+   private static IEnumerable<(ITypeParameterSymbol Parameter, ITypeSymbol Argument)> GetTypeArgumentSupplies(IOperation operation)
+   {
+      var (method, type) = operation switch
+      {
+         IInvocationOperation invocation => (invocation.TargetMethod, invocation.TargetMethod.ContainingType),
+         IMethodReferenceOperation reference => (reference.Method, reference.Method.ContainingType),
+         IMemberReferenceOperation reference => ((IMethodSymbol?)null, reference.Member.ContainingType),
+         IObjectCreationOperation { Type: INamedTypeSymbol created } => (null, created),
+         _ => (null, null),
+      };
+
+      IEnumerable<(ITypeParameterSymbol Parameter, ITypeSymbol Argument)> supplies = method is null ? [] : method.TypeParameters.Zip(method.TypeArguments);
+      for (var current = type; current is not null; current = current.ContainingType)
+         supplies = supplies.Concat(current.TypeParameters.Zip(current.TypeArguments));
+
+      return supplies.Where(supply =>
+         !SymbolEqualityComparer.Default.Equals(supply.Parameter, supply.Argument)
+         && supply.Parameter.OriginalDefinition.Locations.Any(location => location.IsInSource));
+   }
+
+   /// <summary>
+   /// Returns the pairs of type parameters in source through which the type's code and the code of its base types,
+   /// interfaces and the generic methods it overrides or implements hand values to each other, and the type arguments
+   /// that the type supplies to its base types and interfaces.
+   /// </summary>
+   /// <remarks>
+   /// Code that calls a member of a base type or interface reaches the type's code when the type derives from it or
+   /// implements it, as a decorator registered as an open generic type does. The base type's code runs on the values of
+   /// the type too.
+   /// </remarks>
+   private static IEnumerable<(ITypeParameterSymbol Parameter, ITypeSymbol Argument)> GetInheritedTypeArgumentSupplies(INamedTypeSymbol type)
+   {
+      var supertypes = new List<INamedTypeSymbol>(type.AllInterfaces);
+      for (var current = type.BaseType; current is not null; current = current.BaseType)
+         supertypes.Add(current);
+
+      foreach (var supertype in supertypes.Where(supertype => supertype.OriginalDefinition.Locations.Any(location => location.IsInSource)))
+      {
+         foreach (var (parameter, argument) in supertype.OriginalDefinition.TypeParameters.Zip(supertype.TypeArguments))
+         {
+            yield return (parameter, argument);
+            if (argument is ITypeParameterSymbol handedOn)
+               yield return (handedOn, parameter);
+         }
+      }
+
+      foreach (var method in type.GetMembers().OfType<IMethodSymbol>().Where(method => method.TypeParameters.Length > 0))
+      {
+         IEnumerable<IMethodSymbol> dispatched = [.. method.ExplicitInterfaceImplementations];
+         if (method.OverriddenMethod is { } overridden)
+            dispatched = dispatched.Append(overridden);
+
+         dispatched = dispatched.Concat(type.AllInterfaces
+            .SelectMany(implemented => implemented.GetMembers(method.Name).OfType<IMethodSymbol>())
+            .Where(member => SymbolEqualityComparer.Default.Equals(type.FindImplementationForInterfaceMember(member), method)));
+
+         foreach (var baseMethod in dispatched.Select(baseMethod => baseMethod.OriginalDefinition).Where(baseMethod => baseMethod.TypeParameters.Length == method.TypeParameters.Length))
+         {
+            foreach (var (parameter, baseParameter) in method.TypeParameters.Zip(baseMethod.TypeParameters))
+            {
+               yield return (parameter, baseParameter);
+               yield return (baseParameter, parameter);
+            }
+         }
+      }
+   }
+
+   /// <summary>
+   /// Adds the referrers of the formats that each type parameter key of the index holds to the keys of the types that
+   /// code supplies for the type parameter, and removes the type parameter keys.
+   /// </summary>
+   /// <param name="formats">The referrers of the format sites, by key, as <see cref="SiteIndex.Formats"/> holds
+   /// them.</param>
+   /// <param name="supplied">The keys of <see cref="FormatKeys"/> of the type arguments that code supplies for each
+   /// type parameter, by the type parameter's key.</param>
+   /// <param name="formatted">The keys that the index keeps, see <see cref="GetFormatterKeysAsync"/>.</param>
+   private static void ResolveTypeParameterFormats(
+      Dictionary<string, List<ISymbol?>> formats, Dictionary<string, HashSet<string>> supplied, HashSet<string> formatted)
+   {
+      foreach (var (parameterKey, referrers) in formats.Where(entry => entry.Key.StartsWith(TypeParameterKeyPrefix, StringComparison.Ordinal)).ToList())
+      {
+         formats.Remove(parameterKey);
+         var visited = new HashSet<string>(StringComparer.Ordinal) { parameterKey };
+         var pending = new Queue<string>([parameterKey]);
+         while (pending.TryDequeue(out var current))
+         {
+            foreach (var key in supplied.GetValueOrDefault(current) ?? [])
+            {
+               if (!visited.Add(key))
+                  continue;
+
+               if (key.StartsWith(TypeParameterKeyPrefix, StringComparison.Ordinal))
+                  pending.Enqueue(key);
+               else if (formatted.Contains(key))
+               {
+                  if (!formats.TryGetValue(key, out var sites))
+                     formats[key] = sites = [];
+                  sites.AddRange(referrers);
+               }
+            }
+         }
+      }
+   }
+}

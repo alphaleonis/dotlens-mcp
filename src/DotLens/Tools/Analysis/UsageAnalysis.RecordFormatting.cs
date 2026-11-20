@@ -23,7 +23,7 @@ internal sealed partial class UsageAnalysis
       if (!IsPrintedMember(symbol) && !IsHandWrittenPrintMembers(symbol))
          return [];
 
-      var index = await GetRecordSiteIndexAsync(cancellationToken);
+      var index = await GetSiteIndexAsync(cancellationToken);
       var referrers = new List<ISymbol?>();
       var visited = new HashSet<ISymbol>(SymbolEqualityComparer.Default) { symbol };
       var pending = new Queue<ISymbol>([symbol]);

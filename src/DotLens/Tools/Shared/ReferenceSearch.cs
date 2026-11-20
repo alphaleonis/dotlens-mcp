@@ -394,15 +394,16 @@ internal static class ReferenceSearch
    /// </summary>
    /// <remarks>
    /// A type parameter on either side matches any type that meets its constraints, as generic code can run with any
-   /// such type argument. The types can come from different compilations, so their declarations and display names
-   /// compare.
+   /// such type argument. A dynamic destination holds any value, as object does. The types can come from different
+   /// compilations, so their declarations and display names compare.
    /// </remarks>
    private static bool IsAssignableTo(ITypeSymbol source, ITypeSymbol destination)
    {
       if (destination is ITypeParameterSymbol parameter)
          return MeetsConstraints(source, parameter);
 
-      if (destination.SpecialType == SpecialType.System_Object || IsSameType(source, destination))
+      if (destination is { SpecialType: SpecialType.System_Object } or { TypeKind: TypeKind.Dynamic }
+         || IsSameType(source, destination))
          return true;
 
       if (source is not INamedTypeSymbol named || destination is not INamedTypeSymbol target)
