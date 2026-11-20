@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Fixed
 
 - `find_unused_code` counts reads through deconstruction: a positional pattern, a deconstruction assignment or a `foreach` that deconstructs uses the `Deconstruct` it calls, and a record's generated `Deconstruct` reads its positional properties. `find_references` and `analyze_method` list the `Deconstruct` call of a positional pattern.
+- `find_unused_code` counts the reads of a record's generated `ToString` where code formats the record: an interpolation, a concatenation, a `ToString` call, a conversion to `object`, an interface, a base record or `dynamic`, a method group or delegate that hands it to such a parameter, a type argument of a generic method, a generic type whose code formats its type parameter, or a record that prints it. Formatting a base record or an interface counts for the records that derive from it or implement it, and a generic interface or base type counts as formatting its type parameter when a type that implements or derives from it does. A record that travels only as its own type keeps its unread members reported, and a hand-written `ToString` or `PrintMembers` prints only what its source reads.
 
 ## v1.1.0
 

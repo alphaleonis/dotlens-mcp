@@ -13,7 +13,7 @@ namespace DotLens.Tools.Analysis;
 /// <see cref="IsCalledWithoutReferenceAsync"/>, or code that callers outside the analysis can reach, see
 /// <see cref="IsOpen"/>.
 /// </remarks>
-internal sealed class UsageAnalysis
+internal sealed partial class UsageAnalysis
 {
    private const string ModuleInitializerAttributeName = "System.Runtime.CompilerServices.ModuleInitializerAttribute";
    private const string InternalsVisibleToAttributeName = "System.Runtime.CompilerServices.InternalsVisibleToAttribute";
@@ -262,7 +262,8 @@ internal sealed class UsageAnalysis
    /// <c>typeof</c> and as a type argument.
    /// A member that a data source attribute names in a string also has the attribute's owner.
    /// A property also has the generated record Deconstruct methods that read it, see
-   /// <see cref="GetGeneratedDeconstructReadersAsync"/>.
+   /// <see cref="GetGeneratedDeconstructReadersAsync"/>. A member that a record's generated printing reads also has the
+   /// code that formats such a record, see <see cref="GetFormattingReferrersAsync"/>.
    /// </remarks>
    private async Task<IReadOnlyList<ISymbol?>> GetReferrersAsync(ISymbol symbol, CancellationToken cancellationToken)
    {
@@ -314,6 +315,9 @@ internal sealed class UsageAnalysis
             Add(deconstruct);
       }
 
+      foreach (var formatter in await GetFormattingReferrersAsync(symbol, cancellationToken))
+         Add(formatter);
+
       _referrers[symbol] = referrers;
       return referrers;
 
@@ -339,6 +343,17 @@ internal sealed class UsageAnalysis
       if (property is not { IsStatic: false, IsIndexer: false, ContainingType: { IsRecord: true } record })
          return [];
 
+      return (await GetSelfAndDerivedRecordsAsync(record, cancellationToken))
+         .SelectMany(candidate => candidate.GetMembers(WellKnownMemberNames.DeconstructMethodName)
+            .OfType<IMethodSymbol>()
+            .Where(deconstruct => deconstruct.IsImplicitlyDeclared
+               && deconstruct.Parameters.Any(parameter =>
+                  AnalysisHelpers.FindProperty(candidate, parameter.Name) is { } read && IsSameDefinition(read, property))))
+         .ToList();
+   }
+
+   private async Task<IReadOnlyList<INamedTypeSymbol>> GetSelfAndDerivedRecordsAsync(INamedTypeSymbol record, CancellationToken cancellationToken)
+   {
       if (!_selfAndDerivedRecords.TryGetValue(record, out var records))
       {
          records = record is { TypeKind: TypeKind.Class, IsSealed: false }
@@ -347,13 +362,7 @@ internal sealed class UsageAnalysis
          _selfAndDerivedRecords[record] = records;
       }
 
-      return records
-         .SelectMany(candidate => candidate.GetMembers(WellKnownMemberNames.DeconstructMethodName)
-            .OfType<IMethodSymbol>()
-            .Where(deconstruct => deconstruct.IsImplicitlyDeclared
-               && deconstruct.Parameters.Any(parameter =>
-                  AnalysisHelpers.FindProperty(candidate, parameter.Name) is { } read && IsSameDefinition(read, property))))
-         .ToList();
+      return records;
    }
 
    /// <summary>
@@ -456,7 +465,7 @@ internal sealed class UsageAnalysis
    /// </remarks>
    private async Task<IReadOnlyList<ISymbol>> GetDataSourceOwnersAsync(ISymbol member, CancellationToken cancellationToken)
    {
-      if (DataSourceKey(member) is not { } key
+      if (SymbolKey(member) is not { } key
          || member.ContainingAssembly is not { } assembly
          || _solution.GetProject(assembly, cancellationToken) is not { } project)
       {
@@ -476,7 +485,7 @@ internal sealed class UsageAnalysis
 
    /// <summary>
    /// Returns, for each member that a data source attribute in the project names in a string, the symbols that hold
-   /// such an attribute, keyed by <see cref="DataSourceKey"/>.
+   /// such an attribute, keyed by <see cref="SymbolKey"/>.
    /// </summary>
    private async Task<Dictionary<string, List<ISymbol>>> GetDataSourceIndexAsync(ProjectId projectId, CancellationToken cancellationToken)
    {
@@ -496,7 +505,7 @@ internal sealed class UsageAnalysis
             {
                foreach (var source in FrameworkEntryPoints.GetNamedDataSources(attribute, owner))
                {
-                  if (DataSourceKey(source) is not { } key)
+                  if (SymbolKey(source) is not { } key)
                      continue;
 
                   if (!index.TryGetValue(key, out var owners))
@@ -512,14 +521,14 @@ internal sealed class UsageAnalysis
    }
 
    /// <summary>
-   /// Returns a key that matches a member in every compilation that sees it: its assembly's name and its documentation
+   /// Returns a key that matches a symbol in every compilation that sees it: its assembly's name and its documentation
    /// ID, or null when it has no documentation ID.
    /// </summary>
    /// <remarks>
    /// A project that targets another framework than a project it references sees retargeted copies of its symbols.
    /// </remarks>
-   private static string? DataSourceKey(ISymbol member) =>
-      Normalize(member).OriginalDefinition is var definition
+   private static string? SymbolKey(ISymbol symbol) =>
+      Normalize(symbol).OriginalDefinition is var definition
       && definition.GetDocumentationCommentId() is { } id
       && definition.ContainingAssembly is { } assembly
          ? $"{assembly.Name}|{id}"
@@ -535,22 +544,27 @@ internal sealed class UsageAnalysis
          .Concat(type.GetTypeMembers().Where(nested => nested.IsExtension).SelectMany(block => block.GetMembers()))
          .Where(RoslynHelpers.IsExplicitSourceSymbol);
 
+   /// <inheritdoc cref="GetReferrersAt"/>
+   private static async Task<IEnumerable<ISymbol?>> GetReferrersAtAsync(SourceReference reference, CancellationToken cancellationToken)
+   {
+      if (await reference.Document.GetSemanticModelAsync(cancellationToken) is not { } model)
+         return [null];
+
+      return GetReferrersAt(model, await model.SyntaxTree.GetRootAsync(cancellationToken), reference.Location.SourceSpan, cancellationToken);
+   }
+
    /// <summary>
-   /// Returns the symbols whose code holds the reference: the member, the type when the reference is in a type's
-   /// header, or each field of a field declaration whose shared part holds it.
+   /// Returns the symbols whose code holds the span: the member, the type when the span is in a type's header, or each
+   /// field of a field declaration whose shared part holds it.
    /// </summary>
    /// <returns>The symbols, or null for code that belongs to none.</returns>
    /// <remarks>
    /// Code in a lambda, a local function or an accessor belongs to the member that holds it. The header of an extension
    /// block belongs to the static class that holds the block.
    /// </remarks>
-   private static async Task<IEnumerable<ISymbol?>> GetReferrersAtAsync(SourceReference reference, CancellationToken cancellationToken)
+   private static List<ISymbol?> GetReferrersAt(SemanticModel model, SyntaxNode root, TextSpan span, CancellationToken cancellationToken)
    {
-      if (await reference.Document.GetSemanticModelAsync(cancellationToken) is not { } model)
-         return [null];
-
-      var root = await model.SyntaxTree.GetRootAsync(cancellationToken);
-      var node = root.FindNode(reference.Location.SourceSpan, findInsideTrivia: true, getInnermostNodeForTie: true);
+      var node = root.FindNode(span, findInsideTrivia: true, getInnermostNodeForTie: true);
       foreach (var ancestor in node.AncestorsAndSelf(ascendOutOfTrivia: true))
       {
          switch (ancestor)
