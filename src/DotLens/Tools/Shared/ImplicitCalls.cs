@@ -1,3 +1,6 @@
+using System.Collections.Concurrent;
+using System.Collections.Frozen;
+using System.Runtime.CompilerServices;
 using Microsoft.CodeAnalysis.FlowAnalysis;
 using Microsoft.CodeAnalysis.Operations;
 
@@ -64,6 +67,15 @@ internal enum ImplicitCallShapes
 
    /// <summary>The members of the async method builder that an async method, lambda or local function calls.</summary>
    AsyncMethodBuilder = 1 << 16,
+
+   /// <summary>The instance compound assignment, increment or decrement operator that a compound assignment, ++ or -- calls.</summary>
+   CompoundAssignment = 1 << 17,
+
+   /// <summary>
+   /// The Length or Count, and the GetEnumerator, MoveNext, Current and Dispose, that a spread of a collection expression
+   /// calls on its operand.
+   /// </summary>
+   Spread = 1 << 18,
 }
 
 /// <summary>
@@ -91,6 +103,32 @@ internal static class ImplicitCalls
    private const string InterpolatedStringHandlerAttribute = "System.Runtime.CompilerServices.InterpolatedStringHandlerAttribute";
    private const string AsyncMethodBuilderAttribute = "System.Runtime.CompilerServices.AsyncMethodBuilderAttribute";
    private const string CollectionBuilderAttribute = "System.Runtime.CompilerServices.CollectionBuilderAttribute";
+   private const string InlineArrayAttribute = "System.Runtime.CompilerServices.InlineArrayAttribute";
+
+   // Every search for a member that spreads call reads each spread, and each spread costs a speculative bind.
+   private static readonly ConditionalWeakTable<Compilation, ConcurrentDictionary<SpreadElementSyntax, ImplicitCallSite[]>> SpreadCallsByCompilation = new();
+
+   // The metadata names of the instance compound assignment, increment and decrement operators.
+   private static readonly FrozenSet<string> CompoundAssignmentOperatorNames = FrozenSet.Create(
+      WellKnownMemberNames.AdditionAssignmentOperatorName,
+      WellKnownMemberNames.CheckedAdditionAssignmentOperatorName,
+      WellKnownMemberNames.SubtractionAssignmentOperatorName,
+      WellKnownMemberNames.CheckedSubtractionAssignmentOperatorName,
+      WellKnownMemberNames.MultiplicationAssignmentOperatorName,
+      WellKnownMemberNames.CheckedMultiplicationAssignmentOperatorName,
+      WellKnownMemberNames.DivisionAssignmentOperatorName,
+      WellKnownMemberNames.CheckedDivisionAssignmentOperatorName,
+      WellKnownMemberNames.ModulusAssignmentOperatorName,
+      WellKnownMemberNames.BitwiseAndAssignmentOperatorName,
+      WellKnownMemberNames.BitwiseOrAssignmentOperatorName,
+      WellKnownMemberNames.ExclusiveOrAssignmentOperatorName,
+      WellKnownMemberNames.LeftShiftAssignmentOperatorName,
+      WellKnownMemberNames.RightShiftAssignmentOperatorName,
+      WellKnownMemberNames.UnsignedRightShiftAssignmentOperatorName,
+      WellKnownMemberNames.IncrementAssignmentOperatorName,
+      WellKnownMemberNames.CheckedIncrementAssignmentOperatorName,
+      WellKnownMemberNames.DecrementAssignmentOperatorName,
+      WellKnownMemberNames.CheckedDecrementAssignmentOperatorName);
 
    /// <summary>
    /// Returns the kinds of code that can call <paramref name="symbol"/> without naming it.
@@ -117,7 +155,8 @@ internal static class ImplicitCalls
       {
          ("IsCompleted", _) => ImplicitCallShapes.Await,
          ("Task", _) when IsAsyncMethodBuilder(property.ContainingType) => ImplicitCallShapes.AsyncMethodBuilder,
-         ("Length" or "Count", SpecialType.System_Int32) => ImplicitCallShapes.IndexOrRange | ImplicitCallShapes.ListPattern,
+         ("Length" or "Count", SpecialType.System_Int32) => ImplicitCallShapes.IndexOrRange | ImplicitCallShapes.ListPattern | ImplicitCallShapes.Spread,
+         ("Current", _) => ImplicitCallShapes.Spread,
          _ => ImplicitCallShapes.None,
       },
       _ => ImplicitCallShapes.None,
@@ -125,6 +164,7 @@ internal static class ImplicitCalls
 
    private static ImplicitCallShapes GetPatternShapes(IMethodSymbol method) => GetPatternName(method) switch
    {
+      var name when CompoundAssignmentOperatorNames.Contains(name) => ImplicitCallShapes.CompoundAssignment,
       WellKnownMemberNames.EqualityOperatorName or WellKnownMemberNames.InequalityOperatorName => ImplicitCallShapes.TupleEquality,
       "Add" when CanBeCollection(GetAddReceiver(method)) => ImplicitCallShapes.CollectionExpression,
       "Create" when method is { IsStatic: true, Parameters: [] } && IsAsyncMethodBuilder(method.ContainingType) => ImplicitCallShapes.AsyncMethodBuilder,
@@ -135,7 +175,8 @@ internal static class ImplicitCalls
       "GetAwaiter" or "GetResult" or "OnCompleted" or "UnsafeOnCompleted" => ImplicitCallShapes.Await,
       "GetAsyncEnumerator" or "MoveNextAsync" => ImplicitCallShapes.AsyncForEach,
       "DisposeAsync" => ImplicitCallShapes.AsyncForEach | ImplicitCallShapes.AsyncUsing,
-      "Dispose" => ImplicitCallShapes.ForEachDispose | ImplicitCallShapes.TypeParameterUsing,
+      "Dispose" => ImplicitCallShapes.ForEachDispose | ImplicitCallShapes.TypeParameterUsing | ImplicitCallShapes.Spread,
+      "GetEnumerator" or "MoveNext" => ImplicitCallShapes.Spread,
       "Select" or "SelectMany" or "Where" or "Join" or "GroupJoin" or "OrderBy" or "OrderByDescending" or "ThenBy"
          or "ThenByDescending" or "GroupBy" or "Cast" => ImplicitCallShapes.Query,
       "AppendLiteral" or "AppendFormatted" => ImplicitCallShapes.InterpolatedStringHandler,
@@ -295,8 +336,17 @@ internal static class ImplicitCalls
       RecursivePatternSyntax { PositionalPatternClause: not null } => ImplicitCallShapes.PositionalPattern,
       ParenthesizedVariableDesignationSyntax when IsVarPatternDesignation(node) => ImplicitCallShapes.PositionalPattern,
       AssignmentExpressionSyntax { Left: TupleExpressionSyntax or DeclarationExpressionSyntax } => ImplicitCallShapes.Conversion,
+      AssignmentExpressionSyntax assignment
+         when !assignment.IsKind(SyntaxKind.SimpleAssignmentExpression) && !assignment.IsKind(SyntaxKind.CoalesceAssignmentExpression) =>
+         ImplicitCallShapes.CompoundAssignment,
+      PrefixUnaryExpressionSyntax or PostfixUnaryExpressionSyntax when IsIncrementOrDecrement(node) => ImplicitCallShapes.CompoundAssignment,
+      SpreadElementSyntax => ImplicitCallShapes.Spread,
       _ => ImplicitCallShapes.None,
    };
+
+   private static bool IsIncrementOrDecrement(SyntaxNode node) =>
+      node.IsKind(SyntaxKind.PreIncrementExpression) || node.IsKind(SyntaxKind.PreDecrementExpression)
+      || node.IsKind(SyntaxKind.PostIncrementExpression) || node.IsKind(SyntaxKind.PostDecrementExpression);
 
    /// <summary>
    /// Returns whether the node is a parenthesized designation of a var pattern, at any depth. Each such designation
@@ -535,9 +585,15 @@ internal static class ImplicitCalls
                add.Add(node is RecursivePatternSyntax { PositionalPatternClause: { } clause } ? clause : node, deconstruct, recursive.NarrowedType);
 
             break;
-         case AssignmentExpressionSyntax assignment:
+         case AssignmentExpressionSyntax { Left: TupleExpressionSyntax or DeclarationExpressionSyntax } assignment:
             AddDeconstructionConversions(
                model, model.GetDeconstructionInfo(assignment), assignment.Left, model.GetTypeInfo(assignment.Right, cancellationToken).Type, add);
+            break;
+         case AssignmentExpressionSyntax or PrefixUnaryExpressionSyntax or PostfixUnaryExpressionSyntax:
+            AddCompoundAssignmentCall(model, (ExpressionSyntax)node, add, cancellationToken);
+            break;
+         case SpreadElementSyntax spread:
+            add.Sites.AddRange(SpreadCallsByCompilation.GetOrCreateValue(model.Compilation).GetOrAdd(spread, _ => FindSpreadCalls(model, spread, cancellationToken)));
             break;
          default:
             throw new InvalidOperationException($"Unexpected candidate: {node.Kind()}");
@@ -618,6 +674,121 @@ internal static class ImplicitCalls
          default:
             throw new InvalidOperationException($"Unexpected foreach: {forEach.Kind()}");
       }
+   }
+
+   /// <summary>
+   /// Adds the instance operator that a compound assignment, ++ or -- calls, at its operator token. Find-references
+   /// reports a static operator there itself.
+   /// </summary>
+   private static void AddCompoundAssignmentCall(SemanticModel model, ExpressionSyntax expression, CallSites add, CancellationToken cancellationToken)
+   {
+      var operatorToken = expression switch
+      {
+         AssignmentExpressionSyntax assignment => assignment.OperatorToken,
+         PrefixUnaryExpressionSyntax prefix => prefix.OperatorToken,
+         PostfixUnaryExpressionSyntax postfix => postfix.OperatorToken,
+         _ => throw new InvalidOperationException($"Unexpected compound assignment: {expression.Kind()}"),
+      };
+      var (method, target) = Unwrap(model.GetOperation(expression, cancellationToken), expression) switch
+      {
+         ICompoundAssignmentOperation compound => (compound.OperatorMethod, compound.Target),
+         IIncrementOrDecrementOperation step => (step.OperatorMethod, step.Target),
+         _ => (null, null),
+      };
+      if (method is { IsStatic: false })
+         add.Add(operatorToken, method, target?.Type);
+   }
+
+   /// <summary>
+   /// Returns the members that a spread calls on its operand, at the <c>..</c>: the Length or Count, and the
+   /// GetEnumerator, MoveNext, Current and Dispose of the operand's enumeration.
+   /// </summary>
+   /// <remarks>
+   /// The compiler binds the count and the enumeration for every spread, and lowering picks among them by the target
+   /// type, so each counts as called. It binds the enumeration as a foreach binds its collection, see
+   /// <see href="https://github.com/dotnet/roslyn/blob/1324e1d34a0490454837a22370e75bbaeecffb87/src/Compilers/CSharp/Portable/Binder/Binder_Expressions.cs#L5394-L5458">bindSpreadElement</see>.
+   /// An array is spread by index, without these members.
+   /// </remarks>
+   private static ImplicitCallSite[] FindSpreadCalls(SemanticModel model, SpreadElementSyntax spread, CancellationToken cancellationToken)
+   {
+      var add = new CallSites();
+      if (model.GetTypeInfo(spread.Expression, cancellationToken).Type is not { } operand || operand is IArrayTypeSymbol)
+         return [];
+
+      add.Add(spread.OperatorToken, FindLengthOrCount(model, spread.SpanStart, operand), operand);
+      if (BindSpreadEnumeration(model, spread) is { } info)
+      {
+         var enumerator = info.GetEnumeratorMethod?.ReturnType;
+         add.Add(spread.OperatorToken, info.GetEnumeratorMethod, operand);
+         add.Add(spread.OperatorToken, info.MoveNextMethod, enumerator);
+         add.Add(spread.OperatorToken, info.CurrentProperty, enumerator);
+         add.Add(spread.OperatorToken, info.DisposeMethod, enumerator);
+      }
+
+      return [.. add.Sites];
+   }
+
+   /// <summary>
+   /// Returns the Length or Count property that the compiler binds to count the operand of a spread.
+   /// </summary>
+   /// <returns>The property, or null when the type has neither or its length is a constant, as for an inline array.</returns>
+   /// <remarks>
+   /// The compiler looks up Length, then Count, without extension members, and takes the only member it finds when that
+   /// is an instance property with an accessible getter that returns int by value, see
+   /// <see href="https://github.com/dotnet/roslyn/blob/1324e1d34a0490454837a22370e75bbaeecffb87/src/Compilers/CSharp/Portable/Binder/Binder_Expressions.cs#L11469-L11569">TryBindNonExtensionLengthOrCount</see>.
+   /// </remarks>
+   private static IPropertySymbol? FindLengthOrCount(SemanticModel model, int position, ITypeSymbol type)
+   {
+      if (type.GetAttributes().Any(attribute => attribute.AttributeClass?.ToDisplayString() == InlineArrayAttribute))
+         return null;
+
+      foreach (var name in (ReadOnlySpan<string>)["Length", "Count"])
+      {
+         var found = model.LookupSymbols(position, type, name).Where(symbol => symbol.ContainingType is not { IsExtension: true }).ToList();
+         if (found is [IPropertySymbol { IsStatic: false, RefKind: RefKind.None, Type.SpecialType: SpecialType.System_Int32 } property]
+            && GetOwnOrInheritedGetter(property) is { } getter
+            && model.IsAccessible(position, getter))
+            return property;
+      }
+
+      return null;
+
+      static IMethodSymbol? GetOwnOrInheritedGetter(IPropertySymbol property)
+      {
+         for (IPropertySymbol? current = property; current is not null; current = current.OverriddenProperty)
+         {
+            if (current.GetMethod is { } getter)
+               return getter;
+         }
+
+         return null;
+      }
+   }
+
+   /// <summary>
+   /// Returns the enumeration of a foreach over the operand of the spread, bound at the spread: as a statement in a
+   /// body, or in a lambda in a field or property initializer.
+   /// </summary>
+   /// <returns>The enumeration, or null when neither binds at the spread.</returns>
+   private static ForEachStatementInfo? BindSpreadEnumeration(SemanticModel model, SpreadElementSyntax spread)
+   {
+      // The operand can hold loops of its own, so the annotation tells the synthesized loop apart from them.
+      var marker = new SyntaxAnnotation();
+      var loop = SyntaxFactory.ForEachStatement(
+         SyntaxFactory.IdentifierName("var"),
+         SyntaxFactory.Identifier("element"),
+         Parenthesize(spread.Expression.WithoutTrivia()),
+         SyntaxFactory.Block()).WithAdditionalAnnotations(marker);
+      if (model.TryGetSpeculativeSemanticModel(spread.SpanStart, loop, out var speculative))
+         return speculative.GetForEachStatementInfo(loop);
+
+      var initializer = SyntaxFactory.EqualsValueClause(SyntaxFactory.CastExpression(
+         SyntaxFactory.ParseTypeName("global::System.Action"),
+         SyntaxFactory.ParenthesizedExpression(SyntaxFactory.ParenthesizedLambdaExpression(SyntaxFactory.Block(loop)))));
+      return model.TryGetSpeculativeSemanticModel(spread.SpanStart, initializer, out speculative)
+         && initializer.GetAnnotatedNodes(marker).FirstOrDefault() is ForEachStatementSyntax bound
+         ? speculative.GetForEachStatementInfo(bound)
+         : null;
    }
 
    /// <summary>
@@ -1171,7 +1342,9 @@ internal static class ImplicitCalls
       var tree = type.SyntaxTree;
       var writtenTree = tree.WithRootAndOptions(tree.GetRoot(cancellationToken).ReplaceNode(type, written), tree.Options);
       var writtenModel = model.Compilation.ReplaceSyntaxTree(tree, writtenTree).GetSemanticModel(writtenTree);
-      var node = writtenTree.GetRoot(cancellationToken).GetAnnotatedNodes(marker).Single();
+      if (writtenTree.GetRoot(cancellationToken).GetAnnotatedNodes(marker).FirstOrDefault() is not { } node)
+         return null;
+
       return Unwrap(writtenModel.GetOperation(node, cancellationToken), node) switch
       {
          IConstructorBodyOperation { Initializer: IExpressionStatementOperation { Operation: IInvocationOperation call } } => (writtenModel, call),
@@ -1220,8 +1393,10 @@ internal static class ImplicitCalls
    /// <returns>The method, or null when the element binds to none.</returns>
    private static IMethodSymbol? BindCollectionAdd(SemanticModel model, int position, ITypeSymbol type, ExpressionSyntax element)
    {
-      // An assignment in an initializer would set a member, so it is parenthesized as the element it is.
-      var item = element is AssignmentExpressionSyntax ? SyntaxFactory.ParenthesizedExpression(element) : element;
+      // An assignment in an initializer would set a member, so it is parenthesized as the element it is. The annotation
+      // finds the element whatever initializers it holds.
+      var marker = new SyntaxAnnotation();
+      var item = (element is AssignmentExpressionSyntax ? SyntaxFactory.ParenthesizedExpression(element) : element).WithAdditionalAnnotations(marker);
       var creation = SyntaxFactory.ObjectCreationExpression(
          SyntaxFactory.ParseTypeName(type.WithNullableAnnotation(NullableAnnotation.NotAnnotated).ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)),
          argumentList: null,
@@ -1238,8 +1413,9 @@ internal static class ImplicitCalls
       else
          return null;
 
-      var bound = root.DescendantNodes().OfType<InitializerExpressionSyntax>().First().Expressions[0];
-      return speculative.GetCollectionInitializerSymbolInfo(bound).Symbol as IMethodSymbol;
+      return root.GetAnnotatedNodes(marker).FirstOrDefault() is ExpressionSyntax bound
+         ? speculative.GetCollectionInitializerSymbolInfo(bound).Symbol as IMethodSymbol
+         : null;
    }
 
    /// <summary>

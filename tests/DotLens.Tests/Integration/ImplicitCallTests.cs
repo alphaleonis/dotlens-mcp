@@ -27,6 +27,9 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
    private const string CompilerInsertedSpanMembers = "CompilerInsertedSpanMembers.cs";
    private const string CompilerInsertedImplicitParams = "CompilerInsertedImplicitParams.cs";
    private const string CompilerInsertedInheritedAdd = "CompilerInsertedInheritedAdd.cs";
+   private const string CompilerInsertedOperators = "CompilerInsertedOperators.cs";
+   private const string CompilerInsertedSpreads = "CompilerInsertedSpreads.cs";
+   private const string CompilerInsertedSpreadInitializers = "CompilerInsertedSpreadInitializers.cs";
 
    private readonly ReferenceSearchFixtureWorkspace _fixture;
 
@@ -801,6 +804,12 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
    [InlineData("ReferenceSearchTestProject.BuiltTaskBuilder", "Task", "AsyncMethodBuilder")]
    [InlineData("ReferenceSearchTestProject.BuiltTaskBuilder", "SetResult", "AsyncMethodBuilder")]
    [InlineData("ReferenceSearchTestProject.BuiltValueTaskBuilder`1", "Start", "AsyncMethodBuilder")]
+   [InlineData("ReferenceSearchTestProject.InsertedOperators.OperatorTally", "op_AdditionAssignment", "CompoundAssignment")]
+   [InlineData("ReferenceSearchTestProject.InsertedOperators.OperatorValueExtensions", "op_DecrementAssignment", "CompoundAssignment")]
+   [InlineData("ReferenceSearchTestProject.InsertedSpreads.SpreadCounted", "Count", "IndexOrRange, ListPattern, Spread")]
+   [InlineData("ReferenceSearchTestProject.InsertedSpreads.SpreadCounted", "GetEnumerator", "Spread")]
+   [InlineData("ReferenceSearchTestProject.InsertedSpreads.SpreadCountedEnumerator", "Current", "Spread")]
+   [InlineData("ReferenceSearchTestProject.InsertedSpreads.SpreadCountedEnumerator", "Dispose", "ForEachDispose, TypeParameterUsing, Spread")]
    public async Task GetShapes_PatternNamedMember_GetsTheShapeOnlyForATypeThatCanPlayTheRole(string type, string name, string expected)
    {
       var solution = _fixture.Workspace.EnsureSolutionLoaded();
@@ -856,6 +865,141 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
       var add = Assert.Single(holder.GetMembers("Add"));
 
       Assert.Equal(expected, DotLens.Tools.Shared.ImplicitCalls.GetAddBaseClass(add)?.Name);
+   }
+
+   /// <summary>
+   /// Each operator is declared in an extension block, or is a user-defined compound assignment or increment that the
+   /// compound assignment, ++ or -- calls on its operand. A call through a base or interface operator reaches the
+   /// searched operator's hierarchy, see ReferenceSearch.DispatchFilter.
+   /// </summary>
+   [Theory]
+   [InlineData("OperatorValueExtensions.operator +")]
+   [InlineData("OperatorValueExtensions.operator checked +")]
+   [InlineData("OperatorValueExtensions.operator -")]
+   [InlineData("OperatorValueExtensions.operator ++")]
+   [InlineData("OperatorValueExtensions.operator ==")]
+   [InlineData("OperatorValueExtensions.operator !=")]
+   [InlineData("OperatorValueExtensions.operator true")]
+   [InlineData("OperatorValueExtensions.operator false")]
+   [InlineData("OperatorValueExtensions.operator &")]
+   [InlineData("OperatorValueExtensions.operator *=")]
+   [InlineData("OperatorValueExtensions.operator checked *=")]
+   [InlineData("OperatorValueExtensions.operator --")]
+   [InlineData("OperatorBagExtensions.operator <<=")]
+   [InlineData("OperatorBagExtensions.operator ++")]
+   [InlineData("OperatorCounter.operator -=")]
+   [InlineData("OperatorCounter.operator ++")]
+   [InlineData("OperatorDerivedCounter.operator -=")]
+   [InlineData("IOperatorTally.operator +=")]
+   [InlineData("OperatorTally.operator +=")]
+   public async Task FindReferencesAndCallers_ExtensionBlockOrCompoundAssignmentOperator_ListEachUse(string member)
+   {
+      (int Line, int Column, (string Caller, int Line, int Column)[] Uses) declared = member switch
+      {
+         "OperatorValueExtensions.operator +" => (14, 35, [("Method Arithmetic", 88, 22), ("Method Arithmetic", 91, 11)]),
+         "OperatorValueExtensions.operator checked +" => (16, 35, [("Method Arithmetic", 92, 26)]),
+         "OperatorValueExtensions.operator -" => (18, 35, [("Method Arithmetic", 89, 21)]),
+         "OperatorValueExtensions.operator ++" => (20, 35, [("Method Arithmetic", 90, 14)]),
+         "OperatorValueExtensions.operator ==" => (22, 26, [("Method Compare", 96, 12), ("Method Compare", 96, 47), ("Method Compare", 96, 68)]),
+         "OperatorValueExtensions.operator !=" => (24, 26, [("Method Compare", 96, 29)]),
+         "OperatorValueExtensions.operator true" => (26, 26, [("Method Test", 100, 11)]),
+         "OperatorValueExtensions.operator false" => (28, 26, [("Method Test", 100, 17)]),
+         "OperatorValueExtensions.operator &" => (30, 35, [("Method Test", 100, 17)]),
+         "OperatorValueExtensions.operator *=" => (35, 19, [("Method Assign", 108, 13)]),
+         "OperatorValueExtensions.operator checked *=" => (37, 19, [("Method Assign", 111, 16)]),
+         "OperatorValueExtensions.operator --" => (39, 19, [("Method Assign", 114, 12), ("Method Assign", 115, 7)]),
+         "OperatorBagExtensions.operator <<=" => (52, 19, [("Method Collect", 120, 15), ("Method Collect", 121, 13)]),
+         "OperatorBagExtensions.operator ++" => (54, 19, [("Method Collect", 122, 14)]),
+         "OperatorCounter.operator -=" => (62, 24, [("Method Count", 127, 15), ("Method Count", 128, 15)]),
+         "OperatorCounter.operator ++" => (64, 16, [("Method Count", 129, 7)]),
+         "OperatorDerivedCounter.operator -=" => (69, 25, [("Method Count", 127, 15), ("Method Count", 128, 15)]),
+         "IOperatorTally.operator +=" => (74, 9, [("Method Count", 130, 13), ("Method Count", 131, 16)]),
+         "OperatorTally.operator +=" => (81, 16, [("Method Count", 130, 13), ("Method Count", 131, 16)]),
+         _ => throw new InvalidOperationException($"Unexpected member: {member}"),
+      };
+      var lookup = new LookupByPosition { FilePath = _fixture.GetPath(CompilerInsertedOperators), Line = declared.Line, Column = declared.Column };
+
+      await AssertReferencesAsync(lookup, [.. declared.Uses.Select(use => (CompilerInsertedOperators, use.Line, use.Column, ReferenceKind.Call))]);
+      await AssertCallersInAsync(lookup, [.. declared.Uses.Select(use => (use.Caller, CompilerInsertedOperators, use.Line, use.Column))]);
+   }
+
+   /// <summary>
+   /// Each member is one that a spread of a collection expression can call on its operand, at the <c>..</c>: the Length
+   /// or Count, and the members of the enumeration. A spread of an array calls none of them. A Count of a type with a
+   /// Length goes uncalled, as the compiler takes the Length.
+   /// </summary>
+   [Theory]
+   [InlineData("SpreadCounted.Count")]
+   [InlineData("SpreadCounted.GetEnumerator")]
+   [InlineData("SpreadCountedEnumerator.Current")]
+   [InlineData("SpreadCountedEnumerator.MoveNext")]
+   [InlineData("SpreadCountedEnumerator.Dispose")]
+   [InlineData("SpreadMeasured.Length")]
+   [InlineData("SpreadMeasured.Count")]
+   [InlineData("SpreadMeasured.GetEnumerator")]
+   [InlineData("SpreadMeasuredEnumerator.Current")]
+   [InlineData("SpreadMeasuredEnumerator.MoveNext")]
+   [InlineData("SpreadMeasuredEnumerator.Dispose")]
+   [InlineData("SpreadExtended.Count")]
+   [InlineData("SpreadExtendedExtensions.GetEnumerator")]
+   [InlineData("ISpreadSource.GetEnumerator")]
+   [InlineData("SpreadSequence.GetEnumerator")]
+   public async Task FindReferencesAndCallers_MemberThatASpreadCalls_ListEachSpread(string member)
+   {
+      (string Caller, int Line, int Column)[] counted = [("Field Initial", 79, 45), ("Method ToArray", 81, 59), ("Method Later", 89, 69)];
+      (string Caller, int Line, int Column)[] sources = [("Method FromSources", 87, 98), ("Method FromSources", 87, 109), ("Method Constrained", 91, 77)];
+      (string Caller, int Line, int Column)[] enumerated = [.. counted, ("Method ToImmutable", 85, 79), .. sources];
+      (string Caller, int Line, int Column)[] measured = [("Method ToList", 83, 67)];
+      (string Caller, int Line, int Column)[] extended = [("Method ToImmutable", 85, 79)];
+      (int Line, int Column, (string Caller, int Line, int Column)[] Uses, ReferenceKind Kind) declared = member switch
+      {
+         "SpreadCounted.Count" => (9, 15, counted, ReferenceKind.Read),
+         "SpreadCounted.GetEnumerator" => (11, 35, counted, ReferenceKind.Call),
+         "SpreadCountedEnumerator.Current" => (18, 15, enumerated, ReferenceKind.Read),
+         "SpreadCountedEnumerator.MoveNext" => (20, 16, enumerated, ReferenceKind.Call),
+         "SpreadCountedEnumerator.Dispose" => (22, 16, enumerated, ReferenceKind.Call),
+         "SpreadMeasured.Length" => (29, 15, measured, ReferenceKind.Read),
+         "SpreadMeasured.Count" => (31, 15, [], ReferenceKind.Read),
+         "SpreadMeasured.GetEnumerator" => (33, 36, measured, ReferenceKind.Call),
+         "SpreadMeasuredEnumerator.Current" => (40, 24, measured, ReferenceKind.Read),
+         "SpreadMeasuredEnumerator.MoveNext" => (42, 16, measured, ReferenceKind.Call),
+         "SpreadMeasuredEnumerator.Dispose" => (49, 25, measured, ReferenceKind.Call),
+         "SpreadExtended.Count" => (56, 15, extended, ReferenceKind.Read),
+         "SpreadExtendedExtensions.GetEnumerator" => (63, 38, extended, ReferenceKind.Call),
+         "ISpreadSource.GetEnumerator" => (69, 28, sources, ReferenceKind.Call),
+         "SpreadSequence.GetEnumerator" => (74, 35, sources, ReferenceKind.Call),
+         _ => throw new InvalidOperationException($"Unexpected member: {member}"),
+      };
+      var lookup = new LookupByPosition { FilePath = _fixture.GetPath(CompilerInsertedSpreads), Line = declared.Line, Column = declared.Column };
+
+      await AssertReferencesAsync(lookup, [.. declared.Uses.Select(use => (CompilerInsertedSpreads, use.Line, use.Column, declared.Kind))]);
+      await AssertCallersInAsync(lookup, [.. declared.Uses.Select(use => (use.Caller, CompilerInsertedSpreads, use.Line, use.Column))]);
+   }
+
+   /// <summary>
+   /// Each spread or element sits in a field or property initializer, and its operand holds a lambda with a foreach of
+   /// its own, which the speculative bind of the spread copies.
+   /// </summary>
+   [Theory]
+   [InlineData("SpreadNestedSource.GetEnumerator")]
+   [InlineData("SpreadNestedEnumerator.Current")]
+   [InlineData("SpreadNestedEnumerator.MoveNext")]
+   [InlineData("SpreadNestedItems.Add")]
+   public async Task FindReferencesAndCallers_MemberCalledInInitializerWithNestedLoop_ListEachCall(string member)
+   {
+      (string Caller, int Line, int Column)[] spreads = [("Field Looped", 37, 44), ("Field Items", 39, 74), ("Property Property", 41, 45)];
+      (int Line, int Column, (string Caller, int Line, int Column)[] Uses, ReferenceKind Kind) declared = member switch
+      {
+         "SpreadNestedSource.GetEnumerator" => (7, 34, spreads, ReferenceKind.Call),
+         "SpreadNestedEnumerator.Current" => (14, 15, spreads, ReferenceKind.Read),
+         "SpreadNestedEnumerator.MoveNext" => (16, 16, spreads, ReferenceKind.Call),
+         "SpreadNestedItems.Add" => (28, 16, [("Field Items", 39, 55), ("Field Items", 39, 74)], ReferenceKind.Call),
+         _ => throw new InvalidOperationException($"Unexpected member: {member}"),
+      };
+      var lookup = new LookupByPosition { FilePath = _fixture.GetPath(CompilerInsertedSpreadInitializers), Line = declared.Line, Column = declared.Column };
+
+      await AssertReferencesAsync(lookup, [.. declared.Uses.Select(use => (CompilerInsertedSpreadInitializers, use.Line, use.Column, declared.Kind))]);
+      await AssertCallersInAsync(lookup, [.. declared.Uses.Select(use => (use.Caller, CompilerInsertedSpreadInitializers, use.Line, use.Column))]);
    }
 
    private static (string File, int Line, int Column) PositionInFile(Location location)
