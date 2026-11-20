@@ -45,16 +45,27 @@ internal static class ReferenceSearch
    /// A use in a file that several projects compile is listed once for each symbol that it refers to, with the
    /// document and definition of the first project that reports it.
    /// </remarks>
-   public static async Task<IReadOnlyList<SourceReference>> FindReferencesAsync(
-      ISymbol symbol, Solution solution, CancellationToken cancellationToken)
+   public static Task<IReadOnlyList<SourceReference>> FindReferencesAsync(
+      ISymbol symbol, Solution solution, CancellationToken cancellationToken) =>
+      FindReferencesAsync(new DispatchFilter(symbol, solution, DispatchRule.Implicit), solution, cancellationToken);
+
+   /// <summary>
+   /// Returns the references of <see cref="FindReferencesAsync(ISymbol, Solution, CancellationToken)"/>, filtered by
+   /// <see cref="DispatchRule.All"/>.
+   /// </summary>
+   public static Task<IReadOnlyList<SourceReference>> FindDispatchedReferencesAsync(
+      ISymbol symbol, Solution solution, CancellationToken cancellationToken) =>
+      FindReferencesAsync(new DispatchFilter(symbol, solution, DispatchRule.All), solution, cancellationToken);
+
+   private static async Task<IReadOnlyList<SourceReference>> FindReferencesAsync(
+      DispatchFilter filter, Solution solution, CancellationToken cancellationToken)
    {
       var referencedSymbols = new List<ReferencedSymbol>();
-      foreach (var searched in WithExtensionBlockMember(symbol))
+      foreach (var searched in WithExtensionBlockMember(filter.Symbol))
          referencedSymbols.AddRange(await SymbolFinder.FindReferencesAsync(searched, solution, cancellationToken));
 
       var references = new List<SourceReference>();
       var indexers = new List<IPropertySymbol>();
-      var filter = new ImplicitCallFilter(symbol, solution);
       foreach (var referenced in referencedSymbols)
       {
          var indexer = referenced.Definition is IPropertySymbol { IsIndexer: true } property ? property : null;
@@ -65,7 +76,7 @@ internal static class ReferenceSearch
          {
             if (!location.Location.IsInSource
                || (indexer is not null && await IsAtBindingAsync(location.Location, cancellationToken))
-               || (location.IsImplicit && !await filter.ReachesAsync(referenced.Definition, location.Document, location.Location, cancellationToken)))
+               || !await filter.ReachesAsync(referenced.Definition, location, cancellationToken))
                continue;
 
             references.Add(new SourceReference(referenced.Definition, location.Document, location.Location, location.IsImplicit));
@@ -91,14 +102,14 @@ internal static class ReferenceSearch
 
    /// <summary>
    /// Returns the calls that the compiler inserts and that reach the searched member, see
-   /// <see cref="ImplicitCallFilter"/>, each with the member it binds to.
+   /// <see cref="DispatchFilter"/>, each with the member it binds to.
    /// </summary>
    /// <remarks>
    /// A site that makes several such calls, such as the awaiters of MoveNextAsync and DisposeAsync in one await
    /// foreach, is listed once.
    /// </remarks>
    private static async Task<List<(ImplicitCall Call, ISymbol Bound)>> FindImplicitCallsInHierarchyAsync(
-      ImplicitCallFilter filter, Solution solution, CancellationToken cancellationToken)
+      DispatchFilter filter, Solution solution, CancellationToken cancellationToken)
    {
       var shapes = ImplicitCalls.GetShapes(filter.Target);
       if (shapes == ImplicitCallShapes.None)
@@ -117,21 +128,38 @@ internal static class ReferenceSearch
    }
 
    /// <summary>
-   /// Decides which implicit references reach a searched member: those that bind to the member, to a member it
-   /// overrides or implements, or to a member that overrides or implements it.
+   /// The uses whose receivers decide whether they reach the searched member, see <see cref="DispatchFilter"/>.
+   /// </summary>
+   private enum DispatchRule
+   {
+      /// <summary>The implicit uses through an interface member, as find-references and find-callers report them.</summary>
+      Implicit,
+
+      /// <summary>
+      /// The implicit and explicit uses through any base or interface member, and the uses of the other members that
+      /// find-references cascades to.
+      /// </summary>
+      All,
+   }
+
+   /// <summary>
+   /// Decides which references reach a searched member: those that bind to the member, to a member it overrides or
+   /// implements, or to a member that overrides or implements it.
    /// </summary>
    /// <remarks>
-   /// A use through an interface member also needs a value of its receiver's type that dispatches the interface member
-   /// to the searched member's hierarchy. That value is an instance of the member's type or of a class derived from it,
-   /// or for an interface member, of a type that implements the interface. Other implementations of the interface do
-   /// not count, so a foreach over a framework collection is no call to a user's Dispose. Find-references and
-   /// find-callers both keep this rule, while explicit references stay as find-references cascades them.
+   /// A use through a base or interface member that <see cref="DispatchRule"/> covers also needs a value of its
+   /// receiver's type that dispatches the member to the searched member's hierarchy. That value is an instance of the
+   /// searched member's type or of a class derived from it, or for an interface member, of a type that implements the
+   /// interface. Other implementations do not count, so a foreach over a framework collection is no call to a user's
+   /// Dispose. Explicit uses outside the rule stay as find-references cascades them.
    /// </remarks>
-   private sealed class ImplicitCallFilter(ISymbol symbol, Solution solution)
+   private sealed class DispatchFilter(ISymbol symbol, Solution solution, DispatchRule rule)
    {
       private readonly Dictionary<ISymbol, List<ISymbol>> _baseMembers = new(SymbolEqualityComparer.Default);
       private List<INamedTypeSymbol>? _dispatchTypes;
       private bool _hasDispatchTypes;
+
+      public ISymbol Symbol => symbol;
 
       /// <summary>
       /// The member that the calls are compared with: the searched symbol's implementation method, see
@@ -143,24 +171,57 @@ internal static class ReferenceSearch
          GetBaseMembersAsync(Target, _baseMembers, solution, cancellationToken);
 
       /// <summary>
-      /// Returns whether the implicit reference of find-references at <paramref name="location"/> to
-      /// <paramref name="definition"/> reaches the searched member.
+      /// Returns whether the reference of find-references to <paramref name="definition"/> reaches the searched member.
       /// </summary>
       /// <remarks>
       /// The rule only applies between members, as find-references cascades from a type to its constructors.
       /// </remarks>
-      public async Task<bool> ReachesAsync(ISymbol definition, Document document, Location location, CancellationToken cancellationToken)
+      public async Task<bool> ReachesAsync(ISymbol definition, ReferenceLocation reference, CancellationToken cancellationToken)
       {
-         if (Target is not (IMethodSymbol or IPropertySymbol) || definition is not (IMethodSymbol or IPropertySymbol))
+         if ((!reference.IsImplicit && rule == DispatchRule.Implicit)
+            || Target is not (IMethodSymbol or IPropertySymbol)
+            || definition is not (IMethodSymbol or IPropertySymbol))
             return true;
 
+         if (!reference.IsImplicit)
+            return await ReachesExplicitlyAsync(definition, reference.Document, reference.Location, cancellationToken);
+
          IReadOnlyList<ITypeSymbol> receivers = [];
-         if (definition.ContainingType is { TypeKind: TypeKind.Interface }
-            && await document.GetSemanticModelAsync(cancellationToken) is { } model
-            && await document.GetSyntaxRootAsync(cancellationToken) is { } root)
-            receivers = ImplicitCalls.GetReceiverTypes(model, root, location.SourceSpan, cancellationToken);
+         if ((rule == DispatchRule.All || definition.ContainingType is { TypeKind: TypeKind.Interface })
+            && await reference.Document.GetSemanticModelAsync(cancellationToken) is { } model
+            && await reference.Document.GetSyntaxRootAsync(cancellationToken) is { } root)
+            receivers = ImplicitCalls.GetReceiverTypes(model, root, reference.Location.SourceSpan, cancellationToken);
 
          return await FindReachedAsync(definition, receivers, cancellationToken) is not null;
+      }
+
+      /// <summary>
+      /// Returns whether the code at <paramref name="location"/> that names <paramref name="definition"/> reaches
+      /// the searched member.
+      /// </summary>
+      /// <remarks>
+      /// Only a use of an instance member is decided, as dispatch picks the member that a call runs by the instance. A
+      /// use through <c>base</c> runs exactly the member it names. A use with no call or member access, such as a cref,
+      /// has no receiver.
+      /// </remarks>
+      private async Task<bool> ReachesExplicitlyAsync(ISymbol definition, Document document, Location location, CancellationToken cancellationToken)
+      {
+         var member = GetMemberTarget(GetAccessorOwner(definition));
+         if (IsSameSymbol(member, Target) || member.IsStatic || await document.GetSemanticModelAsync(cancellationToken) is not { } model)
+            return true;
+
+         var root = await model.SyntaxTree.GetRootAsync(cancellationToken);
+         var instance = FindUse(model, root, location.SourceSpan, member, cancellationToken) switch
+         {
+            IInvocationOperation call => call.Instance,
+            IMemberReferenceOperation use => use.Instance,
+            _ => null,
+         };
+         if (instance is { Syntax: BaseExpressionSyntax })
+            return false;
+
+         IReadOnlyList<ITypeSymbol> receivers = instance?.Type is { TypeKind: not TypeKind.Error } receiver ? [receiver] : [];
+         return await FindReachedAsync(member, receivers, cancellationToken) is not null;
       }
 
       /// <summary>
@@ -188,7 +249,8 @@ internal static class ReferenceSearch
 
       private async Task<bool> CanDispatchAsync(ISymbol called, ITypeSymbol receiver, CancellationToken cancellationToken)
       {
-         if (IsSameSymbol(called, Target) || called.ContainingType is not { TypeKind: TypeKind.Interface })
+         var isInterfaceMember = called.ContainingType is { TypeKind: TypeKind.Interface };
+         if (IsSameSymbol(called, Target) || (!isInterfaceMember && rule == DispatchRule.Implicit))
             return true;
 
          if (await GetDispatchTypesAsync(cancellationToken) is not { } types)
@@ -196,7 +258,11 @@ internal static class ReferenceSearch
 
          foreach (var type in types)
          {
-            if (IsAssignableTo(type, receiver) && FindImplementation(type, called) is { } implementation && await IsInHierarchyAsync(implementation, cancellationToken))
+            if (!IsAssignableTo(type, receiver))
+               continue;
+
+            var implementation = isInterfaceMember ? FindImplementation(type, called) : FindOverride(type, called);
+            if (implementation is not null && await IsInHierarchyAsync(implementation, cancellationToken))
                return true;
          }
 
@@ -253,6 +319,66 @@ internal static class ReferenceSearch
          if (implemented.GetMembers(interfaceMember.Name).FirstOrDefault(candidate => IsSameSymbol(candidate, interfaceMember)) is { } member
             && type.FindImplementationForInterfaceMember(member) is { } implementation)
             return implementation;
+      }
+
+      return null;
+   }
+
+   /// <summary>
+   /// Returns the member that a virtual use of <paramref name="classMember"/> runs on an instance of
+   /// <paramref name="type"/>: the override nearest to the type, or the member itself.
+   /// </summary>
+   /// <returns>The member, or null when the type does not derive from the member's type.</returns>
+   private static ISymbol? FindOverride(INamedTypeSymbol type, ISymbol classMember)
+   {
+      for (var current = type; current is not null; current = current.BaseType)
+      {
+         foreach (var candidate in current.GetMembers(classMember.Name))
+         {
+            for (var overridden = candidate; overridden is not null; overridden = GetOverriddenMember(overridden))
+            {
+               if (IsSameSymbol(overridden, classMember))
+                  return candidate;
+            }
+         }
+      }
+
+      return null;
+   }
+
+   private static ISymbol? GetOverriddenMember(ISymbol member) => member switch
+   {
+      IMethodSymbol method => method.OverriddenMethod,
+      IPropertySymbol property => property.OverriddenProperty,
+      IEventSymbol @event => @event.OverriddenEvent,
+      _ => null,
+   };
+
+   private static ISymbol GetAccessorOwner(ISymbol member) =>
+      member is IMethodSymbol { MethodKind: MethodKind.PropertyGet or MethodKind.PropertySet, AssociatedSymbol: IPropertySymbol property }
+         ? property
+         : member;
+
+   /// <summary>
+   /// Returns the call or the member reference at <paramref name="span"/> that binds to <paramref name="member"/>.
+   /// </summary>
+   /// <returns>The operation, or null when the code at the span has none, as in a cref.</returns>
+   private static IOperation? FindUse(SemanticModel model, SyntaxNode root, TextSpan span, ISymbol member, CancellationToken cancellationToken)
+   {
+      foreach (var node in root.FindNode(span, getInnermostNodeForTie: true).AncestorsAndSelf())
+      {
+         if (node is StatementSyntax or MemberDeclarationSyntax)
+            return null;
+
+         var operation = model.GetOperation(node, cancellationToken);
+         var bound = operation switch
+         {
+            IInvocationOperation call => call.TargetMethod,
+            IMemberReferenceOperation use => use.Member,
+            _ => null,
+         };
+         if (bound is not null && IsSameSymbol(GetMemberTarget(GetAccessorOwner(bound)), member))
+            return operation;
       }
 
       return null;
@@ -518,7 +644,7 @@ internal static class ReferenceSearch
          }
       }
 
-      foreach (var (call, _) in await FindImplicitCallsInHierarchyAsync(new ImplicitCallFilter(symbol, solution), solution, cancellationToken))
+      foreach (var (call, _) in await FindImplicitCallsInHierarchyAsync(new DispatchFilter(symbol, solution, DispatchRule.Implicit), solution, cancellationToken))
       {
          if (sites.Add(call.Location) && GetCallingSymbol(call.Model, call.Location.SourceSpan.Start, cancellationToken) is { } callingSymbol)
             callers.Add(callingSymbol, [call.Location]);

@@ -256,7 +256,8 @@ internal sealed partial class UsageAnalysis
    /// references to its members. A static constructor runs when its type is used, so it has its type's referrers.
    /// An override or an interface implementation also has its type as a referrer, because code outside the source can
    /// call it through the base or interface member once the type is used. Calls in source through that member stay
-   /// referrers, because a type created by reflection may have no other use.
+   /// referrers, because a type created by reflection may have no other use. Such a call counts only on a value that can
+   /// hold an instance of the type, see <see cref="ReferenceSearch.FindDispatchedReferencesAsync"/>.
    /// A member that a framework calls once code hands it the type, see
    /// <see cref="FrameworkEntryPoints.IsCalledThroughType"/>, also has the referrers of the type's uses in
    /// <c>typeof</c> and as a type argument.
@@ -284,7 +285,7 @@ internal sealed partial class UsageAnalysis
          && (symbol.IsOverride || await ImplementsInterfaceMemberAsync(symbol, cancellationToken));
       foreach (var target in targets)
       {
-         foreach (var reference in await ReferenceSearch.FindReferencesAsync(target, _solution, cancellationToken))
+         foreach (var reference in await ReferenceSearch.FindDispatchedReferencesAsync(target, _solution, cancellationToken))
          {
             if (IsWithin(symbol, reference.Location, cancellationToken))
                continue;

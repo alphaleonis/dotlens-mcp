@@ -253,13 +253,15 @@ internal static class ImplicitCalls
          default:
             if (token.Parent?.FirstAncestorOrSelf<ForEachVariableStatementSyntax>() is { } loop && loop.Variable.SpanStart == span.Start)
             {
-               types.Add(model.GetForEachStatementInfo(loop).ElementType);
-               AddDeconstructedTypes(model.GetDeconstructionInfo(loop), types);
+               var element = model.GetForEachStatementInfo(loop).ElementType;
+               types.Add(element);
+               AddDeconstructedTypes(model.GetDeconstructionInfo(loop), element, types);
             }
             else if (token.Parent?.FirstAncestorOrSelf<AssignmentExpressionSyntax>() is { } assignment && assignment.Left.SpanStart == span.Start)
             {
-               types.Add(model.GetTypeInfo(assignment.Right, cancellationToken).Type);
-               AddDeconstructedTypes(model.GetDeconstructionInfo(assignment), types);
+               var deconstructed = model.GetTypeInfo(assignment.Right, cancellationToken).Type;
+               types.Add(deconstructed);
+               AddDeconstructedTypes(model.GetDeconstructionInfo(assignment), deconstructed, types);
             }
             else if (token.Parent?.FirstAncestorOrSelf<InitializerExpressionSyntax>() is { RawKind: (int)SyntaxKind.CollectionInitializerExpression, Parent: { } creation })
             {
@@ -277,15 +279,21 @@ internal static class ImplicitCalls
 
    /// <summary>
    /// Adds the types that the nested Deconstruct calls of a deconstruction are made on: the out parameters of each
-   /// Deconstruct that it calls.
+   /// Deconstruct that it calls, and the elements of each tuple that it splits, at any depth.
    /// </summary>
-   private static void AddDeconstructedTypes(DeconstructionInfo info, List<ITypeSymbol?> types)
+   /// <param name="info">The deconstruction of a value of <paramref name="source"/>.</param>
+   /// <param name="source">The static type of the deconstructed value, or null when it is not known.</param>
+   /// <param name="types">The list that the types are added to.</param>
+   private static void AddDeconstructedTypes(DeconstructionInfo info, ITypeSymbol? source, List<ITypeSymbol?> types)
    {
-      if (info.Method is { } deconstruct)
-         types.AddRange(deconstruct.Parameters.Where(parameter => parameter.RefKind == RefKind.Out).Select(parameter => parameter.Type));
+      List<ITypeSymbol?> parts = info.Method is { } deconstruct
+         ? [.. deconstruct.Parameters.Where(parameter => parameter.RefKind == RefKind.Out).Select(parameter => parameter.Type)]
+         : source is INamedTypeSymbol { IsTupleType: true } tuple ? [.. tuple.TupleElements.Select(element => element.Type)] : [];
+      types.AddRange(parts);
 
-      foreach (var nested in info.Nested)
-         AddDeconstructedTypes(nested, types);
+      // Each nested deconstruction splits the part at its position.
+      for (var index = 0; index < info.Nested.Length; index++)
+         AddDeconstructedTypes(info.Nested[index], index < parts.Count ? parts[index] : null, types);
    }
 
    private static void AddCalls(

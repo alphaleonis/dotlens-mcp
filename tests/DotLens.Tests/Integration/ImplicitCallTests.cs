@@ -65,7 +65,7 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
 
    /// <summary>
    /// Find-references lists the implicit calls of the searched method's own hierarchy, as find-callers does, so a
-   /// sibling override's pattern and deconstruction assignment do not count. See ReferenceSearch.ImplicitCallFilter.
+   /// sibling override's pattern and deconstruction assignment do not count. See ReferenceSearch.DispatchFilter.
    /// </summary>
    [Theory]
    [InlineData("ICallSource", new[] { "ViaInterface", "ViaImplementation" })]
@@ -403,7 +403,7 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
    /// counts when a value of its enumerator's static type can be an instance whose implementation is the member: an
    /// open generic or a variant enumerator, a class that re-implements the interface, a boxed struct, or a class that
    /// takes a default interface method. Other implementations of the interface do not count. See
-   /// ReferenceSearch.ImplicitCallFilter.
+   /// ReferenceSearch.DispatchFilter.
    /// </summary>
    [Theory]
    [InlineData("DispatchGenericEnumerator.Dispose")]
