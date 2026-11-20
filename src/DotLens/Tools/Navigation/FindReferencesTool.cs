@@ -138,17 +138,23 @@ public class FindReferencesTool
    /// syntax at its location.
    /// </summary>
    /// <remarks>
-   /// An implicit reference to a method is a call that the compiler inserts, such as the Deconstruct call of a
-   /// deconstruction. Code cannot name an operator, a conversion or a constructor except to call it, so a reference to
-   /// one in code is a call. A reference outside code, see <see cref="IsInCode"/>, keeps the kind of its syntax. Such
-   /// are a cref and a documentation ID in a SuppressMessage target.
+   /// An implicit reference is a use that the compiler inserts, such as the Deconstruct call of a deconstruction. It
+   /// calls a method and reads a property. Code cannot name an operator, a conversion or a constructor except to call
+   /// it, so a reference to one in code is a call. A reference outside code, see <see cref="IsInCode"/>, keeps the kind
+   /// of its syntax. Such are a cref and a documentation ID in a SuppressMessage target.
    /// </remarks>
    private static async Task<ReferenceKind> ClassifyReferenceAsync(SourceReference reference, SyntaxNode node, CancellationToken cancellationToken)
    {
-      if (reference.Definition is IMethodSymbol method
-         && (reference.IsImplicit || method.MethodKind is MethodKind.Constructor or MethodKind.UserDefinedOperator or MethodKind.Conversion)
-         && IsInCode(node, reference.Location.SourceSpan.Start))
-         return ReferenceKind.Call;
+      switch (reference)
+      {
+         case { IsImplicit: true, Definition: IMethodSymbol }:
+            return ReferenceKind.Call;
+         case { IsImplicit: true, Definition: IPropertySymbol }:
+            return ReferenceKind.Read;
+         case { Definition: IMethodSymbol { MethodKind: MethodKind.Constructor or MethodKind.UserDefinedOperator or MethodKind.Conversion } }
+            when IsInCode(node, reference.Location.SourceSpan.Start):
+            return ReferenceKind.Call;
+      }
 
       var document = reference.Document;
       var parent = node.Parent;

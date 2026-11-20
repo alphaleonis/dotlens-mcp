@@ -24,8 +24,8 @@ internal sealed record SymbolCallers(ISymbol? CallingSymbol, List<Location> Loca
 
 /// <summary>
 /// Finds references and callers with <see cref="SymbolFinder"/>, with its indexer references in null-conditional
-/// accesses replaced by a scan of the element bindings. Both searches also add the Deconstruct calls of positional
-/// patterns, see <see cref="FindPositionalPatternsAsync"/>.
+/// accesses replaced by a scan of the element bindings. Both searches also add the calls that the compiler inserts and
+/// that <see cref="SymbolFinder"/> misses, see <see cref="ImplicitCalls"/>.
 /// </summary>
 /// <remarks>
 /// <see cref="SymbolFinder"/> reports a use in a file that several projects compile once for each project and each
@@ -48,10 +48,13 @@ internal static class ReferenceSearch
    public static async Task<IReadOnlyList<SourceReference>> FindReferencesAsync(
       ISymbol symbol, Solution solution, CancellationToken cancellationToken)
    {
-      var referencedSymbols = await SymbolFinder.FindReferencesAsync(symbol, solution, cancellationToken);
+      var referencedSymbols = new List<ReferencedSymbol>();
+      foreach (var searched in WithExtensionBlockMember(symbol))
+         referencedSymbols.AddRange(await SymbolFinder.FindReferencesAsync(searched, solution, cancellationToken));
 
       var references = new List<SourceReference>();
       var indexers = new List<IPropertySymbol>();
+      var filter = new ImplicitCallFilter(symbol, solution);
       foreach (var referenced in referencedSymbols)
       {
          var indexer = referenced.Definition is IPropertySymbol { IsIndexer: true } property ? property : null;
@@ -60,15 +63,18 @@ internal static class ReferenceSearch
 
          foreach (var location in referenced.Locations)
          {
-            if (!location.Location.IsInSource || (indexer is not null && await IsAtBindingAsync(location.Location, cancellationToken)))
+            if (!location.Location.IsInSource
+               || (indexer is not null && await IsAtBindingAsync(location.Location, cancellationToken))
+               || (location.IsImplicit && !await filter.ReachesAsync(referenced.Definition, location.Document, location.Location, cancellationToken)))
                continue;
 
             references.Add(new SourceReference(referenced.Definition, location.Document, location.Location, location.IsImplicit));
          }
       }
 
-      if (symbol is IMethodSymbol { Name: WellKnownMemberNames.DeconstructMethodName })
-         references.AddRange(await FindPositionalPatternReferencesAsync(solution, referencedSymbols, cancellationToken));
+      var definitions = referencedSymbols.Select(referenced => referenced.Definition).ToList();
+      foreach (var (call, bound) in await FindImplicitCallsInHierarchyAsync(filter, solution, cancellationToken))
+         references.Add(new SourceReference(FindCalledDefinition(definitions, bound) ?? bound, call.Document, call.Location, IsImplicit: true));
 
       if (indexers.Count == 0)
          return DistinctReferences(references);
@@ -84,49 +90,306 @@ internal static class ReferenceSearch
    }
 
    /// <summary>
-   /// Returns the positional patterns that call a Deconstruct method among the definitions that find-references reports,
-   /// each under the definition that it calls.
+   /// Returns the calls that the compiler inserts and that reach the searched member, see
+   /// <see cref="ImplicitCallFilter"/>, each with the member it binds to.
    /// </summary>
    /// <remarks>
-   /// The definitions hold the searched method and the members that find-references cascades to, so a pattern that calls
-   /// an override or an implementation of the method counts as it does for a deconstruction assignment.
+   /// A site that makes several such calls, such as the awaiters of MoveNextAsync and DisposeAsync in one await
+   /// foreach, is listed once.
    /// </remarks>
-   private static async Task<List<SourceReference>> FindPositionalPatternReferencesAsync(
-      Solution solution, IEnumerable<ReferencedSymbol> referencedSymbols, CancellationToken cancellationToken)
+   private static async Task<List<(ImplicitCall Call, ISymbol Bound)>> FindImplicitCallsInHierarchyAsync(
+      ImplicitCallFilter filter, Solution solution, CancellationToken cancellationToken)
    {
-      var deconstructs = referencedSymbols
-         .Select(referenced => referenced.Definition)
-         .OfType<IMethodSymbol>()
-         .Where(method => method.Name == WellKnownMemberNames.DeconstructMethodName)
-         .ToList();
-      var references = new List<SourceReference>();
-      foreach (var pattern in await FindPositionalPatternsAsync(solution, deconstructs, cancellationToken))
+      var shapes = ImplicitCalls.GetShapes(filter.Target);
+      if (shapes == ImplicitCallShapes.None)
+         return [];
+
+      var sites = new HashSet<Location>(SiteComparer.Instance);
+      var calls = new List<(ImplicitCall Call, ISymbol Bound)>();
+      foreach (var call in await FindImplicitCallsAsync(solution, [filter.Target, .. await filter.GetTargetBasesAsync(cancellationToken)], shapes, cancellationToken))
       {
-         var called = GetImplementation(pattern.Method);
-         if (deconstructs.FirstOrDefault(deconstruct => IsSameSymbol(GetImplementation(deconstruct), called)) is { } definition)
-            references.Add(new SourceReference(definition, pattern.Document, pattern.Location, IsImplicit: true));
+         var receivers = call.Receiver is null ? [] : new[] { call.Receiver };
+         if (await filter.FindReachedAsync(call.Member, receivers, cancellationToken) is { } bound && sites.Add(call.Location))
+            calls.Add((call, bound));
       }
 
-      return references;
+      return calls;
    }
 
-   private sealed record PositionalPattern(
-      Document Document, SemanticModel Model, SyntaxNode Syntax, Location Location, IMethodSymbol Method);
-
    /// <summary>
-   /// Returns each positional pattern that calls a Deconstruct method, with that method, in the projects whose code can
-   /// refer to <paramref name="definitions"/>.
+   /// Decides which implicit references reach a searched member: those that bind to the member, to a member it
+   /// overrides or implements, or to a member that overrides or implements it.
    /// </summary>
    /// <remarks>
-   /// <see cref="SymbolFinder"/> finds the Deconstruct calls of deconstruction assignments and of foreach, but not those of
-   /// positional patterns, as DeconstructionReferenceTests shows. A pattern's location is at the parentheses that
-   /// deconstruct: the positional clause of a recursive pattern, or a parenthesized designation of a var pattern.
+   /// A use through an interface member also needs a value of its receiver's type that dispatches the interface member
+   /// to the searched member's hierarchy. That value is an instance of the member's type or of a class derived from it,
+   /// or for an interface member, of a type that implements the interface. Other implementations of the interface do
+   /// not count, so a foreach over a framework collection is no call to a user's Dispose. Find-references and
+   /// find-callers both keep this rule, while explicit references stay as find-references cascades them.
    /// </remarks>
-   private static async Task<List<PositionalPattern>> FindPositionalPatternsAsync(
-      Solution solution, IEnumerable<ISymbol> definitions, CancellationToken cancellationToken)
+   private sealed class ImplicitCallFilter(ISymbol symbol, Solution solution)
+   {
+      private readonly Dictionary<ISymbol, List<ISymbol>> _baseMembers = new(SymbolEqualityComparer.Default);
+      private List<INamedTypeSymbol>? _dispatchTypes;
+      private bool _hasDispatchTypes;
+
+      /// <summary>
+      /// The member that the calls are compared with: the searched symbol's implementation method, see
+      /// <see cref="GetCallTarget"/>, or the property of a get accessor, as the compiler only reads properties.
+      /// </summary>
+      public ISymbol Target { get; } = GetMemberTarget(symbol.OriginalDefinition);
+
+      public Task<List<ISymbol>> GetTargetBasesAsync(CancellationToken cancellationToken) =>
+         GetBaseMembersAsync(Target, _baseMembers, solution, cancellationToken);
+
+      /// <summary>
+      /// Returns whether the implicit reference of find-references at <paramref name="location"/> to
+      /// <paramref name="definition"/> reaches the searched member.
+      /// </summary>
+      /// <remarks>
+      /// The rule only applies between members, as find-references cascades from a type to its constructors.
+      /// </remarks>
+      public async Task<bool> ReachesAsync(ISymbol definition, Document document, Location location, CancellationToken cancellationToken)
+      {
+         if (Target is not (IMethodSymbol or IPropertySymbol) || definition is not (IMethodSymbol or IPropertySymbol))
+            return true;
+
+         IReadOnlyList<ITypeSymbol> receivers = [];
+         if (definition.ContainingType is { TypeKind: TypeKind.Interface }
+            && await document.GetSemanticModelAsync(cancellationToken) is { } model
+            && await document.GetSyntaxRootAsync(cancellationToken) is { } root)
+            receivers = ImplicitCalls.GetReceiverTypes(model, root, location.SourceSpan, cancellationToken);
+
+         return await FindReachedAsync(definition, receivers, cancellationToken) is not null;
+      }
+
+      /// <summary>
+      /// Returns the member of the searched member's hierarchy that a use of <paramref name="member"/> on a value of
+      /// one of <paramref name="receivers"/> reaches, or null when it reaches none.
+      /// </summary>
+      /// <remarks>
+      /// A use with no known receiver type is decided by the hierarchy alone.
+      /// </remarks>
+      public async Task<ISymbol?> FindReachedAsync(ISymbol member, IReadOnlyList<ITypeSymbol> receivers, CancellationToken cancellationToken)
+      {
+         var called = GetMemberTarget(member);
+         var bound = await FindCalledMemberAsync([called], Target, _baseMembers, solution, cancellationToken);
+         if (bound is null || receivers.Count == 0)
+            return bound;
+
+         foreach (var receiver in receivers)
+         {
+            if (await CanDispatchAsync(called, receiver, cancellationToken))
+               return bound;
+         }
+
+         return null;
+      }
+
+      private async Task<bool> CanDispatchAsync(ISymbol called, ITypeSymbol receiver, CancellationToken cancellationToken)
+      {
+         if (IsSameSymbol(called, Target) || called.ContainingType is not { TypeKind: TypeKind.Interface })
+            return true;
+
+         if (await GetDispatchTypesAsync(cancellationToken) is not { } types)
+            return true;
+
+         foreach (var type in types)
+         {
+            if (IsAssignableTo(type, receiver) && FindImplementation(type, called) is { } implementation && await IsInHierarchyAsync(implementation, cancellationToken))
+               return true;
+         }
+
+         return false;
+      }
+
+      /// <summary>
+      /// Returns the types whose instances can run the searched member, or null when they cannot be listed, as for a
+      /// member of an interface outside the solution.
+      /// </summary>
+      private async Task<List<INamedTypeSymbol>?> GetDispatchTypesAsync(CancellationToken cancellationToken)
+      {
+         if (_hasDispatchTypes)
+            return _dispatchTypes;
+
+         _hasDispatchTypes = true;
+         if (Target.ContainingType is not { } type || (type.TypeKind == TypeKind.Interface && !type.Locations.Any(location => location.IsInSource)))
+            return null;
+
+         List<INamedTypeSymbol> types = type.TypeKind == TypeKind.Interface
+            ? [.. await SymbolFinder.FindImplementationsAsync(type, solution, transitive: true, cancellationToken: cancellationToken)]
+            : [type];
+         foreach (var baseClass in types.Where(candidate => candidate is { TypeKind: TypeKind.Class, IsSealed: false }).ToList())
+            types.AddRange(await SymbolFinder.FindDerivedClassesAsync(baseClass, solution, transitive: true, cancellationToken: cancellationToken));
+
+         return _dispatchTypes = types;
+      }
+
+      private async Task<bool> IsInHierarchyAsync(ISymbol implementation, CancellationToken cancellationToken)
+      {
+         var member = GetMemberTarget(implementation);
+         return IsSameSymbol(member, Target)
+            || (await GetBaseMembersAsync(member, _baseMembers, solution, cancellationToken)).Any(baseMember => IsSameSymbol(baseMember, Target))
+            || (await GetTargetBasesAsync(cancellationToken)).Any(baseMember => IsSameSymbol(baseMember, member));
+      }
+   }
+
+   /// <summary>
+   /// Returns the member that a use of <paramref name="member"/> compares as: the property of a get accessor, or the
+   /// symbol of <see cref="GetCallTarget"/>.
+   /// </summary>
+   private static ISymbol GetMemberTarget(ISymbol member) =>
+      member is IMethodSymbol { MethodKind: MethodKind.PropertyGet, AssociatedSymbol: IPropertySymbol property } ? property : GetCallTarget(member);
+
+   /// <summary>
+   /// Returns the member of <paramref name="type"/> that implements the interface member, or null when the type does
+   /// not implement it. The interface can be constructed with other type arguments in the type, as for a variant or
+   /// an open generic interface.
+   /// </summary>
+   private static ISymbol? FindImplementation(INamedTypeSymbol type, ISymbol interfaceMember)
+   {
+      foreach (var implemented in type.AllInterfaces.Where(candidate => IsSameSymbol(candidate, interfaceMember.ContainingType)))
+      {
+         if (implemented.GetMembers(interfaceMember.Name).FirstOrDefault(candidate => IsSameSymbol(candidate, interfaceMember)) is { } member
+            && type.FindImplementationForInterfaceMember(member) is { } implementation)
+            return implementation;
+      }
+
+      return null;
+   }
+
+   /// <summary>
+   /// Returns whether a value of <paramref name="source"/> converts to <paramref name="destination"/> by an identity,
+   /// reference or boxing conversion, variance included.
+   /// </summary>
+   /// <remarks>
+   /// A type parameter on either side matches any type that meets its constraints, as generic code can run with any
+   /// such type argument. The types can come from different compilations, so their declarations and display names
+   /// compare.
+   /// </remarks>
+   private static bool IsAssignableTo(ITypeSymbol source, ITypeSymbol destination)
+   {
+      if (destination is ITypeParameterSymbol parameter)
+         return MeetsConstraints(source, parameter);
+
+      if (destination.SpecialType == SpecialType.System_Object || IsSameType(source, destination))
+         return true;
+
+      if (source is not INamedTypeSymbol named || destination is not INamedTypeSymbol target)
+         return false;
+
+      for (var current = named; current is not null; current = current.BaseType)
+      {
+         if (IsConstructedAs(current, target))
+            return true;
+      }
+
+      return named.AllInterfaces.Any(implemented => IsConstructedAs(implemented, target));
+   }
+
+   private static bool IsConstructedAs(INamedTypeSymbol source, INamedTypeSymbol destination)
+   {
+      if (!IsSameSymbol(source, destination) || source.TypeArguments.Length != destination.TypeArguments.Length)
+         return false;
+
+      var parameters = source.OriginalDefinition.TypeParameters;
+      for (var index = 0; index < source.TypeArguments.Length; index++)
+      {
+         var (argument, expected) = (source.TypeArguments[index], destination.TypeArguments[index]);
+         var matches = MatchesArgument(argument, expected)
+            || (parameters[index].Variance == VarianceKind.Out && argument.IsReferenceType && IsAssignableTo(argument, expected))
+            || (parameters[index].Variance == VarianceKind.In && expected.IsReferenceType && IsAssignableTo(expected, argument));
+         if (!matches)
+            return false;
+      }
+
+      return true;
+   }
+
+   /// <summary>
+   /// Returns whether a type argument of a source type matches the one of a destination type without variance: the
+   /// same type, or a type parameter on either side that the other meets, at any depth.
+   /// </summary>
+   private static bool MatchesArgument(ITypeSymbol argument, ITypeSymbol expected)
+   {
+      if (expected is ITypeParameterSymbol parameter)
+         return MeetsConstraints(argument, parameter);
+
+      if (ContainsTypeParameter(argument) || IsSameType(argument, expected))
+         return true;
+
+      return (argument, expected) switch
+      {
+         (INamedTypeSymbol named, INamedTypeSymbol target) =>
+            IsSameSymbol(named, target)
+            && named.TypeArguments.Length == target.TypeArguments.Length
+            && named.TypeArguments.Zip(target.TypeArguments).All(pair => MatchesArgument(pair.First, pair.Second)),
+         (IArrayTypeSymbol array, IArrayTypeSymbol target) => array.Rank == target.Rank && MatchesArgument(array.ElementType, target.ElementType),
+         (IPointerTypeSymbol pointer, IPointerTypeSymbol target) => MatchesArgument(pointer.PointedAtType, target.PointedAtType),
+         _ => false,
+      };
+   }
+
+   /// <summary>
+   /// Returns whether <paramref name="type"/> meets the constraints of <paramref name="parameter"/>: its class or struct
+   /// constraint and each constraint type. A type parameter as type meets any constraints.
+   /// </summary>
+   private static bool MeetsConstraints(ITypeSymbol type, ITypeParameterSymbol parameter)
+   {
+      if (type is ITypeParameterSymbol)
+         return true;
+
+      if ((parameter.HasReferenceTypeConstraint && !type.IsReferenceType) || (parameter.HasValueTypeConstraint && !type.IsValueType))
+         return false;
+
+      return parameter.ConstraintTypes.All(constraint => ContainsTypeParameter(constraint) || IsAssignableTo(type, constraint));
+   }
+
+   private static bool IsSameType(ITypeSymbol first, ITypeSymbol second) =>
+      SymbolEqualityComparer.Default.Equals(first, second)
+      || first.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) == second.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+
+   private static bool ContainsTypeParameter(ITypeSymbol type) => type switch
+   {
+      ITypeParameterSymbol => true,
+      INamedTypeSymbol named => named.TypeArguments.Any(ContainsTypeParameter),
+      IArrayTypeSymbol array => ContainsTypeParameter(array.ElementType),
+      IPointerTypeSymbol pointer => ContainsTypeParameter(pointer.PointedAtType),
+      _ => false,
+   };
+
+   /// <summary>
+   /// Returns the definition that a call to <paramref name="called"/> refers to, or null when it refers to none of them.
+   /// </summary>
+   /// <remarks>
+   /// A use of a property refers to its get accessor when the definitions hold only the accessor.
+   /// </remarks>
+   private static ISymbol? FindCalledDefinition(IReadOnlyList<ISymbol> definitions, ISymbol called)
+   {
+      var target = GetCallTarget(called);
+      return definitions.FirstOrDefault(definition => definition.Kind == target.Kind && IsSameSymbol(GetCallTarget(definition), target))
+         ?? (called is IPropertySymbol { GetMethod: { } getter }
+            ? definitions.FirstOrDefault(definition => IsSameSymbol(definition, getter))
+            : null);
+   }
+
+   /// <summary>
+   /// Returns the symbol that an implicit call compares as: the implementation of a method, see
+   /// <see cref="GetImplementation"/>, or the symbol itself.
+   /// </summary>
+   private static ISymbol GetCallTarget(ISymbol symbol) => symbol is IMethodSymbol method ? GetImplementation(method) : symbol;
+
+   private sealed record ImplicitCall(Document Document, SemanticModel Model, Location Location, ISymbol Member, ITypeSymbol? Receiver);
+
+   /// <summary>
+   /// Returns the calls of the given shapes that the compiler inserts, in the projects whose code can refer to
+   /// <paramref name="definitions"/>. Each document is read once.
+   /// </summary>
+   private static async Task<List<ImplicitCall>> FindImplicitCallsAsync(
+      Solution solution, IEnumerable<ISymbol> definitions, ImplicitCallShapes shapes, CancellationToken cancellationToken)
    {
       var scope = GetSearchScope(solution, definitions, cancellationToken);
-      var patterns = new List<PositionalPattern>();
+      var calls = new List<ImplicitCall>();
       foreach (var project in solution.Projects.Where(project => project.SupportsCompilation && (scope is null || scope.Contains(project.Id))))
       {
          IEnumerable<Document> documents = [.. project.Documents, .. await project.GetSourceGeneratedDocumentsAsync(cancellationToken)];
@@ -135,24 +398,17 @@ internal static class ReferenceSearch
             if (await document.GetSyntaxRootAsync(cancellationToken) is not { } root)
                continue;
 
-            var syntaxes = root.DescendantNodes()
-               .Where(node => node is RecursivePatternSyntax { PositionalPatternClause: not null } || IsVarPatternDesignation(node))
-               .ToList();
-            if (syntaxes.Count == 0 || await document.GetSemanticModelAsync(cancellationToken) is not { } model)
+            var candidates = ImplicitCalls.FindCandidates(root, shapes);
+            if ((candidates.Count == 0 && !ImplicitCalls.NeedsOperations(shapes))
+               || await document.GetSemanticModelAsync(cancellationToken) is not { } model)
                continue;
 
-            foreach (var syntax in syntaxes)
-            {
-               if (model.GetOperation(syntax, cancellationToken) is IRecursivePatternOperation { DeconstructSymbol: IMethodSymbol deconstruct })
-               {
-                  var parentheses = syntax is RecursivePatternSyntax { PositionalPatternClause: { } clause } ? clause : syntax;
-                  patterns.Add(new PositionalPattern(document, model, syntax, parentheses.GetLocation(), deconstruct));
-               }
-            }
+            foreach (var site in ImplicitCalls.Find(model, root, candidates, shapes, cancellationToken))
+               calls.Add(new ImplicitCall(document, model, site.Location, site.Member, site.Receiver));
          }
       }
 
-      return patterns;
+      return calls;
    }
 
    /// <summary>
@@ -163,19 +419,25 @@ internal static class ReferenceSearch
       method.ReducedFrom ?? method.AssociatedExtensionImplementation ?? method;
 
    /// <summary>
-   /// Returns whether the node is a parenthesized designation of a var pattern, at any depth. Each such designation
-   /// deconstructs, and the semantic model binds its pattern operation to the designation.
+   /// Returns the symbols to search for <paramref name="symbol"/>: the symbol, and the extension block member that the
+   /// compiler implements with it when it is such an implementation method.
    /// </summary>
-   private static bool IsVarPatternDesignation(SyntaxNode node)
+   /// <remarks>
+   /// Find-references on the implementation method of a generic extension block does not cascade to the block member,
+   /// so it misses the deconstructions and the awaits that call the member.
+   /// </remarks>
+   private static IReadOnlyList<ISymbol> WithExtensionBlockMember(ISymbol symbol)
    {
-      if (node is not ParenthesizedVariableDesignationSyntax)
-         return false;
+      if (symbol is not IMethodSymbol { IsStatic: true, ContainingType: { IsStatic: true } holder } method)
+         return [symbol];
 
-      var outermost = node;
-      while (outermost.Parent is ParenthesizedVariableDesignationSyntax enclosing)
-         outermost = enclosing;
-
-      return outermost.Parent is VarPatternSyntax;
+      var member = holder.GetTypeMembers()
+         .Where(type => type.IsExtension)
+         .SelectMany(block => block.GetMembers())
+         .OfType<IMethodSymbol>()
+         .FirstOrDefault(candidate => candidate.AssociatedExtensionImplementation is { } implementation
+            && SymbolEqualityComparer.Default.Equals(implementation.OriginalDefinition, method.OriginalDefinition));
+      return member is null ? [symbol] : [symbol, member];
    }
 
    private static List<SourceReference> DistinctReferences(List<SourceReference> references)
@@ -221,7 +483,9 @@ internal static class ReferenceSearch
    public static async Task<IReadOnlyList<SymbolCallers>> FindCallersAsync(
       ISymbol symbol, Solution solution, CancellationToken cancellationToken)
    {
-      var callerInfos = await SymbolFinder.FindCallersAsync(symbol, solution, cancellationToken);
+      var callerInfos = new List<SymbolCallerInfo>();
+      foreach (var searched in WithExtensionBlockMember(symbol))
+         callerInfos.AddRange(await SymbolFinder.FindCallersAsync(searched, solution, cancellationToken));
 
       var callers = new CallerList();
       var sites = new HashSet<Location>(SiteComparer.Instance);
@@ -253,19 +517,11 @@ internal static class ReferenceSearch
                callers.Add(callingSymbol, [binding.Location]);
          }
       }
-      else if (symbol.OriginalDefinition is IMethodSymbol { Name: WellKnownMemberNames.DeconstructMethodName } deconstruct)
-      {
-         var target = GetImplementation(deconstruct);
-         var targetBases = await GetBaseMembersAsync(target, baseMembers, solution, cancellationToken);
-         foreach (var pattern in await FindPositionalPatternsAsync(solution, [target, .. targetBases], cancellationToken))
-         {
-            var bound = await FindCalledMemberAsync([GetImplementation(pattern.Method)], target, baseMembers, solution, cancellationToken);
-            if (bound is null || !sites.Add(pattern.Location))
-               continue;
 
-            if (GetCallingSymbol(pattern.Model, pattern.Syntax.SpanStart, cancellationToken) is { } callingSymbol)
-               callers.Add(callingSymbol, [pattern.Location]);
-         }
+      foreach (var (call, _) in await FindImplicitCallsInHierarchyAsync(new ImplicitCallFilter(symbol, solution), solution, cancellationToken))
+      {
+         if (sites.Add(call.Location) && GetCallingSymbol(call.Model, call.Location.SourceSpan.Start, cancellationToken) is { } callingSymbol)
+            callers.Add(callingSymbol, [call.Location]);
       }
 
       return callers.ToSourceOrderedList();

@@ -173,9 +173,9 @@ public class UnusedCodeFixtureTests : IClassFixture<UnusedCodeFixtureWorkspace>
    }
 
    /// <summary>
-   /// Nothing names DeadHandle. The top-level statements dispose a Handle with using, a call to IDisposable.Dispose, so
-   /// every Dispose counts as called. They format a Handle, which calls ToString without a reference to object.ToString,
-   /// so DeadHandle.ToString runs only through its type.
+   /// Nothing names DeadHandle. The top-level statements dispose a Handle with using, which can only run Handle's Dispose,
+   /// so DeadHandle's Dispose and the Release it calls are unused. They format a Handle, which calls ToString without a
+   /// reference to object.ToString, so DeadHandle.ToString runs only through its type.
    /// </summary>
    [Fact]
    public async Task FindUnusedCode_InterfaceImplementationsAndOverrides_RunWhenTheirTypeIsUsedOrTheirBaseIsCalled()
@@ -189,6 +189,8 @@ public class UnusedCodeFixtureTests : IClassFixture<UnusedCodeFixtureWorkspace>
          new[]
          {
             (typeof(ClassSymbolResponse), "DeadHandle", 16),
+            (typeof(MethodSymbolResponse), "Dispose", 18),
+            (typeof(MethodSymbolResponse), "Release", 20),
             (typeof(MethodSymbolResponse), "Describe", 26),
          },
          UnusedSymbolsIn(result.Data, "DispatchRoots.cs"),
@@ -332,6 +334,20 @@ public class UnusedCodeFixtureTests : IClassFixture<UnusedCodeFixtureWorkspace>
          },
          UnusedSymbolsIn(result.Data, "Deconstruction.cs"),
          strict: true);
+   }
+
+   /// <summary>
+   /// The only code that disposes a LoopEnumerator is the foreach of a generic method over an IEnumerable&lt;T&gt;.
+   /// </summary>
+   [Fact]
+   public async Task FindUnusedCode_EnumeratorDisposedByGenericLoop_ReportsNothing()
+   {
+      var tool = new FindUnusedCodeTool(_fixture.Workspace);
+
+      var result = await tool.FindUnusedCodeAsync(
+         includeInternal: true, verbosity: ToolResultVerbosity.Full, maxResults: 500, cancellationToken: CT);
+
+      Assert.Empty(UnusedSymbolsIn(result.Data, "GenericLoops.cs"));
    }
 
    private static List<(Type Kind, string Name, int Line)> UnusedSymbolsIn(FindUnusedCodeResponse data, string fileName) =>

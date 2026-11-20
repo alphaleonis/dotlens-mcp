@@ -378,3 +378,12 @@ public static class CallHierarchyUses
 
    public static bool ViaSibling(CallSibling value) => value is (> 0, _);
 }
+
+public static class CallSiblingUses
+{
+   public static int Assignment(CallSibling value)
+   {
+      var (first, _) = value;
+      return first;
+   }
+}
