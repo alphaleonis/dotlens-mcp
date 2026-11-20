@@ -264,7 +264,8 @@ internal sealed partial class UsageAnalysis
    /// A member that a data source attribute names in a string also has the attribute's owner.
    /// A property also has the generated record Deconstruct methods that read it, see
    /// <see cref="GetGeneratedDeconstructReadersAsync"/>. A member that a record's generated printing reads also has the
-   /// code that formats such a record, see <see cref="GetFormattingReferrersAsync"/>.
+   /// code that formats such a record, see <see cref="GetFormattingReferrersAsync"/>, and a member that its generated
+   /// equality reads has the code that compares or hashes such a record, see <see cref="GetEqualityReferrersAsync"/>.
    /// </remarks>
    private async Task<IReadOnlyList<ISymbol?>> GetReferrersAsync(ISymbol symbol, CancellationToken cancellationToken)
    {
@@ -318,6 +319,9 @@ internal sealed partial class UsageAnalysis
 
       foreach (var formatter in await GetFormattingReferrersAsync(symbol, cancellationToken))
          Add(formatter);
+
+      foreach (var comparer in await GetEqualityReferrersAsync(symbol, cancellationToken))
+         Add(comparer);
 
       _referrers[symbol] = referrers;
       return referrers;

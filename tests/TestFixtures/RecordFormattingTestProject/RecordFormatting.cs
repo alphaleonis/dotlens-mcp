@@ -119,7 +119,7 @@ internal static class RecordFormattingUses
 
    private static int Keep(UpcastBaseNote note) => note.GetHashCode();
 
-   private static int Read(StoredNote note) => note.GetHashCode();
+   private static int Read(StoredNote note) => note is null ? 0 : 1;
 
    private static int Read(DerivedOnlyNote note) => note.GetHashCode();
 }
@@ -228,7 +228,7 @@ internal static class DelegateAndGenericUses
 
    private static CovariantReturnNote MakeCovariantReturnNote() => new("k");
 
-   private static void Take(TypedGroupNote note) => Console.WriteLine(note.GetHashCode());
+   private static void Take(TypedGroupNote note) => Console.WriteLine(note is null ? 0 : 1);
 }
 
 internal sealed record EnumeratedOnlyNote(string Text);
@@ -244,7 +244,7 @@ internal static class EnumeratedOnlyUses
          take(note);
    }
 
-   private static void Take(EnumeratedOnlyNote note) => Console.WriteLine(note.GetHashCode());
+   private static void Take(EnumeratedOnlyNote note) => Console.WriteLine(note is null ? 0 : 1);
 }
 
 internal sealed record InjectedHandlerNote(string Text);
