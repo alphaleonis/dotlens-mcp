@@ -53,6 +53,17 @@ internal enum ImplicitCallShapes
 
    /// <summary>The Dispose call of a using on a value whose type is a type parameter.</summary>
    TypeParameterUsing = 1 << 13,
+
+   /// <summary>The user-defined <c>==</c> or <c>!=</c> that a tuple equality calls for a pair of elements.</summary>
+   TupleEquality = 1 << 14,
+
+   /// <summary>
+   /// The Add calls of a collection expression, and the constructor or builder method of a params collection.
+   /// </summary>
+   CollectionExpression = 1 << 15,
+
+   /// <summary>The members of the async method builder that an async method, lambda or local function calls.</summary>
+   AsyncMethodBuilder = 1 << 16,
 }
 
 /// <summary>
@@ -70,13 +81,16 @@ internal sealed record ImplicitCallSite(Location Location, ISymbol Member, IType
 /// </summary>
 /// <remarks>
 /// Each call sits at the code that makes it, such as the await keyword of an await, the foreach keyword, the keyword
-/// of a query clause, the bracket of an index or a list pattern, or the expression that a conversion converts. Each call
+/// of a query clause, the bracket of an index or a list pattern, the operator of a tuple equality, the async keyword of
+/// an async function, or the expression that a conversion converts. Each call
 /// also has the static type of the value it is made on, which decides which implementations an interface member can
 /// reach.
 /// </remarks>
 internal static class ImplicitCalls
 {
    private const string InterpolatedStringHandlerAttribute = "System.Runtime.CompilerServices.InterpolatedStringHandlerAttribute";
+   private const string AsyncMethodBuilderAttribute = "System.Runtime.CompilerServices.AsyncMethodBuilderAttribute";
+   private const string CollectionBuilderAttribute = "System.Runtime.CompilerServices.CollectionBuilderAttribute";
 
    /// <summary>
    /// Returns the kinds of code that can call <paramref name="symbol"/> without naming it.
@@ -91,33 +105,134 @@ internal static class ImplicitCalls
       IMethodSymbol { MethodKind: MethodKind.Conversion } => ImplicitCallShapes.Conversion,
       IMethodSymbol { MethodKind: MethodKind.DelegateInvoke } => ImplicitCallShapes.DelegateInvoke,
       IMethodSymbol { MethodKind: MethodKind.Constructor, ContainingType: { } type } =>
-         type.GetAttributes().Any(attribute => attribute.AttributeClass?.ToDisplayString() == InterpolatedStringHandlerAttribute)
+         (type.GetAttributes().Any(attribute => attribute.AttributeClass?.ToDisplayString() == InterpolatedStringHandlerAttribute)
             ? ImplicitCallShapes.InterpolatedStringHandler
-            : ImplicitCallShapes.None,
-      IMethodSymbol method => GetPatternName(method) switch
-      {
-         WellKnownMemberNames.DeconstructMethodName => ImplicitCallShapes.PositionalPattern,
-         WellKnownMemberNames.TrueOperatorName or WellKnownMemberNames.FalseOperatorName => ImplicitCallShapes.TrueOrFalse,
-         "GetAwaiter" or "GetResult" or "OnCompleted" or "UnsafeOnCompleted" => ImplicitCallShapes.Await,
-         "GetAsyncEnumerator" or "MoveNextAsync" => ImplicitCallShapes.AsyncForEach,
-         "DisposeAsync" => ImplicitCallShapes.AsyncForEach | ImplicitCallShapes.AsyncUsing,
-         "Dispose" => ImplicitCallShapes.ForEachDispose | ImplicitCallShapes.TypeParameterUsing,
-         "Select" or "SelectMany" or "Where" or "Join" or "GroupJoin" or "OrderBy" or "OrderByDescending" or "ThenBy"
-            or "ThenByDescending" or "GroupBy" or "Cast" => ImplicitCallShapes.Query,
-         "AppendLiteral" or "AppendFormatted" => ImplicitCallShapes.InterpolatedStringHandler,
-         "GetPinnableReference" => ImplicitCallShapes.Fixed,
-         "Slice" => ImplicitCallShapes.IndexOrRange | ImplicitCallShapes.ListPattern,
-         _ => ImplicitCallShapes.None,
-      },
+            : ImplicitCallShapes.None)
+         | (IsEnumerable(type) ? ImplicitCallShapes.CollectionExpression : ImplicitCallShapes.None),
+
+      IMethodSymbol method =>
+         GetPatternShapes(method) | (IsCollectionBuilder(method) ? ImplicitCallShapes.CollectionExpression : ImplicitCallShapes.None),
       IPropertySymbol { IsIndexer: true } => ImplicitCallShapes.ListPattern,
       IPropertySymbol property => (GetPatternName(property), property.Type.SpecialType) switch
       {
          ("IsCompleted", _) => ImplicitCallShapes.Await,
+         ("Task", _) when IsAsyncMethodBuilder(property.ContainingType) => ImplicitCallShapes.AsyncMethodBuilder,
          ("Length" or "Count", SpecialType.System_Int32) => ImplicitCallShapes.IndexOrRange | ImplicitCallShapes.ListPattern,
          _ => ImplicitCallShapes.None,
       },
       _ => ImplicitCallShapes.None,
    };
+
+   private static ImplicitCallShapes GetPatternShapes(IMethodSymbol method) => GetPatternName(method) switch
+   {
+      WellKnownMemberNames.EqualityOperatorName or WellKnownMemberNames.InequalityOperatorName => ImplicitCallShapes.TupleEquality,
+      "Add" when CanBeCollection(GetAddReceiver(method)) => ImplicitCallShapes.CollectionExpression,
+      "Create" when method is { IsStatic: true, Parameters: [] } && IsAsyncMethodBuilder(method.ContainingType) => ImplicitCallShapes.AsyncMethodBuilder,
+      "Start" or "SetStateMachine" or "SetException" or "SetResult" or "AwaitOnCompleted" or "AwaitUnsafeOnCompleted"
+         when !method.IsStatic && IsAsyncMethodBuilder(method.ContainingType) => ImplicitCallShapes.AsyncMethodBuilder,
+      WellKnownMemberNames.DeconstructMethodName => ImplicitCallShapes.PositionalPattern,
+      WellKnownMemberNames.TrueOperatorName or WellKnownMemberNames.FalseOperatorName => ImplicitCallShapes.TrueOrFalse,
+      "GetAwaiter" or "GetResult" or "OnCompleted" or "UnsafeOnCompleted" => ImplicitCallShapes.Await,
+      "GetAsyncEnumerator" or "MoveNextAsync" => ImplicitCallShapes.AsyncForEach,
+      "DisposeAsync" => ImplicitCallShapes.AsyncForEach | ImplicitCallShapes.AsyncUsing,
+      "Dispose" => ImplicitCallShapes.ForEachDispose | ImplicitCallShapes.TypeParameterUsing,
+      "Select" or "SelectMany" or "Where" or "Join" or "GroupJoin" or "OrderBy" or "OrderByDescending" or "ThenBy"
+         or "ThenByDescending" or "GroupBy" or "Cast" => ImplicitCallShapes.Query,
+      "AppendLiteral" or "AppendFormatted" => ImplicitCallShapes.InterpolatedStringHandler,
+      "GetPinnableReference" => ImplicitCallShapes.Fixed,
+      "Slice" => ImplicitCallShapes.IndexOrRange | ImplicitCallShapes.ListPattern,
+      _ => ImplicitCallShapes.None,
+   };
+
+   /// <summary>
+   /// Returns whether a collection type names the method as its builder, with a CollectionBuilder attribute on the
+   /// method's return type or on a base type or interface of it.
+   /// </summary>
+   /// <remarks>
+   /// The compiler takes a builder method only when its return type converts to the collection type by identity, an
+   /// implicit reference conversion or boxing, so no other type can name it, see
+   /// <see href="https://github.com/dotnet/roslyn/blob/1324e1d34a0490454837a22370e75bbaeecffb87/src/Compilers/CSharp/Portable/Binder/Binder_Conversions.cs#L1604-L1613">GetCollectionBuilderMethods</see>.
+   /// </remarks>
+   private static bool IsCollectionBuilder(IMethodSymbol method)
+   {
+      if (method is not { IsStatic: true, Parameters: [.., { Type: var elements }] } || !IsReadOnlySpan(elements))
+         return false;
+
+      IEnumerable<ITypeSymbol> returned = method.ReturnType is ITypeParameterSymbol parameter ? parameter.ConstraintTypes : [method.ReturnType];
+      return returned
+         .SelectMany(type => (IEnumerable<ITypeSymbol>)[type, .. GetBaseTypes(type), .. type.AllInterfaces])
+         .Any(collection => collection.OriginalDefinition.GetAttributes().Any(attribute =>
+            attribute.AttributeClass?.ToDisplayString() == CollectionBuilderAttribute
+            && attribute.ConstructorArguments is [{ Value: INamedTypeSymbol builder }, { Value: string name }]
+            && name == method.Name
+            && SymbolEqualityComparer.Default.Equals(builder.OriginalDefinition, method.ContainingType.OriginalDefinition)));
+
+      static IEnumerable<ITypeSymbol> GetBaseTypes(ITypeSymbol type)
+      {
+         for (var current = type.BaseType; current is not null; current = current.BaseType)
+            yield return current;
+      }
+   }
+
+   /// <summary>
+   /// Returns the type of the collection that an Add method adds to: the receiver of an extension method or an extension
+   /// block member, or else the type that declares the method.
+   /// </summary>
+   /// <returns>The type, or null when the method has none, as a static method without parameters.</returns>
+   private static ITypeSymbol? GetAddReceiver(IMethodSymbol method) => method switch
+   {
+      { ContainingType: { IsExtension: true } extension } => extension.ExtensionParameter?.Type,
+      { IsStatic: true, Parameters: [var receiver, ..] } => receiver.Type,
+      { IsStatic: true } => null,
+      _ => method.ContainingType,
+   };
+
+   /// <summary>
+   /// Returns whether a value of the type can be a collection that a collection expression or initializer adds to: the
+   /// type implements IEnumerable, or it is object, an interface, a type parameter, or a class outside the solution that
+   /// a collection can derive from.
+   /// </summary>
+   /// <remarks>
+   /// A class in the solution that a collection derives from is decided by its derived classes, see
+   /// <see cref="GetAddBaseClass"/>.
+   /// </remarks>
+   private static bool CanBeCollection(ITypeSymbol? type) =>
+      IsEnumerable(type)
+      || type is { SpecialType: SpecialType.System_Object } or { TypeKind: TypeKind.Interface } or ITypeParameterSymbol
+      || (type is INamedTypeSymbol { TypeKind: TypeKind.Class, IsSealed: false, IsStatic: false } open && !open.Locations.Any(location => location.IsInSource));
+
+   /// <summary>
+   /// Returns the class in the solution whose derived classes decide whether an Add method can be a collection's Add: the
+   /// class that declares the method, or that its extension extends, when it is not sealed and does not implement
+   /// IEnumerable itself.
+   /// </summary>
+   /// <returns>The class, or null when <see cref="GetShapes"/> decides the method alone.</returns>
+   public static INamedTypeSymbol? GetAddBaseClass(ISymbol symbol) =>
+      symbol is IMethodSymbol method
+      && GetPatternName(method) == "Add"
+      && GetAddReceiver(method) is INamedTypeSymbol { TypeKind: TypeKind.Class, IsSealed: false, IsStatic: false } owner
+      && !CanBeCollection(owner)
+         ? owner
+         : null;
+
+   public static bool IsEnumerable(ITypeSymbol? type) => type switch
+   {
+      null => false,
+      ITypeParameterSymbol parameter => parameter.ConstraintTypes.Any(IsEnumerable),
+      _ => type.SpecialType == SpecialType.System_Collections_IEnumerable
+         || type.AllInterfaces.Any(contract => contract.SpecialType == SpecialType.System_Collections_IEnumerable),
+   };
+
+   /// <summary>
+   /// Returns whether the type can be an async method builder: it declares a public static parameterless Create that
+   /// returns the type, as the compiler requires of every custom builder.
+   /// </summary>
+   private static bool IsAsyncMethodBuilder(INamedTypeSymbol? type) =>
+      type?.GetMembers("Create").Any(member => member is IMethodSymbol { IsStatic: true, Parameters: [], IsGenericMethod: false, DeclaredAccessibility: Accessibility.Public } create
+         && SymbolEqualityComparer.Default.Equals(create.ReturnType.OriginalDefinition, type.OriginalDefinition)) == true;
+
+   private static bool IsReadOnlySpan(ITypeSymbol type) =>
+      type is INamedTypeSymbol { Name: "ReadOnlySpan", Arity: 1, ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } };
 
    /// <summary>
    /// Returns the name that the compiler looks the member up by: the name of the interface member that an explicit
@@ -160,9 +275,23 @@ internal static class ImplicitCalls
       QueryClauseSyntax or SelectOrGroupClauseSyntax or OrderingSyntax => ImplicitCallShapes.Query,
       InterpolatedStringExpressionSyntax => ImplicitCallShapes.InterpolatedStringHandler,
       FixedStatementSyntax => ImplicitCallShapes.Fixed,
-      ElementAccessExpressionSyntax or ElementBindingExpressionSyntax => ImplicitCallShapes.IndexOrRange,
+      ElementAccessExpressionSyntax or ElementBindingExpressionSyntax => ImplicitCallShapes.IndexOrRange | ImplicitCallShapes.CollectionExpression,
       ListPatternSyntax => ImplicitCallShapes.ListPattern,
-      InvocationExpressionSyntax => ImplicitCallShapes.DelegateInvoke,
+      InvocationExpressionSyntax => ImplicitCallShapes.DelegateInvoke | ImplicitCallShapes.CollectionExpression,
+      BaseObjectCreationExpressionSyntax or ConstructorInitializerSyntax or PrimaryConstructorBaseTypeSyntax or CollectionExpressionSyntax =>
+         ImplicitCallShapes.CollectionExpression,
+      InitializerExpressionSyntax initializer
+         when initializer.IsKind(SyntaxKind.ObjectInitializerExpression) || initializer.IsKind(SyntaxKind.CollectionInitializerExpression) =>
+         ImplicitCallShapes.CollectionExpression,
+      ConstructorDeclarationSyntax { Initializer: null } constructor when !constructor.Modifiers.Any(SyntaxKind.StaticKeyword) =>
+         ImplicitCallShapes.CollectionExpression,
+      ClassDeclarationSyntax or RecordDeclarationSyntax { ClassOrStructKeyword.RawKind: not (int)SyntaxKind.StructKeyword } =>
+         ImplicitCallShapes.CollectionExpression,
+      BinaryExpressionSyntax binary when binary.IsKind(SyntaxKind.EqualsExpression) || binary.IsKind(SyntaxKind.NotEqualsExpression) =>
+         ImplicitCallShapes.TupleEquality | ImplicitCallShapes.Conversion | ImplicitCallShapes.TrueOrFalse,
+      MethodDeclarationSyntax method when method.Modifiers.Any(SyntaxKind.AsyncKeyword) => ImplicitCallShapes.AsyncMethodBuilder,
+      LocalFunctionStatementSyntax function when function.Modifiers.Any(SyntaxKind.AsyncKeyword) => ImplicitCallShapes.AsyncMethodBuilder,
+      AnonymousFunctionExpressionSyntax function when function.AsyncKeyword.IsKind(SyntaxKind.AsyncKeyword) => ImplicitCallShapes.AsyncMethodBuilder,
       RecursivePatternSyntax { PositionalPatternClause: not null } => ImplicitCallShapes.PositionalPattern,
       ParenthesizedVariableDesignationSyntax when IsVarPatternDesignation(node) => ImplicitCallShapes.PositionalPattern,
       AssignmentExpressionSyntax { Left: TupleExpressionSyntax or DeclarationExpressionSyntax } => ImplicitCallShapes.Conversion,
@@ -196,12 +325,12 @@ internal static class ImplicitCalls
       var calls = new CallSites();
       var disposeCalls = new Dictionary<SyntaxNode, List<IInvocationOperation>>();
       foreach (var candidate in candidates)
-         AddCalls(model, candidate, disposeCalls, calls, cancellationToken);
+         AddCalls(model, candidate, shapes, disposeCalls, calls, cancellationToken);
 
       if (NeedsOperations(shapes))
       {
          foreach (var operation in GetOperationRoots(model, root, cancellationToken).SelectMany(operation => operation.DescendantsAndSelf()))
-            AddOperatorCalls(operation, calls);
+            AddOperatorCalls(model.Compilation, operation, calls);
       }
 
       return calls.Sites;
@@ -286,9 +415,7 @@ internal static class ImplicitCalls
    /// <param name="types">The list that the types are added to.</param>
    private static void AddDeconstructedTypes(DeconstructionInfo info, ITypeSymbol? source, List<ITypeSymbol?> types)
    {
-      List<ITypeSymbol?> parts = info.Method is { } deconstruct
-         ? [.. deconstruct.Parameters.Where(parameter => parameter.RefKind == RefKind.Out).Select(parameter => parameter.Type)]
-         : source is INamedTypeSymbol { IsTupleType: true } tuple ? [.. tuple.TupleElements.Select(element => element.Type)] : [];
+      var parts = GetDeconstructedParts(info, source);
       types.AddRange(parts);
 
       // Each nested deconstruction splits the part at its position.
@@ -299,6 +426,7 @@ internal static class ImplicitCalls
    private static void AddCalls(
       SemanticModel model,
       SyntaxNode node,
+      ImplicitCallShapes shapes,
       Dictionary<SyntaxNode, List<IInvocationOperation>> disposeCalls,
       CallSites add,
       CancellationToken cancellationToken)
@@ -351,6 +479,9 @@ internal static class ImplicitCalls
                   add.Add(bracket, slice, access.Instance?.Type);
             }
 
+            if ((shapes & ImplicitCallShapes.CollectionExpression) != 0)
+               AddParamsCollectionCalls(model, node, add, cancellationToken);
+
             break;
          case ListPatternSyntax listPattern:
             if (model.GetOperation(listPattern, cancellationToken) is IListPatternOperation list)
@@ -372,6 +503,31 @@ internal static class ImplicitCalls
                && model.GetSymbolInfo(invocation.Expression, cancellationToken).Symbol is not IMethodSymbol { MethodKind: MethodKind.DelegateInvoke })
                add.Add(invocation.ArgumentList.OpenParenToken, invoke);
 
+            if ((shapes & ImplicitCallShapes.CollectionExpression) != 0)
+               AddParamsCollectionCalls(model, node, add, cancellationToken);
+
+            break;
+         case BaseObjectCreationExpressionSyntax or ConstructorInitializerSyntax or PrimaryConstructorBaseTypeSyntax:
+            AddParamsCollectionCalls(model, node, add, cancellationToken);
+            break;
+         case InitializerExpressionSyntax initializer:
+            AddInitializerParamsCollections(model, initializer, add, cancellationToken);
+            break;
+         case ConstructorDeclarationSyntax or ClassDeclarationSyntax or RecordDeclarationSyntax:
+            AddImplicitBaseCallParamsCollections(model, node, add, cancellationToken);
+            break;
+         case CollectionExpressionSyntax collection:
+            if (model.GetOperation(collection, cancellationToken) is ICollectionExpressionOperation collectionOperation)
+               AddCollectionAddCalls(model, collectionOperation, add);
+
+            break;
+         case BinaryExpressionSyntax binary:
+            if (model.GetOperation(binary, cancellationToken) is ITupleBinaryOperation)
+               AddTupleEqualityCalls(model, binary, add, cancellationToken);
+
+            break;
+         case MethodDeclarationSyntax or LocalFunctionStatementSyntax or AnonymousFunctionExpressionSyntax:
+            AddBuilderCalls(model, node, add, cancellationToken);
             break;
          case RecursivePatternSyntax or ParenthesizedVariableDesignationSyntax:
             // A positional pattern sits at the parentheses that deconstruct.
@@ -380,7 +536,8 @@ internal static class ImplicitCalls
 
             break;
          case AssignmentExpressionSyntax assignment:
-            AddDeconstructionConversions(model.GetDeconstructionInfo(assignment), assignment.Left, add);
+            AddDeconstructionConversions(
+               model, model.GetDeconstructionInfo(assignment), assignment.Left, model.GetTypeInfo(assignment.Right, cancellationToken).Type, add);
             break;
          default:
             throw new InvalidOperationException($"Unexpected candidate: {node.Kind()}");
@@ -408,14 +565,17 @@ internal static class ImplicitCalls
       add.Add(site, info.GetResultMethod, awaiter);
 
       var compilation = model.Compilation;
-      var critical = compilation.GetTypeByMetadataName("System.Runtime.CompilerServices.ICriticalNotifyCompletion");
-      var notify = compilation.GetTypeByMetadataName("System.Runtime.CompilerServices.INotifyCompletion");
-      var (contract, name) = critical is not null && compilation.ClassifyCommonConversion(awaiter, critical).IsImplicit
-         ? (critical, "UnsafeOnCompleted")
-         : (notify, "OnCompleted");
+      var (contract, name) = IsCriticalAwaiter(compilation, awaiter)
+         ? (compilation.GetTypeByMetadataName(CriticalNotifyCompletion), "UnsafeOnCompleted")
+         : (compilation.GetTypeByMetadataName("System.Runtime.CompilerServices.INotifyCompletion"), "OnCompleted");
       if (contract is not null && compilation.ClassifyCommonConversion(awaiter, contract).IsImplicit)
          add.Add(site, contract.GetMembers(name).FirstOrDefault(), awaiter);
    }
+
+   private const string CriticalNotifyCompletion = "System.Runtime.CompilerServices.ICriticalNotifyCompletion";
+
+   private static bool IsCriticalAwaiter(Compilation compilation, ITypeSymbol awaiter) =>
+      compilation.GetTypeByMetadataName(CriticalNotifyCompletion) is { } critical && compilation.ClassifyCommonConversion(awaiter, critical).IsImplicit;
 
    /// <summary>
    /// Adds the calls of a foreach that find-references misses: GetAsyncEnumerator, MoveNextAsync, DisposeAsync and
@@ -446,9 +606,14 @@ internal static class ImplicitCalls
          case ForEachStatementSyntax single:
             add.Add(single.Identifier, info.ElementConversion.MethodSymbol);
             add.Add(single.Identifier, info.CurrentConversion.MethodSymbol);
+            if (info.ElementConversion.MethodSymbol is null
+               && info.ElementType is { } element
+               && model.GetDeclaredSymbol(single) is ILocalSymbol { Type: var variable })
+               AddTupleElementConversions(model.Compilation, element, variable, single.Identifier, add);
+
             break;
          case ForEachVariableStatementSyntax deconstruction:
-            AddDeconstructionConversions(model.GetDeconstructionInfo(deconstruction), deconstruction.Variable, add);
+            AddDeconstructionConversions(model, model.GetDeconstructionInfo(deconstruction), deconstruction.Variable, info.ElementType, add);
             break;
          default:
             throw new InvalidOperationException($"Unexpected foreach: {forEach.Kind()}");
@@ -652,12 +817,29 @@ internal static class ImplicitCalls
    }
 
    /// <summary>
-   /// Adds the user-defined conversion of each element of a deconstruction, at the element that receives the value.
+   /// Returns the types of the parts that a deconstruction splits a value of <paramref name="source"/> into: the out
+   /// parameters of the Deconstruct that it calls, or the elements of the tuple that it splits.
    /// </summary>
-   private static void AddDeconstructionConversions(DeconstructionInfo info, SyntaxNode target, CallSites add)
+   /// <returns>The types, or an empty list when the deconstruction splits a tuple whose type is not known.</returns>
+   private static List<ITypeSymbol?> GetDeconstructedParts(DeconstructionInfo info, ITypeSymbol? source) =>
+      info.Method is { } deconstruct
+         ? [.. deconstruct.Parameters.Where(parameter => parameter.RefKind == RefKind.Out).Select(parameter => parameter.Type)]
+         : source is INamedTypeSymbol { IsTupleType: true } tuple ? [.. tuple.TupleElements.Select(element => element.Type)] : [];
+
+   /// <summary>
+   /// Adds the user-defined conversion of each element of a deconstruction, and those of a tuple conversion of an
+   /// element, at the element that receives the value.
+   /// </summary>
+   /// <param name="source">The static type of the deconstructed value, or null when it is not known.</param>
+   private static void AddDeconstructionConversions(SemanticModel model, DeconstructionInfo info, SyntaxNode target, ITypeSymbol? source, CallSites add)
    {
       var site = target is DeclarationExpressionSyntax { Designation: SingleVariableDesignationSyntax designation } ? designation : target;
       add.Add(site, info.Conversion?.MethodSymbol);
+      if (info.Conversion is { MethodSymbol: null, IsIdentity: false }
+         && source is not null
+         && target is ExpressionSyntax expression
+         && model.GetTypeInfo(expression).Type is { } destination)
+         AddTupleElementConversions(model.Compilation, source, destination, site, add);
 
       IReadOnlyList<SyntaxNode> elements = target switch
       {
@@ -666,20 +848,25 @@ internal static class ImplicitCalls
          ParenthesizedVariableDesignationSyntax designations => designations.Variables,
          _ => [],
       };
-      foreach (var (nested, element) in info.Nested.Zip(elements))
-         AddDeconstructionConversions(nested, element, add);
+      var parts = GetDeconstructedParts(info, source);
+      for (var index = 0; index < info.Nested.Length && index < elements.Count; index++)
+         AddDeconstructionConversions(model, info.Nested[index], elements[index], index < parts.Count ? parts[index] : null, add);
    }
 
    /// <summary>
-   /// Adds the user-defined conversions that no cast names, and the operator true or false that a condition,
-   /// <c>&amp;&amp;</c> or <c>||</c> calls. Find-references reports the conversion of a cast itself.
+   /// Adds the user-defined conversions that no cast names, those of the elements of a tuple conversion, and the
+   /// operator true or false that a condition, <c>&amp;&amp;</c> or <c>||</c> calls. Find-references reports the conversion of
+   /// a cast itself.
    /// </summary>
-   private static void AddOperatorCalls(IOperation operation, CallSites add)
+   private static void AddOperatorCalls(Compilation compilation, IOperation operation, CallSites add)
    {
       switch (operation)
       {
          case IConversionOperation { OperatorMethod: { } conversion } converted when !IsInCast(converted):
             add.Add(converted.Syntax, conversion);
+            break;
+         case IConversionOperation { OperatorMethod: null, Operand.Type: { } source, Type: { } destination } converted:
+            AddTupleElementConversions(compilation, source, destination, converted.Syntax, add);
             break;
          case IUnaryOperation { OperatorKind: UnaryOperatorKind.True or UnaryOperatorKind.False, OperatorMethod: { } test } unary:
             add.Add(unary.Syntax, test);
@@ -691,6 +878,504 @@ internal static class ImplicitCalls
             add.Add(compound.Target.Syntax, compound.InConversion.MethodSymbol);
             add.Add(compound.Target.Syntax, compound.OutConversion.MethodSymbol);
             break;
+      }
+   }
+
+   /// <summary>
+   /// Adds the user-defined conversion of each element of a tuple conversion from <paramref name="source"/> to
+   /// <paramref name="destination"/>, at any depth and through nullable tuples, at <paramref name="site"/>.
+   /// </summary>
+   /// <remarks>
+   /// The semantic model does not expose the conversions of the elements, so each pair of element types is classified as
+   /// the compiler classifies it: the implicit conversion when there is one, and the explicit conversion of a cast
+   /// otherwise.
+   /// </remarks>
+   private static void AddTupleElementConversions(
+      Compilation compilation, ITypeSymbol source, ITypeSymbol destination, SyntaxNodeOrToken site, CallSites add)
+   {
+      if (StripNullable(source) is not INamedTypeSymbol { IsTupleType: true } from
+         || StripNullable(destination) is not INamedTypeSymbol { IsTupleType: true } to
+         || from.TupleElements.Length != to.TupleElements.Length)
+         return;
+
+      foreach (var (element, target) in from.TupleElements.Zip(to.TupleElements))
+      {
+         if (compilation.ClassifyCommonConversion(element.Type, target.Type).MethodSymbol is { } conversion)
+            add.Add(site, conversion);
+         else
+            AddTupleElementConversions(compilation, element.Type, target.Type, site, add);
+      }
+   }
+
+   private static ITypeSymbol StripNullable(ITypeSymbol type) =>
+      type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T, TypeArguments: [var underlying] } ? underlying : type;
+
+   /// <summary>
+   /// An operand of a tuple equality, or an element of one: the code that gives its value, and its natural type, or null
+   /// when it has none.
+   /// </summary>
+   /// <param name="IsLiteral">Whether the code is a tuple literal, whose elements the compiler compares as written.</param>
+   /// <param name="IsDefault">Whether the code is a default literal, which takes the type of the other operand.</param>
+   private readonly record struct TupleOperand(ExpressionSyntax Syntax, ITypeSymbol? Type, bool IsLiteral, bool IsDefault);
+
+   /// <summary>
+   /// Adds the user-defined operator that a tuple equality calls for each pair of elements, at the operator token. For an
+   /// operator that does not return bool, it also adds the conversion to bool that tests the result, or else the
+   /// operator false of <c>==</c> or the operator true of <c>!=</c>.
+   /// </summary>
+   /// <remarks>
+   /// The semantic model does not expose these operators, so each pair is bound as a comparison in place of the tuple
+   /// equality. The compiler compares the elements of a tuple literal as written, and the elements of any other tuple as
+   /// values of their types, see <see href="https://github.com/dotnet/roslyn/blob/1324e1d34a0490454837a22370e75bbaeecffb87/src/Compilers/CSharp/Portable/Binder/Binder_TupleOperators.cs#L376-L394">GetTupleArgumentsOrPlaceholders</see>.
+   /// A field access stands for such a value, as it is never a constant. The result's test follows
+   /// <see href="https://github.com/dotnet/roslyn/blob/1324e1d34a0490454837a22370e75bbaeecffb87/src/Compilers/CSharp/Portable/Binder/Binder_TupleOperators.cs#L120-L172">PrepareBoolConversionAndTruthOperator</see>.
+   /// </remarks>
+   private static void AddTupleEqualityCalls(SemanticModel model, BinaryExpressionSyntax binary, CallSites add, CancellationToken cancellationToken)
+   {
+      AddElementComparisons(GetTupleOperand(model, binary.Left, cancellationToken), GetTupleOperand(model, binary.Right, cancellationToken));
+
+      void AddElementComparisons(TupleOperand left, TupleOperand right)
+      {
+         if (GetTupleParts(model, left, right, cancellationToken) is { } leftParts
+            && GetTupleParts(model, right, left, cancellationToken) is { } rightParts
+            && !(left.IsDefault && right.IsDefault))
+         {
+            if (leftParts.Count == rightParts.Count)
+            {
+               foreach (var (leftPart, rightPart) in leftParts.Zip(rightParts))
+                  AddElementComparisons(leftPart, rightPart);
+            }
+
+            return;
+         }
+
+         var comparison = SyntaxFactory.BinaryExpression(
+            binary.Kind(), Parenthesize(left.Syntax.WithoutTrivia()), Parenthesize(right.Syntax.WithoutTrivia()));
+         if (model.GetSpeculativeSymbolInfo(binary.SpanStart, comparison, SpeculativeBindingOption.BindAsExpression).Symbol
+            is not IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator } comparer)
+            return;
+
+         add.Add(binary.OperatorToken, comparer);
+         if (comparer.ReturnType.SpecialType == SpecialType.System_Boolean)
+            return;
+
+         var toBool = model.Compilation.ClassifyCommonConversion(comparer.ReturnType, model.Compilation.GetSpecialType(SpecialType.System_Boolean));
+         add.Add(
+            binary.OperatorToken,
+            toBool.IsImplicit
+               ? toBool.MethodSymbol
+               : FindTruthOperator(comparer.ReturnType, binary.IsKind(SyntaxKind.EqualsExpression) ? WellKnownMemberNames.FalseOperatorName : WellKnownMemberNames.TrueOperatorName));
+      }
+   }
+
+   private static TupleOperand GetTupleOperand(SemanticModel model, ExpressionSyntax syntax, CancellationToken cancellationToken)
+   {
+      var unwrapped = syntax.WithoutParentheses();
+      return new TupleOperand(
+         syntax,
+         model.GetTypeInfo(syntax, cancellationToken).Type,
+         unwrapped is TupleExpressionSyntax,
+         unwrapped.IsKind(SyntaxKind.DefaultLiteralExpression));
+   }
+
+   /// <summary>
+   /// Returns the elements of <paramref name="operand"/> that a tuple equality compares with those of
+   /// <paramref name="other"/>.
+   /// </summary>
+   /// <returns>The elements, or null when the operand is not a tuple with more than one element.</returns>
+   private static List<TupleOperand>? GetTupleParts(SemanticModel model, TupleOperand operand, TupleOperand other, CancellationToken cancellationToken)
+   {
+      if (operand.IsLiteral && operand.Syntax.WithoutParentheses() is TupleExpressionSyntax literal)
+         return [.. literal.Arguments.Select(argument => GetTupleOperand(model, argument.Expression, cancellationToken))];
+
+      // A default literal compares as a value of the other operand's type, so the other operand's elements stand for it.
+      var (holder, type) = operand.IsDefault ? (other.Syntax, other.Type) : (operand.Syntax, operand.Type);
+      if (type is null || StripNullable(type) is not INamedTypeSymbol { IsTupleType: true, TupleElements.Length: > 1 } tuple)
+         return null;
+
+      var value = SyntaxFactory.ParenthesizedExpression(holder.WithoutTrivia());
+      ExpressionSyntax tupleValue = SymbolEqualityComparer.Default.Equals(type, tuple)
+         ? value
+         : SyntaxFactory.InvocationExpression(SyntaxFactory.MemberAccessExpression(
+            SyntaxKind.SimpleMemberAccessExpression, value, SyntaxFactory.IdentifierName("GetValueOrDefault")));
+      return [.. tuple.TupleElements.Select((element, index) => new TupleOperand(
+         SyntaxFactory.MemberAccessExpression(SyntaxKind.SimpleMemberAccessExpression, tupleValue, SyntaxFactory.IdentifierName($"Item{index + 1}")),
+         element.Type,
+         IsLiteral: false,
+         IsDefault: false))];
+   }
+
+   private static ExpressionSyntax WithoutParentheses(this ExpressionSyntax expression)
+   {
+      while (expression is ParenthesizedExpressionSyntax parenthesized)
+         expression = parenthesized.Expression;
+
+      return expression;
+   }
+
+   private static ExpressionSyntax Parenthesize(ExpressionSyntax expression) =>
+      expression is ParenthesizedExpressionSyntax ? expression : SyntaxFactory.ParenthesizedExpression(expression);
+
+   /// <summary>
+   /// Returns the user-defined operator true or false that tests a value of <paramref name="type"/>: the first that the
+   /// type or one of its base classes declares.
+   /// </summary>
+   /// <returns>The operator, or null when there is none.</returns>
+   /// <remarks>
+   /// An operator true or false takes a value of its declaring type, so only the type and its base classes declare one
+   /// that applies.
+   /// </remarks>
+   private static IMethodSymbol? FindTruthOperator(ITypeSymbol type, string name)
+   {
+      for (var current = StripNullable(type); current is not null; current = current.BaseType)
+      {
+         if (current.GetMembers(name).OfType<IMethodSymbol>().FirstOrDefault(method => method.Parameters.Length == 1) is { } found)
+            return found;
+      }
+
+      return null;
+   }
+
+   /// <summary>
+   /// Adds the constructor or builder method that each params collection of a call creates its collection with, at the
+   /// start of the argument list, and the Add calls of its elements, see <see cref="AddCollectionAddCalls"/>.
+   /// </summary>
+   private static void AddParamsCollectionCalls(SemanticModel model, SyntaxNode call, CallSites add, CancellationToken cancellationToken)
+   {
+      // The symbol rules out most calls before their operations are built.
+      var parameters = model.GetSymbolInfo(call, cancellationToken).Symbol switch
+      {
+         IMethodSymbol method => method.Parameters,
+         IPropertySymbol property => property.Parameters,
+         _ => [],
+      };
+      if (parameters is not [.., { IsParamsCollection: true }] || Unwrap(model.GetOperation(call, cancellationToken), call) is not { } operation)
+         return;
+
+      SyntaxNodeOrToken site = call switch
+      {
+         InvocationExpressionSyntax invocation => invocation.ArgumentList.OpenParenToken,
+         BaseObjectCreationExpressionSyntax { ArgumentList: { } arguments } => arguments.OpenParenToken,
+         ElementAccessExpressionSyntax access => access.ArgumentList.OpenBracketToken,
+         ElementBindingExpressionSyntax binding => binding.ArgumentList.OpenBracketToken,
+         ConstructorInitializerSyntax initializer => initializer.ArgumentList.OpenParenToken,
+         PrimaryConstructorBaseTypeSyntax baseType => baseType.ArgumentList.OpenParenToken,
+         _ => call,
+      };
+      AddParamsCollections(model, operation, site, add);
+   }
+
+   private static void AddParamsCollections(SemanticModel model, IOperation call, SyntaxNodeOrToken site, CallSites add)
+   {
+      foreach (var argument in call.ChildOperations.OfType<IArgumentOperation>())
+      {
+         if (argument is not { ArgumentKind: ArgumentKind.ParamCollection, Value: ICollectionExpressionOperation collection })
+            continue;
+
+         add.Add(site, collection.ConstructMethod);
+         AddCollectionAddCalls(model, collection, add);
+      }
+   }
+
+   /// <summary>
+   /// Adds the params collections of the Add calls of a collection initializer, at each element, and of the indexers of
+   /// an object initializer, at the bracket, see <see cref="AddParamsCollectionCalls"/>.
+   /// </summary>
+   private static void AddInitializerParamsCollections(
+      SemanticModel model, InitializerExpressionSyntax initializer, CallSites add, CancellationToken cancellationToken)
+   {
+      if (model.GetOperation(initializer, cancellationToken) is not IObjectOrCollectionInitializerOperation initialized)
+         return;
+
+      foreach (var element in initialized.Initializers)
+      {
+         IOperation? call = element switch
+         {
+            IInvocationOperation invocation => invocation,
+            ISimpleAssignmentOperation { Target: IPropertyReferenceOperation indexer } => indexer,
+            IMemberInitializerOperation { InitializedMember: IPropertyReferenceOperation indexer } => indexer,
+            _ => null,
+         };
+         if (call is not null)
+            AddParamsCollections(model, call, call.Syntax is ImplicitElementAccessSyntax access ? access.ArgumentList.OpenBracketToken : call.Syntax, add);
+      }
+   }
+
+   /// <summary>
+   /// Adds the params collection of the base constructor call that the compiler inserts in a constructor without an
+   /// initializer, at the constructor's name, and in an implicitly declared constructor or a primary constructor without
+   /// base arguments, at the type's name.
+   /// </summary>
+   private static void AddImplicitBaseCallParamsCollections(SemanticModel model, SyntaxNode declaration, CallSites add, CancellationToken cancellationToken)
+   {
+      // A base constructor with a params collection is rare, so it decides before any body is bound.
+      if (model.GetDeclaredSymbol(declaration, cancellationToken) switch { IMethodSymbol constructor => constructor.ContainingType, INamedTypeSymbol declared => declared, _ => null }
+         is not { BaseType.InstanceConstructors: var baseConstructors } type
+         || !baseConstructors.Any(constructor => constructor.Parameters is [.., { IsParamsCollection: true }]))
+         return;
+
+      switch (declaration)
+      {
+         case ConstructorDeclarationSyntax constructor:
+            if (model.GetOperation(constructor, cancellationToken) is IConstructorBodyOperation { Initializer: IExpressionStatementOperation { Operation: IInvocationOperation call } })
+               AddParamsCollections(model, call, constructor.Identifier, add);
+
+            break;
+         case TypeDeclarationSyntax typeDeclaration when HasImplicitBaseCall(type, typeDeclaration):
+            if (BindImplicitBaseCall(model, typeDeclaration, cancellationToken) is { } written)
+               AddParamsCollections(written.Model, written.Call, typeDeclaration.Identifier, add);
+
+            break;
+      }
+   }
+
+   /// <summary>
+   /// Returns whether the declaration holds a constructor whose base call has no syntax: a primary constructor whose base
+   /// type passes no arguments, or, on the type's first declaration, an implicitly declared parameterless constructor.
+   /// </summary>
+   private static bool HasImplicitBaseCall(INamedTypeSymbol type, TypeDeclarationSyntax declaration) =>
+      declaration.ParameterList is not null
+         ? declaration.BaseList?.Types.FirstOrDefault() is SimpleBaseTypeSyntax
+         : type.InstanceConstructors.Any(constructor => constructor is { IsImplicitlyDeclared: true, Parameters: [] })
+            && type.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() == declaration;
+
+   /// <summary>
+   /// Returns the base constructor call that the compiler inserts for a type's implicit or primary constructor, bound in a
+   /// copy of the compilation whose tree writes the call out: an empty constructor, or base arguments <c>()</c>.
+   /// </summary>
+   /// <returns>The call with the semantic model that holds it, or null when the call does not bind.</returns>
+   /// <remarks>
+   /// The semantic model exposes no operation for such a call and cannot speculate a constructor initializer outside a
+   /// constructor.
+   /// </remarks>
+   private static (SemanticModel Model, IInvocationOperation Call)? BindImplicitBaseCall(
+      SemanticModel model, TypeDeclarationSyntax type, CancellationToken cancellationToken)
+   {
+      var marker = new SyntaxAnnotation();
+      TypeDeclarationSyntax written;
+      if (type.ParameterList is not null && type.BaseList?.Types.FirstOrDefault() is SimpleBaseTypeSyntax baseType)
+      {
+         written = type.ReplaceNode(baseType, SyntaxFactory.PrimaryConstructorBaseType(baseType.Type, SyntaxFactory.ArgumentList()).WithAdditionalAnnotations(marker));
+      }
+      else
+      {
+         var withBody = type.OpenBraceToken.IsKind(SyntaxKind.None)
+            ? type.WithOpenBraceToken(SyntaxFactory.Token(SyntaxKind.OpenBraceToken))
+               .WithCloseBraceToken(SyntaxFactory.Token(SyntaxKind.CloseBraceToken))
+               .WithSemicolonToken(default)
+            : type;
+         written = withBody.AddMembers(
+            SyntaxFactory.ConstructorDeclaration(type.Identifier.WithoutTrivia()).WithBody(SyntaxFactory.Block()).WithAdditionalAnnotations(marker));
+      }
+
+      var tree = type.SyntaxTree;
+      var writtenTree = tree.WithRootAndOptions(tree.GetRoot(cancellationToken).ReplaceNode(type, written), tree.Options);
+      var writtenModel = model.Compilation.ReplaceSyntaxTree(tree, writtenTree).GetSemanticModel(writtenTree);
+      var node = writtenTree.GetRoot(cancellationToken).GetAnnotatedNodes(marker).Single();
+      return Unwrap(writtenModel.GetOperation(node, cancellationToken), node) switch
+      {
+         IConstructorBodyOperation { Initializer: IExpressionStatementOperation { Operation: IInvocationOperation call } } => (writtenModel, call),
+         IInvocationOperation call => (writtenModel, call),
+         _ => null,
+      };
+   }
+
+   /// <summary>
+   /// Adds the Add call of each element of a collection expression whose type has Add methods, at the element, or at
+   /// the <c>..</c> of a spread.
+   /// </summary>
+   /// <remarks>
+   /// The semantic model does not expose the Add methods, so each element is bound as the element of a collection
+   /// initializer, as the compiler binds it, see
+   /// <see href="https://github.com/dotnet/roslyn/blob/1324e1d34a0490454837a22370e75bbaeecffb87/src/Compilers/CSharp/Portable/Binder/Binder_Conversions.cs#L1060-L1081">the collection expression conversion</see>. A spread
+   /// adds values of its element type, which a field access stands for, as it is never a constant.
+   /// </remarks>
+   private static void AddCollectionAddCalls(SemanticModel model, ICollectionExpressionOperation collection, CallSites add)
+   {
+      // The compiler calls Add only on a collection that it creates with the type's own constructor, or of a type parameter.
+      if (collection.Type is not { } type
+         || !(collection.ConstructMethod is { MethodKind: MethodKind.Constructor } constructor
+            ? SymbolEqualityComparer.Default.Equals(constructor.ContainingType, type)
+            : collection.ConstructMethod is null && type is ITypeParameterSymbol))
+         return;
+
+      foreach (var element in collection.Elements)
+      {
+         var (site, value) = element switch
+         {
+            ISpreadOperation { Syntax: SpreadElementSyntax spread, ElementType: { } elementType } =>
+               ((SyntaxNodeOrToken)spread.OperatorToken, SyntaxFactory.ParseExpression($"default(global::System.ValueTuple<{elementType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}>).Item1")),
+            { Syntax: ExpressionSyntax expression } => (expression, expression.WithoutTrivia()),
+            _ => (default(SyntaxNodeOrToken), null),
+         };
+         if (value is not null)
+            add.Add(site, BindCollectionAdd(model, element.Syntax.SpanStart, type, value), type);
+      }
+   }
+
+   /// <summary>
+   /// Returns the Add method that a collection initializer of <paramref name="type"/> calls for <paramref name="element"/>,
+   /// bound at <paramref name="position"/>.
+   /// </summary>
+   /// <returns>The method, or null when the element binds to none.</returns>
+   private static IMethodSymbol? BindCollectionAdd(SemanticModel model, int position, ITypeSymbol type, ExpressionSyntax element)
+   {
+      // An assignment in an initializer would set a member, so it is parenthesized as the element it is.
+      var item = element is AssignmentExpressionSyntax ? SyntaxFactory.ParenthesizedExpression(element) : element;
+      var creation = SyntaxFactory.ObjectCreationExpression(
+         SyntaxFactory.ParseTypeName(type.WithNullableAnnotation(NullableAnnotation.NotAnnotated).ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)),
+         argumentList: null,
+         SyntaxFactory.InitializerExpression(SyntaxKind.CollectionInitializerExpression, SyntaxFactory.SingletonSeparatedList(item)));
+
+      // A statement binds in a body and an initializer binds in a field or property initializer.
+      var statement = SyntaxFactory.ExpressionStatement(creation);
+      var initializer = SyntaxFactory.EqualsValueClause(creation);
+      SyntaxNode root;
+      if (model.TryGetSpeculativeSemanticModel(position, statement, out var speculative))
+         root = statement;
+      else if (model.TryGetSpeculativeSemanticModel(position, initializer, out speculative))
+         root = initializer;
+      else
+         return null;
+
+      var bound = root.DescendantNodes().OfType<InitializerExpressionSyntax>().First().Expressions[0];
+      return speculative.GetCollectionInitializerSymbolInfo(bound).Symbol as IMethodSymbol;
+   }
+
+   /// <summary>
+   /// Adds the members of the async method builder that an async function calls: Create, Start, Task, SetResult,
+   /// SetException and SetStateMachine at its async keyword, and AwaitOnCompleted or AwaitUnsafeOnCompleted at each await
+   /// of its own body.
+   /// </summary>
+   /// <remarks>
+   /// The compiler finds each public member by name and signature, see
+   /// <see href="https://github.com/dotnet/roslyn/blob/1324e1d34a0490454837a22370e75bbaeecffb87/src/Compilers/CSharp/Portable/Lowering/AsyncRewriter/AsyncMethodBuilderMemberCollection.cs#L420-L533">TryGetBuilderMember</see>.
+   /// It calls AwaitUnsafeOnCompleted for an awaiter that implements ICriticalNotifyCompletion, see
+   /// <see cref="AddAwaiterCalls"/>. For a dynamic awaiter, it emits both calls and picks one at run time, see
+   /// <see href="https://github.com/dotnet/roslyn/blob/1324e1d34a0490454837a22370e75bbaeecffb87/src/Compilers/CSharp/Portable/Lowering/AsyncRewriter/AsyncMethodToStateMachineRewriter.cs#L557-L635">GenerateAwaitOnCompletedDynamic</see>.
+   /// </remarks>
+   private static void AddBuilderCalls(SemanticModel model, SyntaxNode function, CallSites add, CancellationToken cancellationToken)
+   {
+      var (asyncKeyword, symbol) = function switch
+      {
+         MethodDeclarationSyntax method => (method.Modifiers.First(modifier => modifier.IsKind(SyntaxKind.AsyncKeyword)), model.GetDeclaredSymbol(method, cancellationToken)),
+         LocalFunctionStatementSyntax local => (local.Modifiers.First(modifier => modifier.IsKind(SyntaxKind.AsyncKeyword)), model.GetDeclaredSymbol(local, cancellationToken) as IMethodSymbol),
+         AnonymousFunctionExpressionSyntax anonymous => (anonymous.AsyncKeyword, model.GetSymbolInfo(anonymous, cancellationToken).Symbol as IMethodSymbol),
+         _ => throw new InvalidOperationException($"Unexpected async function: {function.Kind()}"),
+      };
+      if (symbol is not { IsAsync: true } || GetBuilderType(symbol) is not { } builder)
+         return;
+
+      var isGeneric = builder.Arity == 1;
+      add.Add(asyncKeyword, FindBuilderMember(builder, "Create", member => member is IMethodSymbol { IsStatic: true, Parameters: [], IsGenericMethod: false, RefKind: RefKind.None } create
+         && SymbolEqualityComparer.Default.Equals(create.ReturnType, builder.OriginalDefinition)));
+      add.Add(asyncKeyword, FindBuilderMember(builder, "Task", member => member is IPropertySymbol { IsStatic: false, Parameters: [] }), builder);
+      add.Add(asyncKeyword, FindBuilderMember(builder, "Start", member => IsBuilderMethod(member, arity: 1, RefKind.Ref)), builder);
+      add.Add(asyncKeyword, FindBuilderMember(builder, "SetResult", member => isGeneric
+         ? IsBuilderMethod(member, arity: 0, RefKind.None) && member is IMethodSymbol { Parameters: [{ Type: ITypeParameterSymbol { TypeParameterKind: TypeParameterKind.Type, Ordinal: 0 } }] }
+         : IsBuilderMethod(member, arity: 0)), builder);
+      add.Add(asyncKeyword, FindBuilderMember(builder, "SetException", member => IsBuilderMethod(member, arity: 0, RefKind.None)
+         && member is IMethodSymbol { Parameters: [{ Type: { Name: "Exception", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } }] }), builder);
+      add.Add(asyncKeyword, FindBuilderMember(builder, "SetStateMachine", member => IsBuilderMethod(member, arity: 0, RefKind.None)
+         && member is IMethodSymbol { Parameters: [{ Type: { Name: "IAsyncStateMachine", ContainingNamespace: { Name: "CompilerServices" } } }] }), builder);
+
+      var awaitOnCompleted = FindBuilderMember(builder, "AwaitOnCompleted", member => IsBuilderMethod(member, arity: 2, RefKind.Ref, RefKind.Ref));
+      var awaitUnsafeOnCompleted = FindBuilderMember(builder, "AwaitUnsafeOnCompleted", member => IsBuilderMethod(member, arity: 2, RefKind.Ref, RefKind.Ref));
+      foreach (var (awaitKeyword, info) in GetSuspensions(model, function))
+      {
+         if (info.IsDynamic)
+         {
+            add.Add(awaitKeyword, awaitOnCompleted, builder);
+            add.Add(awaitKeyword, awaitUnsafeOnCompleted, builder);
+         }
+         else if (info.GetAwaiterMethod is { ReturnType: var awaiter })
+         {
+            add.Add(awaitKeyword, IsCriticalAwaiter(model.Compilation, awaiter) ? awaitUnsafeOnCompleted : awaitOnCompleted, builder);
+         }
+      }
+   }
+
+   /// <summary>
+   /// Returns the builder type of an async function: the one that its own AsyncMethodBuilder attribute names, or else
+   /// the one that the attribute of its return type names, constructed with the task's result type.
+   /// </summary>
+   /// <returns>The builder type, or null when no attribute names one.</returns>
+   /// <remarks>
+   /// An async void function or an async iterator always uses the framework's builder, whatever its attribute names, see
+   /// <see href="https://github.com/dotnet/roslyn/blob/1324e1d34a0490454837a22370e75bbaeecffb87/src/Compilers/CSharp/Portable/Lowering/AsyncRewriter/AsyncMethodBuilderMemberCollection.cs#L112-L179">TryCreate</see>.
+   /// </remarks>
+   private static INamedTypeSymbol? GetBuilderType(IMethodSymbol function)
+   {
+      if (function.ReturnsVoid
+         || function.IsIterator
+         || function.ReturnType is not INamedTypeSymbol { Arity: <= 1 } returnType
+         || (GetNamedBuilder(function.GetAttributes()) ?? GetNamedBuilder(returnType.OriginalDefinition.GetAttributes())) is not { } builder)
+         return null;
+
+      return returnType.TypeArguments switch
+      {
+         [] => builder.IsGenericType ? null : builder,
+         [var result] => builder is { IsUnboundGenericType: true, Arity: 1 } ? builder.ConstructedFrom.Construct(result) : null,
+         _ => null,
+      };
+
+      static INamedTypeSymbol? GetNamedBuilder(IEnumerable<AttributeData> attributes) =>
+         attributes.FirstOrDefault(attribute => attribute.AttributeClass?.ToDisplayString() == AsyncMethodBuilderAttribute)?.ConstructorArguments
+            is [{ Value: INamedTypeSymbol builder }]
+            ? builder
+            : null;
+   }
+
+   /// <summary>
+   /// Returns the public member of <paramref name="builder"/> with the name whose declaration matches, as the member of
+   /// the constructed builder.
+   /// </summary>
+   /// <returns>The member, or null when the builder declares none.</returns>
+   private static ISymbol? FindBuilderMember(INamedTypeSymbol builder, string name, Func<ISymbol, bool> matches)
+   {
+      var declared = builder.OriginalDefinition.GetMembers(name).FirstOrDefault(member => member.DeclaredAccessibility == Accessibility.Public && matches(member));
+      return declared is null
+         ? null
+         : builder.GetMembers(name).FirstOrDefault(member => SymbolEqualityComparer.Default.Equals(member.OriginalDefinition, declared));
+   }
+
+   /// <summary>
+   /// Returns whether the member is an instance method of a builder that returns void, with the arity and with one
+   /// parameter of each ref kind, whose types are the method's type parameters in order when it is generic.
+   /// </summary>
+   private static bool IsBuilderMethod(ISymbol member, int arity, params RefKind[] refKinds) =>
+      member is IMethodSymbol { IsStatic: false, ReturnsVoid: true } method
+      && method.Arity == arity
+      && method.Parameters.Select(parameter => parameter.RefKind).SequenceEqual(refKinds)
+      && (arity == 0 || method.Parameters.Select(parameter => parameter.Type).SequenceEqual(method.TypeParameters, SymbolEqualityComparer.Default));
+
+   /// <summary>
+   /// Returns the points at which the body of an async function can suspend, each with the await keyword and the awaiter
+   /// that it awaits on: each await, the MoveNextAsync and the DisposeAsync of each await foreach, and the DisposeAsync of
+   /// each await using. The awaits of a nested function belong to that function.
+   /// </summary>
+   private static IEnumerable<(SyntaxToken Await, AwaitExpressionInfo Info)> GetSuspensions(SemanticModel model, SyntaxNode function)
+   {
+      foreach (var node in function.DescendantNodes(node => node == function || node is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax)))
+      {
+         switch (node)
+         {
+            case AwaitExpressionSyntax await:
+               yield return (await.AwaitKeyword, model.GetAwaitExpressionInfo(await));
+               break;
+            case CommonForEachStatementSyntax forEach when forEach.AwaitKeyword.IsKind(SyntaxKind.AwaitKeyword):
+               var info = model.GetForEachStatementInfo(forEach);
+               yield return (forEach.AwaitKeyword, info.MoveNextAwaitableInfo);
+               yield return (forEach.AwaitKeyword, info.DisposeAwaitableInfo);
+               break;
+            case UsingStatementSyntax @using when @using.AwaitKeyword.IsKind(SyntaxKind.AwaitKeyword):
+               yield return (@using.AwaitKeyword, model.GetAwaitExpressionInfo(@using));
+               break;
+            case LocalDeclarationStatementSyntax declaration
+               when declaration.AwaitKeyword.IsKind(SyntaxKind.AwaitKeyword) && declaration.UsingKeyword.IsKind(SyntaxKind.UsingKeyword):
+               yield return (declaration.AwaitKeyword, model.GetAwaitExpressionInfo(declaration));
+               break;
+         }
       }
    }
 

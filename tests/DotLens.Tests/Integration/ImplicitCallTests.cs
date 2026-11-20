@@ -21,6 +21,12 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
    private const string CompilerInsertedBoundaries = "CompilerInsertedBoundaries.cs";
    private const string CompilerInsertedDispatch = "CompilerInsertedDispatch.cs";
    private const string CompilerInsertedGenericReceivers = "CompilerInsertedGenericReceivers.cs";
+   private const string CompilerInsertedTuples = "CompilerInsertedTuples.cs";
+   private const string CompilerInsertedCollections = "CompilerInsertedCollections.cs";
+   private const string CompilerInsertedBuilders = "CompilerInsertedBuilders.cs";
+   private const string CompilerInsertedSpanMembers = "CompilerInsertedSpanMembers.cs";
+   private const string CompilerInsertedImplicitParams = "CompilerInsertedImplicitParams.cs";
+   private const string CompilerInsertedInheritedAdd = "CompilerInsertedInheritedAdd.cs";
 
    private readonly ReferenceSearchFixtureWorkspace _fixture;
 
@@ -558,6 +564,298 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
       await AssertReferencesAsync(
          new LookupByPosition { FilePath = _fixture.GetPath(GenericBlockDeconstruction), Line = 14, Column = 19 },
          [.. GenericBlockCalls("Deconstruct").Select(call => (call.File, call.Line, call.Column, ReferenceKind.Call))]);
+   }
+
+   /// <summary>
+   /// Each operator is one that a tuple conversion calls for an element, or that a tuple equality calls for a pair
+   /// of elements or for the result of a pair. A tuple literal converts each element itself, so its conversions sit
+   /// at the elements.
+   /// </summary>
+   [Theory]
+   [InlineData("implicit operator TupleElement")]
+   [InlineData("explicit operator TupleCastElement")]
+   [InlineData("TupleCompared.operator ==")]
+   [InlineData("TupleCompared.operator !=")]
+   [InlineData("implicit operator TupleCompared")]
+   [InlineData("TupleComparedValue.operator ==")]
+   [InlineData("TupleTruth.operator ==")]
+   [InlineData("TupleTruth.operator false")]
+   [InlineData("TupleTruth.operator !=")]
+   [InlineData("TupleTruth.operator true")]
+   [InlineData("TupleBooleanCompared.operator ==")]
+   [InlineData("implicit operator bool")]
+   public async Task FindReferencesAndCallers_OperatorOfTupleElement_ListEachInsertedCall(string member)
+   {
+      (int Line, int Column, (string Caller, int Line, int Column, ReferenceKind Kind)[] Uses) inserted = member switch
+      {
+         "implicit operator TupleElement" => (7, 27, [("Method Convert", 74, 44, ReferenceKind.Call), ("Method Convert", 75, 59, ReferenceKind.Call), ("Method Convert", 76, 46, ReferenceKind.Call), ("Method Convert", 77, 15, ReferenceKind.Call), ("Method Convert", 78, 12, ReferenceKind.Call), ("Method Convert", 79, 14, ReferenceKind.Call), ("Method Split", 88, 37, ReferenceKind.Call), ("Method Split", 89, 45, ReferenceKind.Call), ("Method Split", 93, 46, ReferenceKind.Call), ("Method Literal", 98, 61, ReferenceKind.Call), ("Method Literal", 98, 64, ReferenceKind.Call)]),
+         "explicit operator TupleCastElement" => (12, 27, [("Method Cast", 100, 80, ReferenceKind.Call)]),
+         "TupleCompared.operator ==" => (17, 23, [("Method Equal", 105, 112, ReferenceKind.Call), ("Method Nested", 109, 107, ReferenceKind.Call), ("Method Literal", 111, 66, ReferenceKind.Call), ("Method Defaulted", 113, 68, ReferenceKind.Call), ("Method Converted", 115, 86, ReferenceKind.Call)]),
+         "TupleCompared.operator !=" => (19, 23, [("Method NotEqual", 107, 95, ReferenceKind.Call)]),
+         "implicit operator TupleCompared" => (21, 27, [("Method Converted", 115, 89, ReferenceKind.Call)]),
+         "TupleComparedValue.operator ==" => (30, 23, [("Method Nullable", 117, 107, ReferenceKind.Call), ("Method Lifted", 119, 104, ReferenceKind.Call)]),
+         "TupleTruth.operator ==" => (41, 29, [("Method Truth", 123, 86, ReferenceKind.Call)]),
+         "TupleTruth.operator false" => (47, 32, [("Method Truth", 123, 86, ReferenceKind.Call)]),
+         "TupleTruth.operator !=" => (43, 29, [("Method Untruth", 125, 88, ReferenceKind.Call)]),
+         "TupleTruth.operator true" => (45, 32, [("Method Untruth", 125, 88, ReferenceKind.Call)]),
+         "TupleBooleanCompared.operator ==" => (56, 31, [("Method Boolean", 127, 108, ReferenceKind.Call)]),
+         "implicit operator bool" => (67, 27, [("Method Boolean", 127, 108, ReferenceKind.Call)]),
+         _ => throw new InvalidOperationException($"Unexpected member: {member}"),
+      };
+      var lookup = new LookupByPosition { FilePath = _fixture.GetPath(CompilerInsertedTuples), Line = inserted.Line, Column = inserted.Column };
+
+      await AssertReferencesAsync(lookup, [.. inserted.Uses.Select(use => (CompilerInsertedTuples, use.Line, use.Column, use.Kind))]);
+      await AssertCallersInAsync(lookup, [.. inserted.Uses.Select(use => (use.Caller, CompilerInsertedTuples, use.Line, use.Column))]);
+   }
+
+   /// <summary>
+   /// Each member is the Add that a collection expression calls for an element or a spread, or the constructor or the
+   /// builder method that a params collection calls at the call site. Find-references reports the constructor and the
+   /// builder method of a collection expression with brackets itself. An Add through an interface reaches only the
+   /// implementations that the collection type can hold, see ReferenceSearch.DispatchFilter.
+   /// </summary>
+   [Theory]
+   [InlineData("CollectedItems()")]
+   [InlineData("CollectedItems.Add(short)")]
+   [InlineData("CollectedItems.Add(long)")]
+   [InlineData("ExtendedItemsExtensions.Add")]
+   [InlineData("BlockItemsExtensions.Add")]
+   [InlineData("ICollectedItems.Add")]
+   [InlineData("CollectedImplementation.Add")]
+   [InlineData("OtherCollectedImplementation.Add")]
+   [InlineData("BuiltItemsBuilder.Create")]
+   public async Task FindReferencesAndCallers_MemberThatACollectionExpressionCalls_ListEachInsertedCall(string member)
+   {
+      (int Line, int Column, (string Caller, int Line, int Column, ReferenceKind Kind)[] Uses) inserted = member switch
+      {
+         "CollectedItems()" => (10, 11, [("Constructor .ctor", 103, 56, ReferenceKind.Call), ("Field Seeded", 107, 52, ReferenceKind.Call), ("Method Elements", 111, 30, ReferenceKind.Call), ("Method Elements", 112, 41, ReferenceKind.Call), ("Method Arguments", 121, 14, ReferenceKind.Call), ("Method Arguments", 122, 14, ReferenceKind.Call), ("Constructor .ctor", 150, 13, ReferenceKind.Call), ("Constructor .ctor", 155, 63, ReferenceKind.Call), ("Method Hold", 159, 74, ReferenceKind.Call), ("Method Hold", 159, 78, ReferenceKind.Call), ("Method Hold", 159, 93, ReferenceKind.Call)]),
+         "CollectedItems.Add(short)" => (18, 16, [("Constructor .ctor", 103, 57, ReferenceKind.Call), ("Field Seeded", 107, 53, ReferenceKind.Call), ("Method Elements", 111, 31, ReferenceKind.Call), ("Method Elements", 111, 50, ReferenceKind.Call), ("Method Elements", 112, 42, ReferenceKind.Call), ("Method Arguments", 121, 15, ReferenceKind.Call), ("Constructor .ctor", 150, 14, ReferenceKind.Call), ("Constructor .ctor", 155, 64, ReferenceKind.Call), ("Method Hold", 159, 75, ReferenceKind.Call), ("Method Hold", 159, 79, ReferenceKind.Call), ("Method Hold", 159, 94, ReferenceKind.Call)]),
+         "CollectedItems.Add(long)" => (14, 16, [("Method Elements", 111, 34, ReferenceKind.Call), ("Method Elements", 111, 41, ReferenceKind.Call), ("Method Arguments", 121, 18, ReferenceKind.Call)]),
+         "ExtendedItemsExtensions.Add" => (36, 23, [("Method Elements", 113, 33, ReferenceKind.Call)]),
+         "BlockItemsExtensions.Add" => (52, 19, [("Method Elements", 114, 27, ReferenceKind.Call)]),
+         "ICollectedItems.Add" => (60, 9, [("Method Elements", 115, 45, ReferenceKind.Call), ("Method Generic", 127, 44, ReferenceKind.Call)]),
+         "CollectedImplementation.Add" => (65, 16, [("Method Generic", 127, 44, ReferenceKind.Call)]),
+         "OtherCollectedImplementation.Add" => (76, 16, [("Method Elements", 115, 45, ReferenceKind.Call), ("Method Generic", 127, 44, ReferenceKind.Call)]),
+         "BuiltItemsBuilder.Create" => (95, 29, [("Method Elements", 116, 26, ReferenceKind.Call), ("Method Arguments", 123, 12, ReferenceKind.Call)]),
+         _ => throw new InvalidOperationException($"Unexpected member: {member}"),
+      };
+      var lookup = new LookupByPosition { FilePath = _fixture.GetPath(CompilerInsertedCollections), Line = inserted.Line, Column = inserted.Column };
+
+      await AssertReferencesAsync(lookup, [.. inserted.Uses.Select(use => (CompilerInsertedCollections, use.Line, use.Column, use.Kind))]);
+      await AssertCallersInAsync(lookup, [.. inserted.Uses.Select(use => (use.Caller, CompilerInsertedCollections, use.Line, use.Column))]);
+   }
+
+   /// <summary>
+   /// Each member is one of the async method builder that the compiler calls for an async method, lambda or local
+   /// function: the builder of the return type, or the builder that the function names in its own attribute. An await
+   /// calls AwaitUnsafeOnCompleted when its awaiter implements ICriticalNotifyCompletion, and AwaitOnCompleted
+   /// otherwise. The awaits of a nested function belong to its own builder.
+   /// </summary>
+   [Theory]
+   [InlineData("BuiltTaskBuilder.Create")]
+   [InlineData("BuiltTaskBuilder.Task")]
+   [InlineData("BuiltTaskBuilder.Start")]
+   [InlineData("BuiltTaskBuilder.SetStateMachine")]
+   [InlineData("BuiltTaskBuilder.SetException")]
+   [InlineData("BuiltTaskBuilder.SetResult")]
+   [InlineData("BuiltTaskBuilder.AwaitOnCompleted")]
+   [InlineData("BuiltTaskBuilder.AwaitUnsafeOnCompleted")]
+   [InlineData("BuiltValueTaskBuilder.Create")]
+   [InlineData("BuiltValueTaskBuilder.Task")]
+   [InlineData("BuiltValueTaskBuilder.Start")]
+   [InlineData("BuiltValueTaskBuilder.SetStateMachine")]
+   [InlineData("BuiltValueTaskBuilder.SetException")]
+   [InlineData("BuiltValueTaskBuilder.SetResult")]
+   [InlineData("BuiltValueTaskBuilder.AwaitOnCompleted")]
+   [InlineData("BuiltValueTaskBuilder.AwaitUnsafeOnCompleted")]
+   [InlineData("OverrideTaskBuilder.Create")]
+   [InlineData("OverrideTaskBuilder.Task")]
+   [InlineData("OverrideTaskBuilder.Start")]
+   [InlineData("OverrideTaskBuilder.SetStateMachine")]
+   [InlineData("OverrideTaskBuilder.SetException")]
+   [InlineData("OverrideTaskBuilder.SetResult")]
+   [InlineData("OverrideTaskBuilder.AwaitOnCompleted")]
+   [InlineData("OverrideTaskBuilder.AwaitUnsafeOnCompleted")]
+   public async Task FindReferencesAndCallers_MemberOfAsyncMethodBuilder_ListEachInsertedCall(string member)
+   {
+      (int Line, int Column, (string Caller, int Line, int Column, ReferenceKind Kind)[] Uses) inserted = member switch
+      {
+         "BuiltTaskBuilder.Create" => (14, 35, [("Method Plain", 143, 18, ReferenceKind.Call), ("Method Nested", 163, 32, ReferenceKind.Call), ("Method Local", 169, 7, ReferenceKind.Call), ("Method Enclosing", 172, 18, ReferenceKind.Call), ("Method Dynamic", 178, 18, ReferenceKind.Call)]),
+         "BuiltTaskBuilder.Task" => (16, 21, [("Method Plain", 143, 18, ReferenceKind.Read), ("Method Nested", 163, 32, ReferenceKind.Read), ("Method Local", 169, 7, ReferenceKind.Read), ("Method Enclosing", 172, 18, ReferenceKind.Read), ("Method Dynamic", 178, 18, ReferenceKind.Read)]),
+         "BuiltTaskBuilder.Start" => (18, 16, [("Method Plain", 143, 18, ReferenceKind.Call), ("Method Nested", 163, 32, ReferenceKind.Call), ("Method Local", 169, 7, ReferenceKind.Call), ("Method Enclosing", 172, 18, ReferenceKind.Call), ("Method Dynamic", 178, 18, ReferenceKind.Call)]),
+         "BuiltTaskBuilder.SetStateMachine" => (23, 16, [("Method Plain", 143, 18, ReferenceKind.Call), ("Method Nested", 163, 32, ReferenceKind.Call), ("Method Local", 169, 7, ReferenceKind.Call), ("Method Enclosing", 172, 18, ReferenceKind.Call), ("Method Dynamic", 178, 18, ReferenceKind.Call)]),
+         "BuiltTaskBuilder.SetException" => (27, 16, [("Method Plain", 143, 18, ReferenceKind.Call), ("Method Nested", 163, 32, ReferenceKind.Call), ("Method Local", 169, 7, ReferenceKind.Call), ("Method Enclosing", 172, 18, ReferenceKind.Call), ("Method Dynamic", 178, 18, ReferenceKind.Call)]),
+         "BuiltTaskBuilder.SetResult" => (31, 16, [("Method Plain", 143, 18, ReferenceKind.Call), ("Method Nested", 163, 32, ReferenceKind.Call), ("Method Local", 169, 7, ReferenceKind.Call), ("Method Enclosing", 172, 18, ReferenceKind.Call), ("Method Dynamic", 178, 18, ReferenceKind.Call)]),
+         "BuiltTaskBuilder.AwaitOnCompleted" => (35, 16, [("Method Plain", 145, 7, ReferenceKind.Call), ("Method Nested", 163, 44, ReferenceKind.Call), ("Method Dynamic", 180, 7, ReferenceKind.Call)]),
+         "BuiltTaskBuilder.AwaitUnsafeOnCompleted" => (41, 16, [("Method Plain", 146, 7, ReferenceKind.Call), ("Method Local", 169, 34, ReferenceKind.Call), ("Method Enclosing", 175, 7, ReferenceKind.Call), ("Method Dynamic", 180, 7, ReferenceKind.Call)]),
+         "BuiltValueTaskBuilder.Create" => (55, 43, [("Method Generic", 149, 18, ReferenceKind.Call)]),
+         "BuiltValueTaskBuilder.Task" => (57, 29, [("Method Generic", 149, 18, ReferenceKind.Read)]),
+         "BuiltValueTaskBuilder.Start" => (59, 16, [("Method Generic", 149, 18, ReferenceKind.Call)]),
+         "BuiltValueTaskBuilder.SetStateMachine" => (64, 16, [("Method Generic", 149, 18, ReferenceKind.Call)]),
+         "BuiltValueTaskBuilder.SetException" => (68, 16, [("Method Generic", 149, 18, ReferenceKind.Call)]),
+         "BuiltValueTaskBuilder.SetResult" => (72, 16, [("Method Generic", 149, 18, ReferenceKind.Call)]),
+         "BuiltValueTaskBuilder.AwaitOnCompleted" => (76, 16, []),
+         "BuiltValueTaskBuilder.AwaitUnsafeOnCompleted" => (82, 16, [("Method Generic", 151, 7, ReferenceKind.Call)]),
+         "OverrideTaskBuilder.Create" => (91, 38, [("Method Overridden", 156, 18, ReferenceKind.Call), ("Method Nested", 164, 86, ReferenceKind.Call)]),
+         "OverrideTaskBuilder.Task" => (93, 21, [("Method Overridden", 156, 18, ReferenceKind.Read), ("Method Nested", 164, 86, ReferenceKind.Read)]),
+         "OverrideTaskBuilder.Start" => (95, 16, [("Method Overridden", 156, 18, ReferenceKind.Call), ("Method Nested", 164, 86, ReferenceKind.Call)]),
+         "OverrideTaskBuilder.SetStateMachine" => (100, 16, [("Method Overridden", 156, 18, ReferenceKind.Call), ("Method Nested", 164, 86, ReferenceKind.Call)]),
+         "OverrideTaskBuilder.SetException" => (104, 16, [("Method Overridden", 156, 18, ReferenceKind.Call), ("Method Nested", 164, 86, ReferenceKind.Call)]),
+         "OverrideTaskBuilder.SetResult" => (108, 16, [("Method Overridden", 156, 18, ReferenceKind.Call), ("Method Nested", 164, 86, ReferenceKind.Call)]),
+         "OverrideTaskBuilder.AwaitOnCompleted" => (112, 16, [("Method Nested", 164, 108, ReferenceKind.Call)]),
+         "OverrideTaskBuilder.AwaitUnsafeOnCompleted" => (118, 16, [("Method Overridden", 158, 7, ReferenceKind.Call)]),
+         _ => throw new InvalidOperationException($"Unexpected member: {member}"),
+      };
+      var lookup = new LookupByPosition { FilePath = _fixture.GetPath(CompilerInsertedBuilders), Line = inserted.Line, Column = inserted.Column };
+
+      await AssertReferencesAsync(lookup, [.. inserted.Uses.Select(use => (CompilerInsertedBuilders, use.Line, use.Column, use.Kind))]);
+      await AssertCallersInAsync(lookup, [.. inserted.Uses.Select(use => (use.Caller, CompilerInsertedBuilders, use.Line, use.Column))]);
+   }
+
+   /// <summary>
+   /// Each member takes a ReadOnlySpan as its last parameter. The query calls Cast on a span, and the params collection of
+   /// an interface type calls the builder that the interface names, which returns an implementation of it.
+   /// </summary>
+   [Theory]
+   [InlineData("SpanQueryExtensions.Cast")]
+   [InlineData("SpanBagBuilder.Create")]
+   public async Task FindReferencesAndCallers_MemberThatTakesASpan_ListEachInsertedCall(string member)
+   {
+      (int Line, int Column, (string Caller, int Line, int Column) Use) inserted = member switch
+      {
+         "SpanQueryExtensions.Cast" => (10, 33, ("Method Query", 37, 78)),
+         "SpanBagBuilder.Create" => (27, 26, ("Method Bag", 39, 36)),
+         _ => throw new InvalidOperationException($"Unexpected member: {member}"),
+      };
+      var lookup = new LookupByPosition { FilePath = _fixture.GetPath(CompilerInsertedSpanMembers), Line = inserted.Line, Column = inserted.Column };
+
+      await AssertReferencesAsync(lookup, (CompilerInsertedSpanMembers, inserted.Use.Line, inserted.Use.Column, ReferenceKind.Call));
+      await AssertCallersInAsync(lookup, [(inserted.Use.Caller, CompilerInsertedSpanMembers, inserted.Use.Line, inserted.Use.Column)]);
+   }
+
+   /// <summary>
+   /// A static method that takes a ReadOnlySpan last is a collection builder only when a collection type names it, see
+   /// ImplicitCalls.GetShapes. The shapes that its name gives still apply.
+   /// </summary>
+   [Theory]
+   [InlineData("ReferenceSearchTestProject.SpanHelpers", "Sum", "None")]
+   [InlineData("ReferenceSearchTestProject.SpanQueryExtensions", "Cast", "Query")]
+   [InlineData("ReferenceSearchTestProject.SpanBagBuilder", "Create", "CollectionExpression")]
+   [InlineData("ReferenceSearchTestProject.BuiltItemsBuilder", "Create", "CollectionExpression")]
+   [InlineData("ReferenceSearchTestProject.BuiltTaskBuilder", "Create", "AsyncMethodBuilder")]
+   [InlineData("ReferenceSearchTestProject.QueryBagBuilder", "Cast", "Query, CollectionExpression")]
+   public async Task GetShapes_StaticMethod_CombinesItsNameAndCollectionBuilderShapes(string type, string name, string expected)
+   {
+      var solution = _fixture.Workspace.EnsureSolutionLoaded();
+      var compilation = await solution.Projects.First().GetCompilationAsync(CT) ?? throw new InvalidOperationException("The fixture project compiles");
+      var holder = compilation.GetTypeByMetadataName(type) ?? throw new InvalidOperationException($"The fixture declares {type}");
+      var method = Assert.Single(holder.GetMembers(name).OfType<IMethodSymbol>());
+
+      Assert.Equal(Enum.Parse<ImplicitCallShapes>(expected), DotLens.Tools.Shared.ImplicitCalls.GetShapes(method));
+   }
+
+   /// <summary>
+   /// Each params collection is created by a call without syntax of its own: the base call of a constructor without an
+   /// initializer, of an implicitly declared constructor, of a primary constructor without base arguments, and of a
+   /// record's implicit constructor, the Add calls of a collection initializer, and an object initializer's indexer.
+   /// </summary>
+   [Theory]
+   [InlineData("ImplicitParamsItems()")]
+   [InlineData("ImplicitParamsItems.Add")]
+   public async Task FindReferencesAndCallers_ParamsCollectionOfCallWithoutSyntax_ListEachInsertedCall(string member)
+   {
+      (int Line, int Column, (string Caller, int Line, int Column)[] Uses) inserted = member switch
+      {
+         "ImplicitParamsItems()" => (9, 11, [("Constructor .ctor", 29, 21), ("Constructor .ctor", 33, 11), ("Constructor .ctor", 38, 21), ("Constructor .ctor", 40, 22), ("Constructor .ctor", 48, 22), ("Method Fill", 71, 57), ("Method Fill", 71, 60), ("Method Index", 73, 58)]),
+         "ImplicitParamsItems.Add" => (13, 16, [("Method Fill", 71, 57), ("Method Fill", 71, 62), ("Method Fill", 71, 65), ("Method Index", 73, 59), ("Method Index", 73, 62)]),
+         _ => throw new InvalidOperationException($"Unexpected member: {member}"),
+      };
+      var lookup = new LookupByPosition { FilePath = _fixture.GetPath(CompilerInsertedImplicitParams), Line = inserted.Line, Column = inserted.Column };
+
+      await AssertReferencesAsync(lookup, [.. inserted.Uses.Select(use => (CompilerInsertedImplicitParams, use.Line, use.Column, ReferenceKind.Call))]);
+      await AssertCallersInAsync(lookup, [.. inserted.Uses.Select(use => (use.Caller, CompilerInsertedImplicitParams, use.Line, use.Column))]);
+   }
+
+   /// <summary>
+   /// A member named as the compiler calls it gets the shape only where its type can play the role: an Add of a type
+   /// that implements IEnumerable, and a builder member of a type with a static Create that returns the type, see
+   /// ImplicitCalls.GetShapes.
+   /// </summary>
+   [Theory]
+   [InlineData("ReferenceSearchTestProject.PlainAdder", "Add", "None")]
+   [InlineData("ReferenceSearchTestProject.PlainAdderExtensions", "Add", "None")]
+   [InlineData("ReferenceSearchTestProject.ICollectedItems", "Add", "CollectionExpression")]
+   [InlineData("ReferenceSearchTestProject.ExtendedItemsExtensions", "Add", "CollectionExpression")]
+   [InlineData("ReferenceSearchTestProject.BlockItemsExtensions", "Add", "CollectionExpression")]
+   [InlineData("ReferenceSearchTestProject.GenericAdderExtensions", "Add", "CollectionExpression")]
+   [InlineData("ReferenceSearchTestProject.InheritedAdd.ObjectAddExtensions", "Add", "CollectionExpression")]
+   [InlineData("ReferenceSearchTestProject.InheritedAdd.IInheritedAdd", "Add", "CollectionExpression")]
+   [InlineData("ReferenceSearchTestProject.InheritedAdd.MetadataBaseAddExtensions", "Add", "CollectionExpression")]
+   [InlineData("ReferenceSearchTestProject.InheritedAdd.OpenAdder", "Add", "None")]
+   [InlineData("ReferenceSearchTestProject.PlainAdder", ".ctor", "None")]
+   [InlineData("ReferenceSearchTestProject.ImplicitParamsItems", ".ctor", "CollectionExpression")]
+   [InlineData("ReferenceSearchTestProject.PlainStarter", "Task", "None")]
+   [InlineData("ReferenceSearchTestProject.PlainStarter", "Create", "None")]
+   [InlineData("ReferenceSearchTestProject.PlainStarter", "Start", "None")]
+   [InlineData("ReferenceSearchTestProject.PlainStarter", "SetResult", "None")]
+   [InlineData("ReferenceSearchTestProject.BuiltTaskBuilder", "Task", "AsyncMethodBuilder")]
+   [InlineData("ReferenceSearchTestProject.BuiltTaskBuilder", "SetResult", "AsyncMethodBuilder")]
+   [InlineData("ReferenceSearchTestProject.BuiltValueTaskBuilder`1", "Start", "AsyncMethodBuilder")]
+   public async Task GetShapes_PatternNamedMember_GetsTheShapeOnlyForATypeThatCanPlayTheRole(string type, string name, string expected)
+   {
+      var solution = _fixture.Workspace.EnsureSolutionLoaded();
+      var compilation = await solution.Projects.First().GetCompilationAsync(CT) ?? throw new InvalidOperationException("The fixture project compiles");
+      var holder = compilation.GetTypeByMetadataName(type) ?? throw new InvalidOperationException($"The fixture declares {type}");
+      var member = Assert.Single(holder.GetMembers(name));
+
+      Assert.Equal(Enum.Parse<ImplicitCallShapes>(expected), DotLens.Tools.Shared.ImplicitCalls.GetShapes(member));
+   }
+
+   /// <summary>
+   /// Each Add is declared on a type that does not implement IEnumerable: a base class of the collection, an extension of
+   /// that base class or of object, and an interface that a collection or a type parameter implements.
+   /// </summary>
+   [Theory]
+   [InlineData("InheritedAddBase.Add")]
+   [InlineData("InheritedAddExtensions.Add")]
+   [InlineData("ObjectAddExtensions.Add")]
+   [InlineData("IInheritedAdd.Add")]
+   public async Task FindReferencesAndCallers_AddOfTypeThatACollectionInherits_ListEachInsertedCall(string member)
+   {
+      (int Line, int Column, (string Caller, int Line, int Column)[] Uses) inserted = member switch
+      {
+         "InheritedAddBase.Add" => (9, 16, [("Method Initialize", 65, 60), ("Method Collect", 67, 50)]),
+         "InheritedAddExtensions.Add" => (16, 23, [("Method Initialize", 65, 63), ("Method Collect", 67, 53)]),
+         "ObjectAddExtensions.Add" => (23, 23, [("Method Collect", 67, 58)]),
+         "IInheritedAdd.Add" => (49, 9, [("Method Make", 70, 60), ("Method Interface", 72, 52)]),
+         _ => throw new InvalidOperationException($"Unexpected member: {member}"),
+      };
+      var lookup = new LookupByPosition { FilePath = _fixture.GetPath(CompilerInsertedInheritedAdd), Line = inserted.Line, Column = inserted.Column };
+
+      await AssertReferencesAsync(lookup, [.. inserted.Uses.Select(use => (CompilerInsertedInheritedAdd, use.Line, use.Column, ReferenceKind.Call))]);
+      await AssertCallersInAsync(lookup, [.. inserted.Uses.Select(use => (use.Caller, CompilerInsertedInheritedAdd, use.Line, use.Column))]);
+   }
+
+   /// <summary>
+   /// An Add of a class in the solution that is not sealed and does not implement IEnumerable is decided by its derived
+   /// classes, see ImplicitCalls.GetAddBaseClass.
+   /// </summary>
+   [Theory]
+   [InlineData("ReferenceSearchTestProject.InheritedAdd.InheritedAddBase", "InheritedAddBase")]
+   [InlineData("ReferenceSearchTestProject.InheritedAdd.InheritedAddExtensions", "InheritedAddBase")]
+   [InlineData("ReferenceSearchTestProject.InheritedAdd.OpenAdder", "OpenAdder")]
+   [InlineData("ReferenceSearchTestProject.InheritedAdd.ObjectAddExtensions", null)]
+   [InlineData("ReferenceSearchTestProject.InheritedAdd.MetadataBaseAddExtensions", null)]
+   [InlineData("ReferenceSearchTestProject.PlainAdder", null)]
+   [InlineData("ReferenceSearchTestProject.ICollectedItems", null)]
+   public async Task GetAddBaseClass_AddMethod_ReturnsTheClassOnlyWhenItsDerivedClassesDecide(string type, string? expected)
+   {
+      var solution = _fixture.Workspace.EnsureSolutionLoaded();
+      var compilation = await solution.Projects.First().GetCompilationAsync(CT) ?? throw new InvalidOperationException("The fixture project compiles");
+      var holder = compilation.GetTypeByMetadataName(type) ?? throw new InvalidOperationException($"The fixture declares {type}");
+      var add = Assert.Single(holder.GetMembers("Add"));
+
+      Assert.Equal(expected, DotLens.Tools.Shared.ImplicitCalls.GetAddBaseClass(add)?.Name);
    }
 
    private static (string File, int Line, int Column) PositionInFile(Location location)

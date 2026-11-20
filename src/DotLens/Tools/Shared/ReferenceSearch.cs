@@ -112,6 +112,10 @@ internal static class ReferenceSearch
       DispatchFilter filter, Solution solution, CancellationToken cancellationToken)
    {
       var shapes = ImplicitCalls.GetShapes(filter.Target);
+      if (ImplicitCalls.GetAddBaseClass(filter.Target) is { } owner
+         && (await SymbolFinder.FindDerivedClassesAsync(owner, solution, transitive: true, cancellationToken: cancellationToken)).Any(ImplicitCalls.IsEnumerable))
+         shapes |= ImplicitCallShapes.CollectionExpression;
+
       if (shapes == ImplicitCallShapes.None)
          return [];
 
@@ -994,10 +998,33 @@ internal static class ReferenceSearch
    /// the position is outside all members.
    /// </summary>
    /// <remarks>
-   /// An accessor counts as its property or event, and a lambda as the member that holds it.
+   /// An accessor counts as its property or event, and a lambda as the member that holds it. The modifier of a method or
+   /// a local function, such as the async keyword where the builder calls sit, counts as that function. The name of a
+   /// constructor counts as the constructor, and the name of a type as its primary or implicitly declared constructor,
+   /// where the base call that the compiler inserts sits.
    /// </remarks>
    private static ISymbol? GetCallingSymbol(SemanticModel model, int position, CancellationToken cancellationToken)
    {
+      var token = model.SyntaxTree.GetRoot(cancellationToken).FindToken(position);
+      SyntaxNode? function = token.Parent switch
+      {
+         MethodDeclarationSyntax method when method.Modifiers.Contains(token) => method,
+         LocalFunctionStatementSyntax local when local.Modifiers.Contains(token) => local,
+         ConstructorDeclarationSyntax constructor when constructor.Identifier == token => constructor,
+         _ => null,
+      };
+      if (function is not null)
+         return model.GetDeclaredSymbol(function, cancellationToken);
+
+      if (token.Parent is TypeDeclarationSyntax declaration
+         && declaration.Identifier == token
+         && model.GetDeclaredSymbol(declaration, cancellationToken) is INamedTypeSymbol type)
+      {
+         return declaration.ParameterList is not null
+            ? type.InstanceConstructors.FirstOrDefault(constructor => constructor.DeclaringSyntaxReferences.Any(reference => reference.GetSyntax(cancellationToken) == declaration))
+            : type.InstanceConstructors.FirstOrDefault(constructor => constructor is { IsImplicitlyDeclared: true, Parameters: [] });
+      }
+
       for (var current = model.GetEnclosingSymbol(position, cancellationToken); current is not null; current = current.ContainingSymbol)
       {
          switch (current)
