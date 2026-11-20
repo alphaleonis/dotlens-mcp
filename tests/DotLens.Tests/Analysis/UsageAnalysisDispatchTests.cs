@@ -90,7 +90,7 @@ public class UsageAnalysisDispatchTests
    [InlineData("public static string? Run<T>(T value) where T : HandleBase => value.ToString();", "Dead", "Printed", true)]
    [InlineData("public static string? Run<T>(T value) where T : IUnrelated => value.ToString();", "Dead", "Printed", false)]
    [InlineData("public static string? Run<T>(T value) where T : OpenOther => value.ToString();", "Dead", "Printed", false)]
-   [InlineData("public static string? Run<T>(T value) where T : struct => value.ToString();", "Dead", "Printed", false)]
+   [InlineData("public static string? Run<T>(T value) where T : struct => value.ToString();", "Dead", "Printed", true)]
    [InlineData("public static string? Run<T>(T value) where T : struct => value.ToString();", "DeadValue", "PrintedValue", true)]
    [InlineData("public static string? Run(object value) => value.ToString();", "DeadValue", "PrintedValue", true)]
    [InlineData("public static string? Run(ValueType value) => value.ToString();", "DeadValue", "PrintedValue", true)]

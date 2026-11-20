@@ -47,8 +47,8 @@ internal sealed partial class UsageAnalysis
    /// Find-references reports no use on a dynamic value, because only the runtime binds it to a member of the value's
    /// type. So a use counts for every member that it can bind to by name and by the counts of its arguments, whatever
    /// the member's type and accessibility. Only instance members outside extension blocks count, because the runtime
-   /// looks the member up on the value's runtime type and does not search extension members. The uses are those of
-   /// <see cref="GetDynamicUses"/>.
+   /// binder binds neither a static member nor an extension member to a dynamic receiver, as RuntimeBinderTests pins.
+   /// The uses are those of <see cref="GetDynamicUses"/>.
    /// </remarks>
    private async Task<IReadOnlyList<ISymbol?>> GetDynamicReferrersAsync(ISymbol symbol, CancellationToken cancellationToken)
    {

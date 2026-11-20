@@ -157,6 +157,48 @@ public class UsageAnalysisFormatterTests
          private string Formatted() => "dead";
       }
 
+      public record ObjectHolderNote(object Value);
+      public record OuterNote(ObjectHolderNote Inner);
+      public record Handle2Note(IHandle2 Held);
+      public record ObjectBaseNote(string Label);
+      internal sealed record ObjectDerivedNote(object Value) : ObjectBaseNote("derived");
+
+      internal sealed class GenericDead<T> : List<T>
+      {
+         public override string ToString() => GenericPrinted();
+         private string GenericPrinted() => "dead";
+      }
+
+      internal sealed class EquatableDead<T> : IEquatable<T>
+      {
+         public bool Equals(T? other) => false;
+         public override string ToString() => EquatablePrinted();
+         private string EquatablePrinted() => "dead";
+      }
+
+      internal sealed class Registry<TValue> : Dictionary<string, TValue>
+      {
+         public override string ToString() => RegistryPrinted();
+         private string RegistryPrinted() => "dead";
+      }
+
+      internal sealed class StringListDead : List<string>
+      {
+         public override string ToString() => StringListPrinted();
+         private string StringListPrinted() => "dead";
+      }
+
+      internal sealed class DeadSpanFormattable : ISpanFormattable
+      {
+         public string ToString(string? format, IFormatProvider? provider) => "dead";
+         public bool TryFormat(Span<char> destination, out int charsWritten, ReadOnlySpan<char> format, IFormatProvider? provider)
+         {
+            charsWritten = 0;
+            return SpanFormatted();
+         }
+         private bool SpanFormatted() => true;
+      }
+
       public static class Live
       {
          {{run}}
@@ -164,7 +206,7 @@ public class UsageAnalysisFormatterTests
       """;
 
    /// <summary>
-   /// Live.Run formats one value. See UsageAnalysis.GetFormattedTypes.
+   /// Live.Run formats one value. See UsageAnalysis.GetFormattedTypes and UsageAnalysis.GetToStringReceiverTypes.
    /// </summary>
    [Theory]
    [InlineData("public static string Run(HandleBase h) => $\"{h}\";", "Dead", "Printed", true)]
@@ -216,9 +258,49 @@ public class UsageAnalysisFormatterTests
    [InlineData("public static string Run((HandleBase, int) pair) => $\"{pair}\";", "Dead", "Printed", true)]
    [InlineData("public static string Run(IFormattable f) => $\"{f}\";", "DeadFormattable", "Formatted", true)]
    [InlineData("public static string Run(OtherBase o) => $\"{o}\";", "DeadFormattable", "Formatted", false)]
+   [InlineData("public static string? Run(object o) => o.ToString();", "DeadFormattable", "Formatted", true)]
+   [InlineData("public static Func<string?> Run(object o) => o.ToString;", "DeadFormattable", "Formatted", true)]
+   [InlineData("public static string Run(object o) => $\"{o}\";", "DeadSpanFormattable", "SpanFormatted", true)]
+   [InlineData("public static string? Run(object o) => o.ToString();", "DeadSpanFormattable", "SpanFormatted", true)]
+   [InlineData("public static string Run(KeyValuePair<string, object> p) => p.ToString();", "DeadSpanFormattable", "SpanFormatted", true)]
+   [InlineData("public static string Run(KeyValuePair<string, object> p) => p.ToString();", "DeadFormattable", "Formatted", true)]
+   [InlineData("public static string Run(KeyValuePair<string, OtherBase> p) => p.ToString();", "DeadFormattable", "Formatted", false)]
+   [InlineData("public static string Run(KeyValuePair<string, IHandle2> p) => p.ToString();", "FormattableCore", "CoreFormatted", true)]
+   [InlineData("public static string? Run(IHandle2 h) => h.ToString();", "FormattableCore", "CoreFormatted", false)]
+   [InlineData("public static string? Run<T>(T value) where T : IHandle2 => value.ToString();", "FormattableCore", "CoreFormatted", false)]
+   [InlineData("public static string? Run<T>(T value) => value?.ToString();", "DeadFormattable", "Formatted", true)]
+   [InlineData("public static string Run(object[] values) => values.ToString();", "DeadFormattable", "Formatted", false)]
+   [InlineData("public static string Run(List<int> l) => $\"{l}\";", "GenericDead`1", "GenericPrinted", true)]
+   [InlineData("public static string Run(ObjectHolderNote n) => n.ToString();", "DeadFormattable", "Formatted", true)]
+   [InlineData("public static string Run(OuterNote n) => n.ToString();", "DeadFormattable", "Formatted", true)]
+   [InlineData("public static string Run(ObjectBaseNote n) => n.ToString();", "DeadFormattable", "Formatted", true)]
+   [InlineData("public static string Run<T>(T n) where T : ObjectHolderNote => n.ToString();", "DeadFormattable", "Formatted", true)]
+   [InlineData("public static string Run(Handle2Note n) => n.ToString();", "FormattableCore", "CoreFormatted", false)]
+   [InlineData("public static string Run(HolderNote n) => n.ToString();", "Dead", "Printed", true)]
+   [InlineData("public static string Run(HolderNote n) => n.ToString();", "DeadFormattable", "Formatted", false)]
+   [InlineData("public static string Run(List<int> l) => Print(l); private static string Print<T>(T value) => $\"{value}\";", "GenericDead`1", "GenericPrinted", true)]
+   [InlineData("public static string Run<T>(List<T> l) => $\"{l}\";", "GenericDead`1", "GenericPrinted", true)]
+   [InlineData("public static string Run(List<int[]> l) => $\"{l}\";", "GenericDead`1", "GenericPrinted", true)]
+   [InlineData("public static string Run(IList<int> l) => $\"{l}\";", "GenericDead`1", "GenericPrinted", true)]
+   [InlineData("public static string Run(IEquatable<int> e) => $\"{e}\";", "EquatableDead`1", "EquatablePrinted", true)]
+   [InlineData("public static string Run(IEquatable<int> e) => $\"{e}\";", "DeadNote", "PrintedNote", false)]
+   [InlineData("public static void Run(Dictionary<string, int> d) => Console.WriteLine(d);", "Registry`1", "RegistryPrinted", true)]
+   [InlineData("public static void Run(Dictionary<int, int> d) => Console.WriteLine(d);", "Registry`1", "RegistryPrinted", true)]
+   [InlineData("public static string Run(List<string> l) => $\"{l}\";", "StringListDead", "StringListPrinted", true)]
+   [InlineData("public static string Run(List<int> l) => $\"{l}\";", "StringListDead", "StringListPrinted", false)]
+   [InlineData("public static string Run<T>(List<T> l) => $\"{l}\";", "StringListDead", "StringListPrinted", true)]
+   [InlineData("public static string? Run(object o) => o.ToString();", "Dead", "Printed", true)]
+   [InlineData("public static Func<string?> Run(object o) => o.ToString;", "Dead", "Printed", true)]
    [InlineData("public static string Run<T>(T value) => $\"{value}\";", "Dead", "Printed", true)]
    [InlineData("public static string Run<T>(T value) where T : HandleBase => $\"{value}\";", "Dead", "Printed", true)]
    [InlineData("public static string Run<T>(T value) where T : IUnrelated => $\"{value}\";", "Dead", "Printed", false)]
+   [InlineData("public static string Run<T>(T value) where T : struct => $\"{value}\";", "Dead", "Printed", true)]
+   [InlineData("public static string Run<T>(T value) where T : unmanaged => $\"{value}\";", "Dead", "Printed", false)]
+   [InlineData("public static string Run<T>(T value) where T : unmanaged => $\"{value}\";", "DeadValue", "PrintedValue", true)]
+   [InlineData("public static string? Run<T>(T value) where T : unmanaged => value.ToString();", "Dead", "Printed", false)]
+   [InlineData("public static string Run(object o) => Print(ValueTuple.Create(o)); private static string Print<T>(T value) where T : struct => $\"{value}\";", "Dead", "Printed", true)]
+   [InlineData("public static string Run(int n) => Print(n); private static string Print<T>(T value) where T : struct => $\"{value}\";", "Dead", "Printed", false)]
+   [InlineData("public static string Run<T>(T value) where T : struct => $\"{value}\";", "DeadValue", "PrintedValue", true)]
    [InlineData("public static string Run(HandleBase h) => Print(h); private static string Print<T>(T value) => $\"{value}\";", "Dead", "Printed", true)]
    [InlineData("public static string Run(OtherBase o) => Print(o); private static string Print<T>(T value) => $\"{value}\";", "Dead", "Printed", false)]
    [InlineData("public static bool Run(OtherBase o) => Same(o, o); private static bool Same<T>(T a, T b) => Equals(a, b);", "Dead", "Printed", false)]

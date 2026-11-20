@@ -46,6 +46,11 @@ internal sealed partial class UsageAnalysis
    /// The referrers of the sites that format a value, keyed by each key that <see cref="FormatKeys"/> finds in the
    /// value's type. The index keeps the keys of <see cref="GetFormatterKeysAsync"/>.
    /// </param>
+   /// <param name="ToStringCalls">
+   /// The referrers of the sites that call object.ToString on a value of a type of
+   /// <see cref="RunsToStringOfSourceType"/>, see <see cref="GetToStringReceiverTypes"/>, keyed as
+   /// <paramref name="Formats"/> is. <paramref name="Formats"/> holds the calls on values of other types.
+   /// </param>
    /// <param name="DynamicUses">
    /// The sites that use a member on a dynamic value, keyed by the kind of use and the name it matches, see
    /// <see cref="GetDynamicUses"/>.
@@ -54,6 +59,7 @@ internal sealed partial class UsageAnalysis
       Dictionary<(RecordEntry Entry, string Target), List<ISymbol?>> Sites,
       Dictionary<(RecordEntry Entry, string Target), List<ISymbol>> Holders,
       Dictionary<string, List<ISymbol?>> Formats,
+      Dictionary<string, List<ISymbol?>> ToStringCalls,
       Dictionary<(DynamicUseKind Kind, string Name), List<DynamicSite>> DynamicUses);
 
    /// <summary>
@@ -69,7 +75,7 @@ internal sealed partial class UsageAnalysis
       if (_siteIndex is { } known)
          return known;
 
-      var index = new SiteIndex([], [], [], []);
+      var index = new SiteIndex([], [], [], [], []);
       await FillDerivedRecordsAsync(cancellationToken);
       var formatted = await GetFormatterKeysAsync(cancellationToken);
       var supplied = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
@@ -150,6 +156,13 @@ internal sealed partial class UsageAnalysis
                foreach (var key in GetFormattedTypes(operation).SelectMany(FormatKeys).Where(IsIndexedFormat).Distinct())
                   AddRange(index.Formats, key, ReferrersAt(span));
 
+               foreach (var called in GetToStringReceiverTypes(operation).SelectMany(GetToStringCallTypes))
+               {
+                  var calls = RunsToStringOfSourceType(called) ? index.ToStringCalls : index.Formats;
+                  foreach (var key in FormatKeys(called).Where(IsIndexedFormat).Distinct())
+                     AddRange(calls, key, ReferrersAt(span));
+               }
+
                foreach (var (parameter, argument) in GetTypeArgumentSupplies(operation))
                   Supply(parameter, argument);
 
@@ -182,6 +195,7 @@ internal sealed partial class UsageAnalysis
          AddRange(index.Sites, (entry, record), referrers);
 
       ResolveTypeParameterFormats(index.Formats, supplied, formatted);
+      ResolveTypeParameterFormats(index.ToStringCalls, supplied, formatted);
 
       _siteIndex = index;
       return index;

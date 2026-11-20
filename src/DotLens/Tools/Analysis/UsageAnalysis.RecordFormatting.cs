@@ -15,8 +15,10 @@ internal sealed partial class UsageAnalysis
    /// record declares, see <see cref="IsPrintedMember"/>, and then calls the base record's PrintMembers. A hand-written
    /// ToString ends that chain, and so does a hand-written PrintMembers, which the chain then reaches as a symbol.
    /// Code starts the printing at the sites that <see cref="GetPrintSites"/> and <see cref="GetEscapes"/> find, and a site
-   /// counts for the records that <see cref="StartingTypes"/> names. A printed member whose type mentions a record formats
-   /// that record whenever the record that declares the member prints it.
+   /// counts for the records that <see cref="StartingTypes"/> names. Code also starts it where it formats a value that can
+   /// hold an instance of the record, by the rule that a hand-written ToString follows, see
+   /// <see cref="GetFormatterReferrersAsync"/>. A printed member whose type mentions a record formats that record whenever
+   /// the record that declares the member prints it.
    /// </remarks>
    private async Task<IReadOnlyList<ISymbol?>> GetFormattingReferrersAsync(ISymbol symbol, CancellationToken cancellationToken)
    {
@@ -45,6 +47,15 @@ internal sealed partial class UsageAnalysis
 
             if (!HasGeneratedToString(runtime))
                continue;
+
+            foreach (var key in GetFormatterTypeKeys(runtime))
+            {
+               if (index.Formats.TryGetValue(key, out var formats))
+                  referrers.AddRange(formats);
+
+               if (index.ToStringCalls.TryGetValue(key, out var calls))
+                  referrers.AddRange(calls);
+            }
 
             foreach (var key in StartingTypes(runtime).Select(SymbolKey).OfType<string>())
             {

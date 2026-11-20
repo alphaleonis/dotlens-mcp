@@ -36,13 +36,12 @@ public class RecordFormattingFixtureTests : IClassFixture<RecordFormattingFixtur
    /// value, a covariant list, a record that prints it, or an inherited method that formats this. Method groups and
    /// delegate variance hand records to object parameters, generic classes format their type parameter, also behind a
    /// generic interface or abstract base that reflection fills, and code formats base-typed or interface-typed values
-   /// of DerivedOnlyNote and of records that reflection creates. ChainedNote
-   /// prints a value of its own type. StoredNote, TypedGroupNote, BoxedOnlyNote, EnumeratedOnlyNote, InjectedStoreNote and
-   /// KeptInterfaceNote travel only as their own types, an interface value that nothing formats or a type parameter
-   /// that nothing formats, and only code that never runs formats UnreachedNote. The generated printing
-   /// skips static and non-public members, and a hand-written ToString or PrintMembers decides what its record prints.
-   /// Nothing names the types of HandFormattedThroughBase.cs, which reflection creates and code formats as a base
-   /// record, an interface or object, so their hand-written ToString runs while the types are unused.
+   /// of DerivedOnlyNote and of records that reflection creates. ChainedNote prints a value of its own type. Live code
+   /// also formats values typed as object, which can hold any record, so the printing of every record with a generated
+   /// ToString runs, that of UnreachedNote included. The generated printing skips static and non-public members, and a
+   /// hand-written ToString or PrintMembers decides what its record prints. Nothing names the types of
+   /// HandFormattedThroughBase.cs and ReflectedObjectFormatting.cs, which reflection creates and code formats as a base
+   /// record, an interface or object, so their ToString runs while the types are unused.
    /// </summary>
    [Fact]
    public async Task FindUnusedCode_MembersReadThroughGeneratedToString_ReportsOnlyWhatNothingFormats()
@@ -57,23 +56,18 @@ public class RecordFormattingFixtureTests : IClassFixture<RecordFormattingFixtur
          {
             (typeof(PropertySymbolResponse), "Shared", "RecordFormatting.cs", 57),
             (typeof(PropertySymbolResponse), "Hidden", "RecordFormatting.cs", 59),
-            (typeof(PropertySymbolResponse), "Text", "RecordFormatting.cs", 62),
             (typeof(PropertySymbolResponse), "Text", "RecordFormatting.cs", 64),
             (typeof(PropertySymbolResponse), "At", "RecordFormatting.cs", 69),
             (typeof(ClassSymbolResponse), "UnreachedNote", "RecordFormatting.cs", 129),
             (typeof(ConstructorSymbolResponse), ".ctor", "RecordFormatting.cs", 129),
-            (typeof(PropertySymbolResponse), "Text", "RecordFormatting.cs", 129),
             (typeof(ClassSymbolResponse), "UnreachedFormatting", "RecordFormatting.cs", 131),
             (typeof(MethodSymbolResponse), "Format", "RecordFormatting.cs", 133),
-            (typeof(PropertySymbolResponse), "Text", "RecordFormatting.cs", 146),
-            (typeof(PropertySymbolResponse), "Text", "RecordFormatting.cs", 154),
-            (typeof(PropertySymbolResponse), "Text", "RecordFormatting.cs", 234),
-            (typeof(PropertySymbolResponse), "Text", "RecordFormatting.cs", 254),
-            (typeof(PropertySymbolResponse), "Text", "RecordFormatting.cs", 262),
             (typeof(ClassSymbolResponse), "ReflectedDerivedNote", "HandFormattedThroughBase.cs", 5),
             (typeof(ConstructorSymbolResponse), ".ctor", "HandFormattedThroughBase.cs", 5),
             (typeof(ClassSymbolResponse), "ReflectedShape", "HandFormattedThroughBase.cs", 14),
             (typeof(ClassSymbolResponse), "ReflectedValue", "HandFormattedThroughBase.cs", 21),
+            (typeof(ClassSymbolResponse), "ReflectedObjectNote", "ReflectedObjectFormatting.cs", 3),
+            (typeof(ConstructorSymbolResponse), ".ctor", "ReflectedObjectFormatting.cs", 3),
          },
          result.Data.UnusedSymbols.Select(s => (s.GetType(), s.Name, Path.GetFileName(s.Location?.FilePath), s.Location?.Line ?? 0)).ToList(),
          strict: true);
