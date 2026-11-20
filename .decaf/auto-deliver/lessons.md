@@ -163,3 +163,8 @@
 ## ot9m, 130f (2026-11-20)
 - A reviewer's "not found anywhere" claim filed as a bug was half wrong; brief the implementer to reproduce every form first and report what already works, which kept the change to the real gap.
 - Speculative binds over synthesized syntax that copies user code must find their own nodes by annotation; a .Single() over descendants crashed every search the shape covered.
+
+## Record ToString through object, tool description — pmuj, 6a2b (2026-11-21)
+- Each review round of a "which formatter does a value reach" rule found a gap that a runtime probe settled in minutes (ValueTuple<object> under `where T : struct`, KeyValuePair.ToString reaching TryFormat). Brief implementers to probe the runtime for every library type shape before deciding a key, and to keep the probes as tests (RuntimeFormattingTests).
+- A precision fix in one round (ToString calls skip IFormattable) caused the next round's regression; when a fix narrows a rule, have the implementer list the runtime paths the narrowed case still has before shipping it.
+- Key-matching schemes (site keys vs formatter keys) need a pair table: every site shape × formatter shape the runtime can connect must share a key; the High in round three was a missing row.

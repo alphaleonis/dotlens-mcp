@@ -2,11 +2,11 @@
   "plan": "dotlens-nh23",
   "tracker": "nibs",
   "integration_branch": "deliver/dotlens-nh23",
-  "current_phase": null,
+  "current_phase": "dotlens-o9vt",
   "step": "SELECT",
   "review_spec": "bugs",
-  "note": "Complete 2026-11-20 (run 2): 3wnq 8907859, 56s0+l4ju 9116c26, ou0x abd8456, ar54 c02ce52, e8cv 80e433e, 3wxk+r1yq 3d738dc, ot9m+130f b84e9fd on deliver/dotlens-nh23. No open children under nh23. Open questions filed as dotlens-e1ur. Root-level follow-ups: dotlens-pmuj, dotlens-6a2b, dotlens-05su.",
-  "exit": "complete",
-  "started_at": "2026-11-20T14:45:00.517Z",
-  "updated_at": "2026-11-20T21:46:39.431Z"
+  "note": "Run 3 (2026-11-21): pmuj+6a2b done 9ea0f20. Follow-up o9vt filed under nh23 (operator: follow-ups under nh23). Next: o9vt (find_unused_code equality), then 05su (find_references).",
+  "exit": "",
+  "started_at": "2026-11-20T22:17:22.642Z",
+  "updated_at": "2026-11-20T23:29:33.517Z"
 }
