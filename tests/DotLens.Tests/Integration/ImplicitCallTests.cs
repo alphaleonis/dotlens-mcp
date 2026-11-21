@@ -30,6 +30,8 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
    private const string CompilerInsertedOperators = "CompilerInsertedOperators.cs";
    private const string CompilerInsertedSpreads = "CompilerInsertedSpreads.cs";
    private const string CompilerInsertedSpreadInitializers = "CompilerInsertedSpreadInitializers.cs";
+   private const string CompilerInsertedSpreadConversions = "CompilerInsertedSpreadConversions.cs";
+   private const string CompilerInsertedAnonymousSpreads = "CompilerInsertedAnonymousSpreads.cs";
 
    private readonly ReferenceSearchFixtureWorkspace _fixture;
 
@@ -1000,6 +1002,66 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
 
       await AssertReferencesAsync(lookup, [.. declared.Uses.Select(use => (CompilerInsertedSpreadInitializers, use.Line, use.Column, declared.Kind))]);
       await AssertCallersInAsync(lookup, [.. declared.Uses.Select(use => (use.Caller, CompilerInsertedSpreadInitializers, use.Line, use.Column))]);
+   }
+
+   /// <summary>
+   /// Each operator is a user-defined conversion that a spread applies to each value it adds, at the <c>..</c>, or to an
+   /// element of each tuple it adds. A spread whose values need no conversion, or only a built-in one, calls none.
+   /// </summary>
+   [Theory]
+   [InlineData("implicit operator SpreadWrap(int)")]
+   [InlineData("implicit operator SpreadWrap(SpreadOrigin)")]
+   [InlineData("implicit operator SpreadBox<T>")]
+   [InlineData("implicit operator SpreadLabel")]
+   public async Task FindReferencesAndCallers_ConversionThatASpreadApplies_ListEachSpread(string member)
+   {
+      (string Caller, int Line, int Column)[] pairs = [("Field InitialPairs", 61, 72), ("Method ToPairs", 102, 81), ("Method ToPairList", 104, 88), ("Method ToNullablePairs", 106, 90), ("Method ToPairBag", 108, 65)];
+      (int Line, int Column, (string Caller, int Line, int Column)[] Uses) declared = member switch
+      {
+         "implicit operator SpreadWrap(int)" => (11, 27,
+         [
+            ("Field Initial", 59, 52),
+            ("Method ToArray", 63, 57),
+            ("Method ToList", 65, 64),
+            ("Method ToSpans", 69, 32),
+            ("Method ToSpans", 70, 44),
+            ("Method ToEnumerable", 74, 73),
+            ("Method ToImmutable", 76, 75),
+            ("Method ToBuilt", 78, 56),
+            ("Method ToBag", 80, 52),
+            ("Method ToGeneric", 82, 92),
+            ("Method Lifted", 84, 58),
+            ("Method ToNullable", 86, 61),
+            ("Method Nested", 88, 59),
+            ("Method FromSpan", 90, 70),
+            ("Method Mixed", 92, 55),
+            ("Method Mixed", 92, 58),
+            ("Method Cast", 94, 68),
+            ("Method Later", 96, 67),
+            .. pairs,
+         ]),
+         "implicit operator SpreadWrap(SpreadOrigin)" => (16, 27, [("Method FromOrigins", 98, 78)]),
+         "implicit operator SpreadBox<T>" => (23, 27, [("Method ToBoxes", 100, 61)]),
+         "implicit operator SpreadLabel" => (28, 27, pairs),
+         _ => throw new InvalidOperationException($"Unexpected member: {member}"),
+      };
+      var lookup = new LookupByPosition { FilePath = _fixture.GetPath(CompilerInsertedSpreadConversions), Line = declared.Line, Column = declared.Column };
+
+      await AssertReferencesAsync(lookup, [.. declared.Uses.Select(use => (CompilerInsertedSpreadConversions, use.Line, use.Column, ReferenceKind.Call))]);
+      await AssertCallersInAsync(lookup, [.. declared.Uses.Select(use => (use.Caller, CompilerInsertedSpreadConversions, use.Line, use.Column))]);
+   }
+
+   /// <summary>
+   /// Each spread adds tuples that hold an anonymous type, so the collection type has no name in source.
+   /// </summary>
+   [Fact]
+   public async Task FindReferencesAndCallers_ConversionThatASpreadAppliesToAnonymousTuples_ListEachSpread()
+   {
+      (string Caller, int Line, int Column)[] uses = [("Method Spread", 25, 45), ("Method Spread", 26, 42), ("Method Spread", 27, 48), ("Method Spread", 28, 47)];
+      var lookup = new LookupByPosition { FilePath = _fixture.GetPath(CompilerInsertedAnonymousSpreads), Line = 9, Column = 27 };
+
+      await AssertReferencesAsync(lookup, [.. uses.Select(use => (CompilerInsertedAnonymousSpreads, use.Line, use.Column, ReferenceKind.Call))]);
+      await AssertCallersInAsync(lookup, [.. uses.Select(use => (use.Caller, CompilerInsertedAnonymousSpreads, use.Line, use.Column))]);
    }
 
    private static (string File, int Line, int Column) PositionInFile(Location location)

@@ -272,6 +272,9 @@ internal static class ImplicitCalls
       type?.GetMembers("Create").Any(member => member is IMethodSymbol { IsStatic: true, Parameters: [], IsGenericMethod: false, DeclaredAccessibility: Accessibility.Public } create
          && SymbolEqualityComparer.Default.Equals(create.ReturnType.OriginalDefinition, type.OriginalDefinition)) == true;
 
+   private static bool IsSpan(ITypeSymbol type) =>
+      type is INamedTypeSymbol { Name: "Span", Arity: 1, ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } };
+
    private static bool IsReadOnlySpan(ITypeSymbol type) =>
       type is INamedTypeSymbol { Name: "ReadOnlySpan", Arity: 1, ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } };
 
@@ -380,7 +383,7 @@ internal static class ImplicitCalls
       if (NeedsOperations(shapes))
       {
          foreach (var operation in GetOperationRoots(model, root, cancellationToken).SelectMany(operation => operation.DescendantsAndSelf()))
-            AddOperatorCalls(model.Compilation, operation, calls);
+            AddOperatorCalls(model, operation, calls);
       }
 
       return calls.Sites;
@@ -1025,12 +1028,13 @@ internal static class ImplicitCalls
    }
 
    /// <summary>
-   /// Adds the user-defined conversions that no cast names, those of the elements of a tuple conversion, and the
-   /// operator true or false that a condition, <c>&amp;&amp;</c> or <c>||</c> calls. Find-references reports the conversion of
-   /// a cast itself.
+   /// Adds the user-defined conversions that no cast names, those of the elements of a tuple conversion, those that a
+   /// spread applies to its values, and the operator true or false that a condition, <c>&amp;&amp;</c> or <c>||</c> calls.
+   /// Find-references reports the conversion of a cast itself.
    /// </summary>
-   private static void AddOperatorCalls(Compilation compilation, IOperation operation, CallSites add)
+   private static void AddOperatorCalls(SemanticModel model, IOperation operation, CallSites add)
    {
+      var compilation = model.Compilation;
       switch (operation)
       {
          case IConversionOperation { OperatorMethod: { } conversion } converted when !IsInCast(converted):
@@ -1049,7 +1053,72 @@ internal static class ImplicitCalls
             add.Add(compound.Target.Syntax, compound.InConversion.MethodSymbol);
             add.Add(compound.Target.Syntax, compound.OutConversion.MethodSymbol);
             break;
+         case ISpreadOperation { Syntax: SpreadElementSyntax syntax } spread:
+            AddSpreadConversions(model, spread, syntax.OperatorToken, add);
+            break;
       }
+   }
+
+   /// <summary>
+   /// Adds the user-defined conversion that a spread applies to each of its values, or those of the elements of a tuple
+   /// conversion that it applies, at <paramref name="site"/>.
+   /// </summary>
+   /// <remarks>
+   /// The semantic model does not expose the type that a spread converts a tuple to, see
+   /// <see cref="GetElementTarget"/>.
+   /// </remarks>
+   private static void AddSpreadConversions(SemanticModel model, ISpreadOperation spread, SyntaxToken site, CallSites add)
+   {
+      var conversion = spread.ElementConversion;
+      if (conversion.MethodSymbol is { } method)
+      {
+         add.Add(site, method);
+         return;
+      }
+
+      if (conversion is { Exists: true, IsIdentity: false }
+         && spread.ElementType is { } source
+         && StripNullable(source) is INamedTypeSymbol { IsTupleType: true }
+         && spread.Parent is ICollectionExpressionOperation collection
+         && GetElementTarget(model, site.SpanStart, collection, source) is { } destination)
+         AddTupleElementConversions(model.Compilation, source, destination, site, add);
+   }
+
+   /// <summary>
+   /// Returns the type that the collection expression converts a value of <paramref name="element"/> to.
+   /// </summary>
+   /// <returns>The type, or null when it is not known.</returns>
+   /// <remarks>
+   /// An array, a span, a builder's span or an interface names the type itself. A collection with Add methods converts
+   /// the value to the parameter of the Add that it binds, so a value of the type is bound as an element in its place,
+   /// see <see cref="BindElementTarget"/>.
+   /// </remarks>
+   private static ITypeSymbol? GetElementTarget(SemanticModel model, int position, ICollectionExpressionOperation collection, ITypeSymbol element) =>
+      (collection.Type, collection.ConstructMethod) switch
+      {
+         (IArrayTypeSymbol array, _) => array.ElementType,
+         (_, { MethodKind: not MethodKind.Constructor, Parameters: [.., { Type: INamedTypeSymbol { TypeArguments: [var item] } items }] }) when IsReadOnlySpan(items) => item,
+         (INamedTypeSymbol { TypeArguments: [var item] } span, _) when IsSpan(span) || IsReadOnlySpan(span) => item,
+         (INamedTypeSymbol { TypeKind: TypeKind.Interface, TypeArguments: [var item] }, _) => item,
+         ({ } type, _) => BindElementTarget(model, position, type, element),
+         _ => null,
+      };
+
+   /// <summary>
+   /// Returns the type that a collection expression of <paramref name="collection"/> converts an element of
+   /// <paramref name="element"/> to, bound at <paramref name="position"/>.
+   /// </summary>
+   /// <returns>The type, or null when the element does not bind, as when a type has no name in source.</returns>
+   private static ITypeSymbol? BindElementTarget(SemanticModel model, int position, ITypeSymbol collection, ITypeSymbol element)
+   {
+      var marker = new SyntaxAnnotation();
+      var value = ValueOf(element).WithAdditionalAnnotations(marker);
+      var cast = SyntaxFactory.CastExpression(
+         ParseCollectionType(collection),
+         SyntaxFactory.CollectionExpression(SyntaxFactory.SingletonSeparatedList<CollectionElementSyntax>(SyntaxFactory.ExpressionElement(value))));
+      return BindSpeculatively(model, position, cast) is { } bound && bound.Root.GetAnnotatedNodes(marker).FirstOrDefault() is ExpressionSyntax boundValue
+         ? bound.Model.GetTypeInfo(boundValue).ConvertedType
+         : null;
    }
 
    /// <summary>
@@ -1361,7 +1430,7 @@ internal static class ImplicitCalls
    /// The semantic model does not expose the Add methods, so each element is bound as the element of a collection
    /// initializer, as the compiler binds it, see
    /// <see href="https://github.com/dotnet/roslyn/blob/1324e1d34a0490454837a22370e75bbaeecffb87/src/Compilers/CSharp/Portable/Binder/Binder_Conversions.cs#L1060-L1081">the collection expression conversion</see>. A spread
-   /// adds values of its element type, which a field access stands for, as it is never a constant.
+   /// adds values of its element type, see <see cref="ValueOf"/>.
    /// </remarks>
    private static void AddCollectionAddCalls(SemanticModel model, ICollectionExpressionOperation collection, CallSites add)
    {
@@ -1376,8 +1445,7 @@ internal static class ImplicitCalls
       {
          var (site, value) = element switch
          {
-            ISpreadOperation { Syntax: SpreadElementSyntax spread, ElementType: { } elementType } =>
-               ((SyntaxNodeOrToken)spread.OperatorToken, SyntaxFactory.ParseExpression($"default(global::System.ValueTuple<{elementType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}>).Item1")),
+            ISpreadOperation { Syntax: SpreadElementSyntax spread, ElementType: { } elementType } => ((SyntaxNodeOrToken)spread.OperatorToken, ValueOf(elementType)),
             { Syntax: ExpressionSyntax expression } => (expression, expression.WithoutTrivia()),
             _ => (default(SyntaxNodeOrToken), null),
          };
@@ -1398,25 +1466,39 @@ internal static class ImplicitCalls
       var marker = new SyntaxAnnotation();
       var item = (element is AssignmentExpressionSyntax ? SyntaxFactory.ParenthesizedExpression(element) : element).WithAdditionalAnnotations(marker);
       var creation = SyntaxFactory.ObjectCreationExpression(
-         SyntaxFactory.ParseTypeName(type.WithNullableAnnotation(NullableAnnotation.NotAnnotated).ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)),
+         ParseCollectionType(type),
          argumentList: null,
          SyntaxFactory.InitializerExpression(SyntaxKind.CollectionInitializerExpression, SyntaxFactory.SingletonSeparatedList(item)));
 
-      // A statement binds in a body and an initializer binds in a field or property initializer.
-      var statement = SyntaxFactory.ExpressionStatement(creation);
-      var initializer = SyntaxFactory.EqualsValueClause(creation);
-      SyntaxNode root;
-      if (model.TryGetSpeculativeSemanticModel(position, statement, out var speculative))
-         root = statement;
-      else if (model.TryGetSpeculativeSemanticModel(position, initializer, out speculative))
-         root = initializer;
-      else
-         return null;
-
-      return root.GetAnnotatedNodes(marker).FirstOrDefault() is ExpressionSyntax bound
-         ? speculative.GetCollectionInitializerSymbolInfo(bound).Symbol as IMethodSymbol
+      return BindSpeculatively(model, position, creation) is { } speculative
+         && speculative.Root.GetAnnotatedNodes(marker).FirstOrDefault() is ExpressionSyntax bound
+         ? speculative.Model.GetCollectionInitializerSymbolInfo(bound).Symbol as IMethodSymbol
          : null;
    }
+
+   /// <summary>
+   /// Returns a semantic model that binds the expression at <paramref name="position"/>, with the node that holds the
+   /// expression: a statement in a body, or the initializer of a field or property.
+   /// </summary>
+   /// <returns>The model and the node, or null when the expression binds as neither.</returns>
+   private static (SemanticModel Model, SyntaxNode Root)? BindSpeculatively(SemanticModel model, int position, ExpressionSyntax expression)
+   {
+      var statement = SyntaxFactory.ExpressionStatement(expression);
+      if (model.TryGetSpeculativeSemanticModel(position, statement, out var speculative))
+         return (speculative, statement);
+
+      var initializer = SyntaxFactory.EqualsValueClause(expression);
+      return model.TryGetSpeculativeSemanticModel(position, initializer, out speculative) ? (speculative, initializer) : null;
+   }
+
+   private static TypeSyntax ParseCollectionType(ITypeSymbol type) =>
+      SyntaxFactory.ParseTypeName(type.WithNullableAnnotation(NullableAnnotation.NotAnnotated).ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
+
+   /// <summary>
+   /// Returns an expression for a value of the type: a field of a default tuple, which is never a constant.
+   /// </summary>
+   private static ExpressionSyntax ValueOf(ITypeSymbol type) =>
+      SyntaxFactory.ParseExpression($"default(global::System.ValueTuple<{type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}>).Item1");
 
    /// <summary>
    /// Adds the members of the async method builder that an async function calls: Create, Start, Task, SetResult,
