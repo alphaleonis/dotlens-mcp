@@ -168,3 +168,7 @@
 - Each review round of a "which formatter does a value reach" rule found a gap that a runtime probe settled in minutes (ValueTuple<object> under `where T : struct`, KeyValuePair.ToString reaching TryFormat). Brief implementers to probe the runtime for every library type shape before deciding a key, and to keep the probes as tests (RuntimeFormattingTests).
 - A precision fix in one round (ToString calls skip IFormattable) caused the next round's regression; when a fix narrows a rule, have the implementer list the runtime paths the narrowed case still has before shipping it.
 - Key-matching schemes (site keys vs formatter keys) need a pair table: every site shape × formatter shape the runtime can connect must share a key; the High in round three was a missing row.
+
+## dotlens-o9vt — generated equality through object (2026-11-21)
+- Classifying library types by an allowlist ("these compare held values") failed the first re-review (ValueTask); inverting to "unknown library overrides reach held values, a pinned list compares references" held. For rules over unknown library code, default to the sound side and pin each exception with a runtime probe.
+- Walking base types to find "which Equals runs" must carry the construction along the walk: an override found on a base reaches only what flows into that base (Tuple<int> reaches int, not the derived T), and enums/delegates stop at once.
