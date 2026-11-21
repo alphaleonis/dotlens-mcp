@@ -22,7 +22,10 @@ public class AnalyzeMethodTool
    }
 
    [McpServerTool(Name = "analyze_method", ReadOnly = true, OpenWorld = false)]
-   [Description("Get comprehensive method analysis in ONE CALL: signature + callers + outgoing calls + location.")]
+   [Description("""
+      Get comprehensive method analysis in ONE CALL: signature + callers + outgoing calls + location.
+      Outgoing calls are the explicit ones that get_outgoing_calls lists.
+      """)]
    public async Task<ToolResult<AnalyzeMethodResponse>> AnalyzeMethodAsync(
       [Description("Method to analyze.")] SymbolLookup target,
       [Description("Which call relationships to include in the analysis.")]

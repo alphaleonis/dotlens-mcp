@@ -36,7 +36,10 @@ public class GetOutgoingCallsTool
    }
 
    [McpServerTool(Name = "get_outgoing_calls", ReadOnly = true, Idempotent = true, OpenWorld = false)]
-   [Description("Get all methods and properties that a method calls.")]
+   [Description("""
+      Get the methods, constructors, properties, events and indexers that a method calls explicitly: invocations, object creations, and qualified member and element accesses.
+      Not listed: property reads without a qualifier or through ?., constructor initializers, and calls the compiler inserts, such as foreach, using, await, deconstruction, operators, conversions and spreads.
+      """)]
    public async Task<ToolResult<OutgoingCallsResponse>> GetOutgoingCallsAsync(
       [Description("Method to analyze.")] SymbolLookup target,
       [Description("Response detail level.")]
