@@ -179,3 +179,7 @@
 
 ## dotlens-05su — spread element conversions (2026-11-21)
 - A shape table run through Roslyn before coding gave a one-review fix whose only finding was a rebind-from-text limit; any code that writes a type back as source text needs an anonymous-type case in its tests.
+
+## q9bb, rpdo — anonymous collections, spread call graph (2026-11-21)
+- A new fixture member named Convert broke tests that enumerate every Convert in the fixture project; brief implementers to search_symbols each new fixture member name before adding it, and reviewers to run SymbolLookupDisambiguationTests when fixtures change.
+- A nib's claim about which code path a tool uses (analyze_method via the call graph) was wrong; when filing a follow-up, verify the path with find_callers before writing it into the acceptance.
