@@ -331,19 +331,44 @@ internal sealed partial class UsageAnalysis
 
    /// <summary>
    /// Returns the static types of the values that the operation formats, or hands to code outside the solution that can
-   /// format them.
+   /// format them, see <see cref="GetHandedOutTypes"/>.
    /// </summary>
    /// <remarks>
    /// An interpolation formats its value, and a string concatenation each operand. An addition with a dynamic operand
    /// counts as a concatenation, because the runtime picks the operator. Code outside the solution can format a value
-   /// that it takes as object or dynamic, as a type parameter of a generic method, or in a sequence of those,
-   /// see <see cref="TakesAnyValue"/>. That covers Console.WriteLine, string.Format and the AppendFormatted of an
-   /// interpolated string handler, a property or field that holds such a value, and a delegate for such a method, see
-   /// <see cref="HandedToMethodGroup"/>. A dynamic call hands its arguments, and a dynamic member or indexer the value
-   /// assigned to it, to code that only the runtime picks. A value counts as the type it has before the conversions
-   /// that the operation applies.
+   /// that it takes, which covers Console.WriteLine, string.Format and the AppendFormatted of an interpolated string
+   /// handler. A value counts as the type it has before the conversions that the operation applies.
    /// </remarks>
    private static IEnumerable<ITypeSymbol> GetFormattedTypes(IOperation operation)
+   {
+      IEnumerable<IOperation> values = operation switch
+      {
+         IInterpolationOperation interpolation => [interpolation.Expression],
+         IBinaryOperation { OperatorKind: BinaryOperatorKind.Add, OperatorMethod: null } binary
+            when MayConcatenate(binary.LeftOperand) || MayConcatenate(binary.RightOperand) => [binary.LeftOperand, binary.RightOperand],
+         ICompoundAssignmentOperation { OperatorKind: BinaryOperatorKind.Add, OperatorMethod: null } concatenation
+            when MayConcatenate(concatenation.Target) || MayConcatenate(concatenation.Value) => [concatenation.Value],
+         _ => [],
+      };
+
+      return values.Select(value => Unconverted(value).Type).OfType<ITypeSymbol>().Concat(GetHandedOutTypes(operation));
+
+      static bool MayConcatenate(IOperation operand) =>
+         operand.Type is { SpecialType: SpecialType.System_String } or { TypeKind: TypeKind.Dynamic };
+   }
+
+   /// <summary>
+   /// Returns the static types of the values that the operation hands to code outside the solution that takes a value
+   /// of any type, which can then format, compare or hash it.
+   /// </summary>
+   /// <remarks>
+   /// Such code takes the value as object or dynamic, as a type parameter of a generic method, or in a sequence of those,
+   /// see <see cref="TakesAnyValue"/>. It takes it as a parameter, as a property or field that holds such a value, or
+   /// as a parameter of a delegate for such a method, see <see cref="HandedToMethodGroup"/>. A dynamic call hands its
+   /// arguments, and a dynamic member or indexer the value assigned to it, to code that only the runtime picks. A value
+   /// counts as the type it has before the conversions that the operation applies.
+   /// </remarks>
+   private static IEnumerable<ITypeSymbol> GetHandedOutTypes(IOperation operation)
    {
       if (operation is IDelegateCreationOperation { Target: IMethodReferenceOperation group, Type: INamedTypeSymbol { DelegateInvokeMethod: { } invoke } }
          && IsOutsideSolution(group.Method))
@@ -353,11 +378,6 @@ internal sealed partial class UsageAnalysis
 
       IEnumerable<IOperation> values = operation switch
       {
-         IInterpolationOperation interpolation => [interpolation.Expression],
-         IBinaryOperation { OperatorKind: BinaryOperatorKind.Add, OperatorMethod: null } binary
-            when MayConcatenate(binary.LeftOperand) || MayConcatenate(binary.RightOperand) => [binary.LeftOperand, binary.RightOperand],
-         ICompoundAssignmentOperation { OperatorKind: BinaryOperatorKind.Add, OperatorMethod: null } concatenation
-            when MayConcatenate(concatenation.Target) || MayConcatenate(concatenation.Value) => [concatenation.Value],
          IArgumentOperation { Parameter: { } parameter } argument
             when IsOutsideSolution(parameter.ContainingSymbol) && TakesAnyValue(parameter.OriginalDefinition.Type) =>
             argument.ArgumentKind is ArgumentKind.ParamArray or ArgumentKind.ParamCollection ? Elements(argument.Value) : [argument.Value],
@@ -371,9 +391,6 @@ internal sealed partial class UsageAnalysis
       };
 
       return values.Select(value => Unconverted(value).Type).OfType<ITypeSymbol>();
-
-      static bool MayConcatenate(IOperation operand) =>
-         operand.Type is { SpecialType: SpecialType.System_String } or { TypeKind: TypeKind.Dynamic };
 
       static IEnumerable<IOperation> Elements(IOperation value) => value switch
       {
@@ -494,20 +511,54 @@ internal sealed partial class UsageAnalysis
       || type.OriginalDefinition.ToDisplayString() is "System.ReadOnlySpan<T>" or "System.Span<T>";
 
    /// <summary>
+   /// The code whose reach <see cref="HeldValueKeys"/> follows from a value to the values that it holds.
+   /// </summary>
+   private enum ValueReach
+   {
+      /// <summary>A format of the value, which can format every value that it holds.</summary>
+      Format,
+
+      /// <summary>
+      /// An Equals or GetHashCode call on the value, which reaches only the values that the equality of its type
+      /// compares, see <see cref="FindHeldValueComparer"/>.
+      /// </summary>
+      EqualsCall,
+
+      /// <summary>Code outside the solution that takes the value, which can compare every value that it holds.</summary>
+      OutsideCode,
+   }
+
+   /// <summary>
    /// Returns the keys, see <see cref="FormatKey"/>, of the types whose values a format of a value of the type can
-   /// format.
+   /// format, see <see cref="HeldValueKeys"/>.
+   /// </summary>
+   private IEnumerable<string> FormatKeys(ITypeSymbol type) => HeldValueKeys(type, ValueReach.Format);
+
+   /// <summary>
+   /// Returns the keys of the types whose values the code can reach from a value of the type.
    /// </summary>
    /// <remarks>
-   /// A value of the type holds values of its type arguments, array elements and the properties of an anonymous type,
-   /// and a record with a generated ToString formats its printed members. The code that formats such a value, such as
-   /// the ToString of a tuple, can format those values too. Dynamic counts as object. A type parameter counts as its
-   /// constraint types. A type parameter without them has a key of its own, see <see cref="FormatTypeParameterKey"/>,
-   /// that stands for the type arguments that code supplies for it, see <see cref="ResolveTypeParameterFormats"/>. It
-   /// also counts as object when code outside the analysis can supply any type for it, or as ValueType when the type
-   /// must be unmanaged, because an unmanaged value holds no reference.
+   /// A value of the type holds values of its type arguments, array elements and the properties of an anonymous type.
+   /// A format or code outside the solution can reach all of them, and a format also reaches the members that a
+   /// generated record ToString prints. An Equals or GetHashCode call reaches them only through a type of
+   /// <see cref="FindHeldValueComparer"/>, and the properties of an anonymous type. Dynamic counts as object.
+   /// <para>
+   /// A type parameter has a key of its own, see <see cref="FormatTypeParameterKey"/>, that stands for the type
+   /// arguments that code supplies for it, see <see cref="ResolveTypeParameterKeys"/>. When code outside the analysis
+   /// can supply any type for it, it also counts as its constraint types, or as object without them. It counts as
+   /// ValueType instead of object when the type must be unmanaged, because an unmanaged value holds no reference. A
+   /// format counts a type parameter with constraint types only as those types.
+   /// </para>
    /// </remarks>
-   private IEnumerable<string> FormatKeys(ITypeSymbol type)
+   private IEnumerable<string> HeldValueKeys(ITypeSymbol type, ValueReach reach)
    {
+      var keysConstrainedBySupplies = reach switch
+      {
+         ValueReach.Format => false,
+         ValueReach.EqualsCall or ValueReach.OutsideCode => true,
+         _ => throw new ArgumentOutOfRangeException(nameof(reach), reach, "Unexpected reach"),
+      };
+
       var visited = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
       var pending = new Stack<ITypeSymbol>([type]);
       while (pending.TryPop(out var current))
@@ -521,23 +572,26 @@ internal sealed partial class UsageAnalysis
                yield return ObjectKey;
                break;
             case ITypeParameterSymbol parameter:
+               var parameterKey = FormatTypeParameterKey(parameter);
+               var definition = (parameter.ReducedFrom ?? parameter).OriginalDefinition;
+               var takesAnyType = parameterKey is null || IsOpen(definition.DeclaringMethod ?? (ISymbol?)definition.DeclaringType ?? definition);
+               var keyedBySupplies = keysConstrainedBySupplies || parameter.ConstraintTypes.IsEmpty;
+               if (keyedBySupplies && parameterKey is not null)
+                  yield return parameterKey;
+
+               if (keyedBySupplies && !takesAnyType)
+                  break;
+
+               if (parameter.ConstraintTypes.IsEmpty)
+                  yield return parameter.HasUnmanagedTypeConstraint ? ValueTypeKey : ObjectKey;
+
                foreach (var constraint in parameter.ConstraintTypes)
                   pending.Push(constraint);
 
-               if (parameter.ConstraintTypes.IsEmpty)
-               {
-                  var parameterKey = FormatTypeParameterKey(parameter);
-                  if (parameterKey is not null)
-                     yield return parameterKey;
-
-                  var definition = (parameter.ReducedFrom ?? parameter).OriginalDefinition;
-                  if (parameterKey is null || IsOpen(definition.DeclaringMethod ?? (ISymbol?)definition.DeclaringType ?? definition))
-                     yield return parameter.HasUnmanagedTypeConstraint ? ValueTypeKey : ObjectKey;
-               }
-
                break;
             case IArrayTypeSymbol array:
-               pending.Push(array.ElementType);
+               if (reach != ValueReach.EqualsCall)
+                  pending.Push(array.ElementType);
                break;
             case INamedTypeSymbol named:
                if (FormatKey(named) is { } key)
@@ -547,7 +601,8 @@ internal sealed partial class UsageAnalysis
                      yield return anyConstruction;
                }
 
-               for (INamedTypeSymbol? holder = named; holder is not null; holder = holder.ContainingType)
+               var comparer = reach == ValueReach.EqualsCall ? FindHeldValueComparer(named) : named;
+               for (var holder = comparer; holder is not null; holder = holder.ContainingType)
                {
                   foreach (var argument in holder.TypeArguments)
                      pending.Push(argument);
@@ -559,13 +614,68 @@ internal sealed partial class UsageAnalysis
                      pending.Push(property.Type);
                }
 
-               foreach (var printed in GetGeneratedPrintedTypes(named))
-                  pending.Push(printed);
+               if (reach == ValueReach.Format)
+               {
+                  foreach (var printed in GetGeneratedPrintedTypes(named))
+                     pending.Push(printed);
+               }
 
                break;
          }
       }
    }
+
+   /// <summary>
+   /// Returns the type whose type arguments, with those of its containing types, an Equals or GetHashCode call on a value
+   /// of the type can compare or hash, or null when the call compares none of them.
+   /// </summary>
+   /// <remarks>
+   /// A value of an interface can be a tuple or a record, so it reaches the interface's type arguments. Otherwise the
+   /// Equals that runs is the nearest override of object.Equals in the type and its base types, and it reaches the type
+   /// arguments of the type that declares it, as the type constructs that base. An enum compares its value. A delegate,
+   /// a class without such an override and a type of <see cref="ReferenceEqualTypes"/> compare references, see
+   /// RuntimeEqualityTests. ValueType.Equals compares every field of a struct. An override in source compares nothing
+   /// that the scan does not see in its code. Any other override from outside the solution, such as that of a tuple,
+   /// Nullable or ValueTask, can compare what the value holds.
+   /// </remarks>
+   private static INamedTypeSymbol? FindHeldValueComparer(INamedTypeSymbol type)
+   {
+      if (type.TypeKind == TypeKind.Interface || type.IsRecord)
+         return type;
+
+      if (type.TypeKind is TypeKind.Delegate or TypeKind.Enum)
+         return null;
+
+      for (var current = type; current is not null; current = current.BaseType)
+      {
+         if (current.SpecialType == SpecialType.System_ValueType)
+            return type;
+
+         if (current.SpecialType == SpecialType.System_Object)
+            return null;
+
+         if (OverridesObjectEquals(current))
+         {
+            return current.DeclaringSyntaxReferences.IsEmpty && !ReferenceEqualTypes.Contains(current.OriginalDefinition.GetDocumentationCommentId() ?? "")
+               ? current
+               : null;
+         }
+      }
+
+      return null;
+   }
+
+   /// <summary>
+   /// The documentation IDs of the generic types from outside the solution whose Equals override compares references, not
+   /// the values they hold.
+   /// </summary>
+   private static readonly HashSet<string> ReferenceEqualTypes =
+   [
+      "T:System.ArraySegment`1",
+      "T:System.Memory`1",
+      "T:System.ReadOnlyMemory`1",
+      "T:System.Collections.Immutable.ImmutableArray`1",
+   ];
 
    /// <summary>
    /// Returns the types of the members that the generated ToString of the record, or of a record derived from it, prints,
@@ -625,7 +735,7 @@ internal sealed partial class UsageAnalysis
 
    /// <summary>
    /// Returns the key that the formats of a value of the type parameter have before
-   /// <see cref="ResolveTypeParameterFormats"/>, or null when its method or type has no documentation ID.
+   /// <see cref="ResolveTypeParameterKeys"/>, or null when its method or type has no documentation ID.
    /// </summary>
    private static string? FormatTypeParameterKey(ITypeParameterSymbol parameter)
    {
@@ -707,20 +817,19 @@ internal sealed partial class UsageAnalysis
    }
 
    /// <summary>
-   /// Adds the referrers of the formats that each type parameter key of the index holds to the keys of the types that
-   /// code supplies for the type parameter, and removes the type parameter keys.
+   /// Adds the values that each type parameter key of the index holds to the keys of the types that code supplies for
+   /// the type parameter, and removes the type parameter keys.
    /// </summary>
-   /// <param name="formats">The referrers of the format sites, by key, as <see cref="SiteIndex.Formats"/> holds
-   /// them.</param>
-   /// <param name="supplied">The keys of <see cref="FormatKeys"/> of the type arguments that code supplies for each
-   /// type parameter, by the type parameter's key.</param>
-   /// <param name="formatted">The keys that the index keeps, see <see cref="GetFormatterKeysAsync"/>.</param>
-   private static void ResolveTypeParameterFormats(
-      Dictionary<string, List<ISymbol?>> formats, Dictionary<string, HashSet<string>> supplied, HashSet<string> formatted)
+   /// <param name="index">The values by key, as <see cref="SiteIndex.Formats"/> holds them.</param>
+   /// <param name="supplied">The keys of the type arguments that code supplies for each type parameter, by the type
+   /// parameter's key, found as the index's keys are.</param>
+   /// <param name="kept">The keys that the index keeps, such as those of <see cref="GetFormatterKeysAsync"/>.</param>
+   private static void ResolveTypeParameterKeys<TValue>(
+      Dictionary<string, List<TValue>> index, Dictionary<string, HashSet<string>> supplied, HashSet<string> kept)
    {
-      foreach (var (parameterKey, referrers) in formats.Where(entry => entry.Key.StartsWith(TypeParameterKeyPrefix, StringComparison.Ordinal)).ToList())
+      foreach (var (parameterKey, values) in index.Where(entry => entry.Key.StartsWith(TypeParameterKeyPrefix, StringComparison.Ordinal)).ToList())
       {
-         formats.Remove(parameterKey);
+         index.Remove(parameterKey);
          var visited = new HashSet<string>(StringComparer.Ordinal) { parameterKey };
          var pending = new Queue<string>([parameterKey]);
          while (pending.TryDequeue(out var current))
@@ -732,11 +841,11 @@ internal sealed partial class UsageAnalysis
 
                if (key.StartsWith(TypeParameterKeyPrefix, StringComparison.Ordinal))
                   pending.Enqueue(key);
-               else if (formatted.Contains(key))
+               else if (kept.Contains(key))
                {
-                  if (!formats.TryGetValue(key, out var sites))
-                     formats[key] = sites = [];
-                  sites.AddRange(referrers);
+                  if (!index.TryGetValue(key, out var held))
+                     index[key] = held = [];
+                  held.AddRange(values);
                }
             }
          }

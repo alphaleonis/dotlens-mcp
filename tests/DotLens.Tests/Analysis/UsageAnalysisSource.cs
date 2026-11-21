@@ -8,7 +8,8 @@ using Xunit;
 namespace DotLens.Tests.Analysis;
 
 /// <summary>
-/// Runs <see cref="UsageAnalysis"/> on one source file, compiled as a library with nullable checks and dynamic support.
+/// Runs <see cref="UsageAnalysis"/> on one source file, compiled as a library with nullable checks, dynamic support and
+/// System.Collections.Immutable.
 /// </summary>
 internal static class UsageAnalysisSource
 {
@@ -83,6 +84,7 @@ internal static class UsageAnalysisSource
                .. TestHelpers.CoreReferences,
                MetadataReference.CreateFromFile(typeof(Microsoft.CSharp.RuntimeBinder.Binder).Assembly.Location),
                MetadataReference.CreateFromFile(typeof(System.Runtime.CompilerServices.DynamicAttribute).Assembly.Location),
+               MetadataReference.CreateFromFile(typeof(System.Collections.Immutable.ImmutableArray).Assembly.Location),
             ]))
          .AddDocument(DocumentId.CreateNewId(projectId), "Usage.cs", SourceText.From(source));
       var compilation = await solution.Projects.Single().GetCompilationAsync(CT)

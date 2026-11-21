@@ -313,8 +313,10 @@ public class UnusedCodeFixtureTests : IClassFixture<UnusedCodeFixtureWorkspace>
    /// Live code reads the members of each type only through a deconstruction: positional patterns, a var pattern, a
    /// switch arm, a deconstruction assignment and a foreach, over generated, hand-written and extension Deconstruct
    /// methods. DerivedName's generated Deconstruct reads the Text that BaseName declares, and a nested var pattern
-   /// deconstructs NestedName. CustomDeconstructedName declares the Deconstruct that the compiler would generate, and it
-   /// reads no At. Nothing deconstructs UndeconstructedName or UndeconstructedManualName.
+   /// deconstructs NestedName. Nothing deconstructs UndeconstructedManualName. CustomDeconstructedName declares the
+   /// Deconstruct that the compiler would generate, which reads no At, and nothing deconstructs UndeconstructedName.
+   /// Live code uses HttpContext.Items, a dictionary keyed by object, so the generated equality of these records still
+   /// reads their At, and UsageAnalysisDeconstructionTests keeps both cases.
    /// </summary>
    [Fact]
    public async Task FindUnusedCode_MembersReadThroughDeconstruction_ReportsOnlyWhatNothingDeconstructs()
@@ -327,10 +329,8 @@ public class UnusedCodeFixtureTests : IClassFixture<UnusedCodeFixtureWorkspace>
       Assert.Equivalent(
          new[]
          {
-            (typeof(PropertySymbolResponse), "At", 15),
             (typeof(PropertySymbolResponse), "Text", 36),
             (typeof(MethodSymbolResponse), "Deconstruct", 38),
-            (typeof(PropertySymbolResponse), "At", 123),
          },
          UnusedSymbolsIn(result.Data, "Deconstruction.cs"),
          strict: true);

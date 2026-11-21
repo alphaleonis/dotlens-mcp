@@ -51,6 +51,16 @@ internal sealed partial class UsageAnalysis
    /// <see cref="RunsToStringOfSourceType"/>, see <see cref="GetToStringReceiverTypes"/>, keyed as
    /// <paramref name="Formats"/> is. <paramref name="Formats"/> holds the calls on values of other types.
    /// </param>
+   /// <param name="Equalities">
+   /// The referrers of the sites that can run Equals or GetHashCode on a value, keyed by each key that
+   /// <see cref="HeldValueKeys"/> finds in the value's type with the reach of <see cref="GetComparedTypes"/>. The index
+   /// keeps the keys of <see cref="GetEquatedKeysAsync"/>, and resolves type parameter keys by the keys that
+   /// <see cref="ValueReach.OutsideCode"/> finds in the type arguments that code supplies.
+   /// </param>
+   /// <param name="EqualityHolders">
+   /// The members that the equality of a record or struct reads, keyed by each key that <see cref="HeldValueKeys"/> finds
+   /// in the member's type with <see cref="ValueReach.EqualsCall"/>, as <paramref name="Equalities"/> is.
+   /// </param>
    /// <param name="DynamicUses">
    /// The sites that use a member on a dynamic value, keyed by the kind of use and the name it matches, see
    /// <see cref="GetDynamicUses"/>.
@@ -60,6 +70,8 @@ internal sealed partial class UsageAnalysis
       Dictionary<(RecordEntry Entry, string Target), List<ISymbol>> Holders,
       Dictionary<string, List<ISymbol?>> Formats,
       Dictionary<string, List<ISymbol?>> ToStringCalls,
+      Dictionary<string, List<ISymbol?>> Equalities,
+      Dictionary<string, List<ISymbol>> EqualityHolders,
       Dictionary<(DynamicUseKind Kind, string Name), List<DynamicSite>> DynamicUses);
 
    /// <summary>
@@ -75,10 +87,12 @@ internal sealed partial class UsageAnalysis
       if (_siteIndex is { } known)
          return known;
 
-      var index = new SiteIndex([], [], [], [], []);
+      var index = new SiteIndex([], [], [], [], [], [], []);
       await FillDerivedRecordsAsync(cancellationToken);
       var formatted = await GetFormatterKeysAsync(cancellationToken);
+      var equated = await GetEquatedKeysAsync(cancellationToken);
       var supplied = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+      var suppliedToEqualities = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
       var startedTypeParameters = new HashSet<(RecordEntry Entry, string TypeParameter)>();
       var typeParameterFlows = new HashSet<(RecordEntry Entry, string Target, string Through)>();
       var recordFlows = new List<(RecordEntry Entry, string Record, string Through, List<ISymbol?> Referrers)>();
@@ -112,14 +126,20 @@ internal sealed partial class UsageAnalysis
                   AddHolder(RecordEntry.Format, member.OriginalDefinition, member is IFieldSymbol field ? field.Type : ((IPropertySymbol)member).Type);
 
                foreach (var (member, type) in EquatedMembersOf(current))
+               {
                   AddHolder(RecordEntry.Equality, member.OriginalDefinition, type);
+                  AddEqualityHolder(member.OriginalDefinition, type);
+               }
             }
          }
 
          foreach (var compared in types.Where(type => type.IsRecord || IsComparedByFields(type)))
          {
             foreach (var (member, type) in EquatedMembersOf(compared))
+            {
                AddHolder(RecordEntry.Equality, member, type);
+               AddEqualityHolder(member, type);
+            }
          }
 
          IEnumerable<Document> documents = [.. project.Documents, .. await project.GetSourceGeneratedDocumentsAsync(cancellationToken)];
@@ -163,6 +183,9 @@ internal sealed partial class UsageAnalysis
                      AddRange(calls, key, ReferrersAt(span));
                }
 
+               foreach (var key in GetComparedTypes(operation).SelectMany(compared => HeldValueKeys(compared.Type, compared.Reach)).Where(IsIndexedEquality).Distinct())
+                  AddRange(index.Equalities, key, ReferrersAt(span));
+
                foreach (var (parameter, argument) in GetTypeArgumentSupplies(operation))
                   Supply(parameter, argument);
 
@@ -194,8 +217,10 @@ internal sealed partial class UsageAnalysis
       foreach (var (entry, record, _, referrers) in recordFlows.Where(flow => startedTypeParameters.Contains((flow.Entry, flow.Through))))
          AddRange(index.Sites, (entry, record), referrers);
 
-      ResolveTypeParameterFormats(index.Formats, supplied, formatted);
-      ResolveTypeParameterFormats(index.ToStringCalls, supplied, formatted);
+      ResolveTypeParameterKeys(index.Formats, supplied, formatted);
+      ResolveTypeParameterKeys(index.ToStringCalls, supplied, formatted);
+      ResolveTypeParameterKeys(index.Equalities, suppliedToEqualities, equated);
+      ResolveTypeParameterKeys(index.EqualityHolders, suppliedToEqualities, equated);
 
       _siteIndex = index;
       return index;
@@ -203,14 +228,29 @@ internal sealed partial class UsageAnalysis
       bool IsIndexedFormat(string key) =>
          formatted.Contains(key) || key.StartsWith(TypeParameterKeyPrefix, StringComparison.Ordinal);
 
+      bool IsIndexedEquality(string key) =>
+         equated.Contains(key) || key.StartsWith(TypeParameterKeyPrefix, StringComparison.Ordinal);
+
       void Supply(ITypeParameterSymbol parameter, ITypeSymbol argument)
       {
          if (FormatTypeParameterKey(parameter) is not { } parameterKey)
             return;
 
-         if (!supplied.TryGetValue(parameterKey, out var keys))
-            supplied[parameterKey] = keys = new HashSet<string>(StringComparer.Ordinal);
-         keys.UnionWith(FormatKeys(argument));
+         AddKeys(supplied, parameterKey, FormatKeys(argument));
+         AddKeys(suppliedToEqualities, parameterKey, HeldValueKeys(argument, ValueReach.OutsideCode));
+      }
+
+      static void AddKeys(Dictionary<string, HashSet<string>> keysByParameter, string parameterKey, IEnumerable<string> keys)
+      {
+         if (!keysByParameter.TryGetValue(parameterKey, out var known))
+            keysByParameter[parameterKey] = known = new HashSet<string>(StringComparer.Ordinal);
+         known.UnionWith(keys);
+      }
+
+      void AddEqualityHolder(ISymbol member, ITypeSymbol type)
+      {
+         foreach (var key in HeldValueKeys(type, ValueReach.EqualsCall).Where(IsIndexedEquality).Distinct())
+            AddRange(index.EqualityHolders, key, [member]);
       }
 
       void AddHolder(RecordEntry entry, ISymbol member, ITypeSymbol type)

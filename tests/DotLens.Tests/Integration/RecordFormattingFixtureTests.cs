@@ -39,9 +39,11 @@ public class RecordFormattingFixtureTests : IClassFixture<RecordFormattingFixtur
    /// of DerivedOnlyNote and of records that reflection creates. ChainedNote prints a value of its own type. Live code
    /// also formats values typed as object, which can hold any record, so the printing of every record with a generated
    /// ToString runs, that of UnreachedNote included. The generated printing skips static and non-public members, and a
-   /// hand-written ToString or PrintMembers decides what its record prints. Nothing names the types of
-   /// HandFormattedThroughBase.cs and ReflectedObjectFormatting.cs, which reflection creates and code formats as a base
-   /// record, an interface or object, so their ToString runs while the types are unused.
+   /// hand-written ToString or PrintMembers decides what its record prints. Live code hashes values typed as object, so
+   /// the generated equality of every record reads the properties behind its fields, HandFormattedNote's and
+   /// HandPrintedNote's included. Nothing names the types of HandFormattedThroughBase.cs and
+   /// ReflectedObjectFormatting.cs, which reflection creates and code formats as a base record, an interface or object,
+   /// so their ToString runs while the types are unused.
    /// </summary>
    [Fact]
    public async Task FindUnusedCode_MembersReadThroughGeneratedToString_ReportsOnlyWhatNothingFormats()
@@ -56,8 +58,6 @@ public class RecordFormattingFixtureTests : IClassFixture<RecordFormattingFixtur
          {
             (typeof(PropertySymbolResponse), "Shared", "RecordFormatting.cs", 57),
             (typeof(PropertySymbolResponse), "Hidden", "RecordFormatting.cs", 59),
-            (typeof(PropertySymbolResponse), "Text", "RecordFormatting.cs", 64),
-            (typeof(PropertySymbolResponse), "At", "RecordFormatting.cs", 69),
             (typeof(ClassSymbolResponse), "UnreachedNote", "RecordFormatting.cs", 129),
             (typeof(ConstructorSymbolResponse), ".ctor", "RecordFormatting.cs", 129),
             (typeof(ClassSymbolResponse), "UnreachedFormatting", "RecordFormatting.cs", 131),

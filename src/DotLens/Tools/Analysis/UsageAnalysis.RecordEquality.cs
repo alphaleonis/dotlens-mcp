@@ -17,6 +17,13 @@ internal sealed partial class UsageAnalysis
    /// at the sites that <see cref="GetEqualitySites"/> and <see cref="GetEscapes"/> find, and a site counts for the records
    /// that <see cref="StartingTypes"/> names. A member whose type mentions a record compares that record whenever the
    /// record that declares the member is compared.
+   /// <para>
+   /// Reflection or a deserializer can create the record without a conversion in source, so a site also counts where
+   /// it compares a value whose static type can hold the record, as the formats of a hand-written ToString count, see
+   /// <see cref="GetFormatterTypeKeys"/>. Those sites are the ones of <see cref="GetComparedTypes"/>. A member whose type
+   /// can hold the record compares it in the same way, as RuntimeEqualityTests pins, see
+   /// <see cref="SiteIndex.EqualityHolders"/>.
+   /// </para>
    /// </remarks>
    private async Task<IReadOnlyList<ISymbol?>> GetEqualityReferrersAsync(ISymbol symbol, CancellationToken cancellationToken)
    {
@@ -47,6 +54,18 @@ internal sealed partial class UsageAnalysis
                   referrers.AddRange(sites);
 
                if (index.Holders.TryGetValue((RecordEntry.Equality, key), out var holders))
+               {
+                  foreach (var holder in holders.Where(visited.Add))
+                     pending.Enqueue(holder);
+               }
+            }
+
+            foreach (var key in GetFormatterTypeKeys(runtime))
+            {
+               if (index.Equalities.TryGetValue(key, out var sites))
+                  referrers.AddRange(sites);
+
+               if (index.EqualityHolders.TryGetValue(key, out var holders))
                {
                   foreach (var holder in holders.Where(visited.Add))
                      pending.Enqueue(holder);
@@ -93,8 +112,10 @@ internal sealed partial class UsageAnalysis
    /// and hashes every instance field and so runs the equality of each field's value.
    /// </summary>
    private static bool IsComparedByFields(INamedTypeSymbol type) =>
-      type is { TypeKind: TypeKind.Struct, IsRecord: false, DeclaringSyntaxReferences.IsEmpty: false }
-      && !type.GetMembers(WellKnownMemberNames.ObjectEquals).OfType<IMethodSymbol>()
+      type is { TypeKind: TypeKind.Struct, IsRecord: false, DeclaringSyntaxReferences.IsEmpty: false } && !OverridesObjectEquals(type);
+
+   private static bool OverridesObjectEquals(INamedTypeSymbol type) =>
+      type.GetMembers(WellKnownMemberNames.ObjectEquals).OfType<IMethodSymbol>()
          .Any(method => method is { IsOverride: true, Parameters: [{ Type.SpecialType: SpecialType.System_Object }] });
 
    /// <summary>
@@ -117,7 +138,7 @@ internal sealed partial class UsageAnalysis
    /// <remarks>
    /// Code runs the equality of a value where it calls Equals or GetHashCode on it, compares it with == or !=, or compares a
    /// tuple that holds it. A conversion to an interface counts even when the interface mentions the value's type, as
-   /// IEquatable does. Type arguments count as <see cref="TypeArgumentUses"/> says.
+   /// IEquatable does. Type arguments count as <see cref="ComparedTypeArguments"/> says.
    /// </remarks>
    private static IEnumerable<RecordSite> GetEqualitySites(IOperation operation) =>
       operation switch
@@ -143,29 +164,41 @@ internal sealed partial class UsageAnalysis
 
    /// <summary>
    /// Returns the equality sites of a use of a member of the type: an Equals or GetHashCode call on the instance, the type
-   /// arguments, see <see cref="TypeArgumentUses"/>, and the type arguments of a generic type in source.
+   /// arguments, see <see cref="ComparedTypeArguments"/>, and the type arguments of a generic type in source.
    /// </summary>
    private static IEnumerable<RecordSite> MemberUses(ISymbol? member, IOperation? instance, INamedTypeSymbol? type)
    {
-      IEnumerable<RecordSite> sites = [.. TypeArgumentUses(member, type), .. ThroughGenericTypes(type, RecordEntry.Equality)];
-      return instance is not null && member is IMethodSymbol { IsStatic: false } method
-         && (method is { Name: WellKnownMemberNames.ObjectEquals, Parameters.Length: 1 }
-            or { Name: WellKnownMemberNames.ObjectGetHashCode, Parameters.IsEmpty: true })
+      IEnumerable<RecordSite> sites =
+      [
+         .. Starts(RecordEntry.Equality, ComparedTypeArguments(member, type).SelectMany(TargetsIn)),
+         .. ThroughGenericTypes(type, RecordEntry.Equality),
+      ];
+      return instance is not null && IsEqualityMember(member)
          ? sites.Concat(Starts(RecordEntry.Equality, TargetsIn(instance.Type)))
          : sites;
    }
 
    /// <summary>
-   /// Returns the equality sites of the type arguments of a use of a member: those of a generic method, and those of a
-   /// generic type from outside the source that holds the member, unless <see cref="IsStorageOnly"/> holds for the member.
+   /// Returns whether the member is an instance Equals of one parameter or an instance GetHashCode without one.
+   /// </summary>
+   private static bool IsEqualityMember(ISymbol? member) =>
+      member is IMethodSymbol { IsStatic: false } method
+      && (method is { Name: WellKnownMemberNames.ObjectEquals, Parameters.Length: 1 }
+         or { Name: WellKnownMemberNames.ObjectGetHashCode, Parameters.IsEmpty: true });
+
+   /// <summary>
+   /// Returns the type arguments of a use of a member that the member's code can compare and hash values of: those of a
+   /// generic method, and those of a generic type from outside the source that holds the member, unless
+   /// <see cref="IsStorageOnly"/> holds for the member.
    /// </summary>
    /// <remarks>
-   /// Code outside the source can compare and hash any value of a type argument. A field runs no code. A delegate runs the
-   /// method that its creation hands it, so the scan sees that method at the creation.
+   /// A field runs no code. A delegate runs the method that its creation hands it, so the scan sees that method at the
+   /// creation. A collection expression of a span, such as the params span of string.Join, fills an inline array and
+   /// calls no member.
    /// </remarks>
-   private static IEnumerable<RecordSite> TypeArgumentUses(ISymbol? member, INamedTypeSymbol? type)
+   private static List<ITypeSymbol> ComparedTypeArguments(ISymbol? member, INamedTypeSymbol? type)
    {
-      if (member is IFieldSymbol || (member is not null && IsStorageOnly(member)))
+      if (member is IFieldSymbol || (member is not null && IsStorageOnly(member)) || (member is null && IsSpan(type)))
          return [];
 
       var arguments = new List<ITypeSymbol>(member is IMethodSymbol method ? method.TypeArguments : []);
@@ -175,8 +208,118 @@ internal sealed partial class UsageAnalysis
             arguments.AddRange(current.TypeArguments);
       }
 
-      return Starts(RecordEntry.Equality, arguments.SelectMany(TargetsIn));
+      return arguments;
    }
+
+   /// <summary>
+   /// Returns the static types of the values whose Equals or GetHashCode the operation can run, each with the reach of
+   /// the code that runs it: the receiver of an Equals or GetHashCode call or method reference and the argument of such
+   /// an Equals, the type arguments of <see cref="ComparedTypeArguments"/>, and the values that it hands to code outside
+   /// the solution, see <see cref="GetHandedOutTypes"/>.
+   /// </summary>
+   /// <remarks>
+   /// An Equals or GetHashCode call runs the method of the receiver's runtime type, so its type arguments and argument
+   /// count only as far as that method reaches. A call through <c>base</c> does not count, because it runs exactly the
+   /// method it names. A member of <see cref="NoValueComparers"/> counts for nothing. A receiver counts as the type it
+   /// has before the conversions that the operation applies, and a dynamic receiver as dynamic.
+   /// </remarks>
+   private static List<(ITypeSymbol Type, ValueReach Reach)> GetComparedTypes(IOperation operation)
+   {
+      var (member, instance, type) = operation switch
+      {
+         IInvocationOperation invocation => ((ISymbol?)invocation.TargetMethod, invocation.Instance, invocation.TargetMethod.ContainingType),
+         IMethodReferenceOperation reference => (reference.Method, reference.Instance, reference.Method.ContainingType),
+         IMemberReferenceOperation reference => (reference.Member, null, reference.Member.ContainingType),
+         IObjectCreationOperation { Type: INamedTypeSymbol created } creation => (creation.Constructor, null, created),
+         ICollectionExpressionOperation { Type: INamedTypeSymbol collection } expression => (expression.ConstructMethod, null, collection),
+         IBinaryOperation { OperatorMethod: { } method } => (method, null, method.ContainingType),
+         _ => ((ISymbol?)null, (IOperation?)null, (INamedTypeSymbol?)null),
+      };
+
+      var handedTo = operation switch
+      {
+         IArgumentOperation { Parameter.ContainingSymbol: var callee } => callee,
+         IDelegateCreationOperation { Target: IMethodReferenceOperation group } => group.Method,
+         _ => null,
+      };
+
+      var compared = new List<(ITypeSymbol Type, ValueReach Reach)>();
+      var callsEquality = instance is not null && IsEqualityMember(member);
+      if (!callsEquality && !ComparesNoValue(member))
+         compared.AddRange(ComparedTypeArguments(member, type).Select(argument => (argument, ValueReach.OutsideCode)));
+
+      if (!ComparesNoValue(handedTo))
+      {
+         var reach = IsEqualityMember(handedTo) ? ValueReach.EqualsCall : ValueReach.OutsideCode;
+         compared.AddRange(GetHandedOutTypes(operation).Select(handedOut => (handedOut, reach)));
+      }
+
+      if (callsEquality && instance is { Syntax: not BaseExpressionSyntax } && Unconverted(instance).Type is { } receiver)
+         compared.Add((receiver, ValueReach.EqualsCall));
+
+      if (operation is IDynamicInvocationOperation
+         {
+            Operation: IDynamicMemberReferenceOperation { MemberName: WellKnownMemberNames.ObjectEquals or WellKnownMemberNames.ObjectGetHashCode, Instance.Type: { } dynamicReceiver },
+         })
+      {
+         compared.Add((dynamicReceiver, ValueReach.EqualsCall));
+      }
+
+      return compared;
+   }
+
+   /// <summary>
+   /// The library methods, by the documentation ID of their type and by name, that run no Equals or GetHashCode on the
+   /// values they take, as RuntimeEqualityTests pins: object.ReferenceEquals and methods that only format the values.
+   /// </summary>
+   private static readonly HashSet<(string Type, string Member)> NoValueComparers =
+   [
+      ("T:System.Object", "ReferenceEquals"),
+      ("T:System.Console", "Write"),
+      ("T:System.Console", "WriteLine"),
+      ("T:System.String", "Format"),
+      ("T:System.String", "Concat"),
+      ("T:System.String", "Join"),
+      ("T:System.Text.StringBuilder", "Append"),
+      ("T:System.Text.StringBuilder", "AppendFormat"),
+      ("T:System.Text.StringBuilder", "AppendJoin"),
+      ("T:System.Text.StringBuilder.AppendInterpolatedStringHandler", "AppendFormatted"),
+      ("T:System.Runtime.CompilerServices.DefaultInterpolatedStringHandler", "AppendFormatted"),
+   ];
+
+   /// <summary>
+   /// Returns whether the symbol is a method of <see cref="NoValueComparers"/>.
+   /// </summary>
+   private static bool ComparesNoValue(ISymbol? symbol) =>
+      symbol is IMethodSymbol method
+      && (method.ReducedFrom ?? method).OriginalDefinition is { ContainingType: { DeclaringSyntaxReferences.IsEmpty: true } owner } definition
+      && owner.GetDocumentationCommentId() is { } ownerId
+      && NoValueComparers.Contains((ownerId, definition.Name));
+
+   /// <summary>
+   /// Returns the keys of <see cref="GetFormatterTypeKeys"/> for every record and every struct of
+   /// <see cref="IsComparedByFields"/> of the solution, so the scan indexes only the equality sites that can reach one.
+   /// </summary>
+   private async Task<HashSet<string>> GetEquatedKeysAsync(CancellationToken cancellationToken)
+   {
+      var keys = new HashSet<string>(StringComparer.Ordinal);
+      foreach (var project in _solution.Projects)
+      {
+         if (!project.SupportsCompilation || await project.GetCompilationAsync(cancellationToken) is not { } compilation)
+            continue;
+
+         foreach (var type in compilation.GetSymbolsWithName(_ => true, SymbolFilter.Type, cancellationToken).OfType<INamedTypeSymbol>())
+         {
+            if (type.IsRecord || IsComparedByFields(type))
+               keys.UnionWith(GetFormatterTypeKeys(type));
+         }
+      }
+
+      return keys;
+   }
+
+   private static bool IsSpan(INamedTypeSymbol? type) =>
+      type?.OriginalDefinition.ToDisplayString() is "System.ReadOnlySpan<T>" or "System.Span<T>";
 
    /// <summary>
    /// Returns whether the member only stores, counts or enumerates the values of its type's type arguments: a constructor,
