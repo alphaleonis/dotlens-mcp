@@ -172,3 +172,7 @@
 ## dotlens-o9vt — generated equality through object (2026-11-21)
 - Classifying library types by an allowlist ("these compare held values") failed the first re-review (ValueTask); inverting to "unknown library overrides reach held values, a pinned list compares references" held. For rules over unknown library code, default to the sound side and pin each exception with a runtime probe.
 - Walking base types to find "which Equals runs" must carry the construction along the walk: an override found on a base reaches only what flows into that base (Tuple<int> reaches int, not the derived T), and enums/delegates stop at once.
+
+## dotlens-qnrh — records in library tuples (2026-11-21)
+- Every widening of a key ("this static type can hold any record") needs the gate the neighboring path already has: the equality path stopped at "outside code cannot supply the type", the format path did not, and the third review found it. When adding a branch to one of two parallel rules, diff the gates of both.
+- Reflection tests that pin a production list against the runtime (holder interfaces, self-implemented generic interfaces) made the "which types" decisions checkable instead of argued.

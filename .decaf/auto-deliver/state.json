@@ -5,8 +5,8 @@
   "current_phase": null,
   "step": "SELECT",
   "review_spec": "bugs",
-  "note": "Run 3 (2026-11-21): pmuj+6a2b 9ea0f20, o9vt 95a8568. Follow-ups under nh23: o9vt (done), qnrh. Next: qnrh (find_unused_code), then 05su (find_references).",
+  "note": "Run 3 (2026-11-21): pmuj+6a2b 9ea0f20, o9vt 95a8568, qnrh bca0da2. Next: 05su (find_references spread element conversion).",
   "exit": "",
   "started_at": "2026-11-20T22:17:22.642Z",
-  "updated_at": "2026-11-21T00:46:05.050Z"
+  "updated_at": "2026-11-21T01:35:57.697Z"
 }
