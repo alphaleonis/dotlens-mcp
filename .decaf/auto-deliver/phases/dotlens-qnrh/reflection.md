@@ -11,7 +11,7 @@ Commit bca0da2. Reviews: bugs (2 Medium) → fixed; bugs re-review (APPROVED, 0;
 
 - ValueType rows in three test classes changed expectation to used, each backed by a ValueTuple probe; the held-value fixture interface changed from IComparable to IFormattable.
 
-## Open questions
+## Open questions (filed: dotlens-zlwe)
 
 ### Library structs other than the probed holders, seen through their own interfaces
 - **Kind:** decision

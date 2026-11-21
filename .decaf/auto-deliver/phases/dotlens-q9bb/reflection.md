@@ -12,7 +12,7 @@ Commit f10ad5f. Reviews: bugs (NEEDS_CHANGES: 1 High — a new fixture method na
 
 - rpdo changed the call graph only; analyze_method/get_outgoing_calls stay syntactic (see open question).
 
-## Open questions
+## Open questions (filed: dotlens-zlwe)
 
 ### analyze_method and get_outgoing_calls list no compiler-inserted calls
 - **Kind:** decision

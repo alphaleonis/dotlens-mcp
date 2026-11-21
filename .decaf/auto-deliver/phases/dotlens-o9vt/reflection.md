@@ -16,7 +16,7 @@ Commit 95a8568. Reviews: bugs (3 Medium: library calls that never compare, held 
 
 - dotlens-qnrh — records held in library tuples reached through ValueType or tuple interfaces (pre-existing in both rules; a test row pins the gap and the commit names it).
 
-## Open questions
+## Open questions (filed: dotlens-zlwe)
 
 ### Handing a value to any library method counts as comparing it
 - **Kind:** confirm

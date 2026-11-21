@@ -19,7 +19,7 @@ Commit 9ea0f20. Reviews: bugs (APPROVED with 2 Medium, 1 Low: struct constraint,
 
 - dotlens-o9vt — the generated-equality rule's same gap for object-typed Equals/GetHashCode (under nh23).
 
-## Open questions
+## Open questions (filed: dotlens-zlwe)
 
 ### An existing dispatch test's expectation was flipped for struct-constrained type parameters
 - **Kind:** confirm
