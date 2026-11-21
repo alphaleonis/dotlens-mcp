@@ -38,9 +38,20 @@ See `.editorconfig` for formatting rules. Key points:
 ### Correctness Over Convenience
 - **Always favor correctness over the easy way out.** Even rare edge cases matter - they lead to the hardest bugs to find later.
 - Don't dismiss edge cases as "unlikely" or "good enough for most uses" - handle them properly.
-- When reviewing code, if you identify a potential edge case issue, fix it rather than documenting it as a known limitation.
+- When reviewing code, if you identify a potential edge case issue in what the change set out to build, fix it rather than documenting it as a known limitation. An edge case of scope the change did not set out to build, such as behavior a review finding pulls in, gets a nib instead (see "Review Findings and Scope").
 - Correctness is key. Users trust this tool for accurate code analysis.
 - **Never change a test to accommodate a bug in code.** If a test reveals a bug, keep the test and create a task to fix the bug.
+
+### Specs That Name a Reference Tool
+- When a nib makes another tool the reference ("lists exactly what find_callers lists"), run that tool on the nib's cases before building and record where it is wrong. A wrong reference gets a bug nib, not a rule to match.
+- Check every claim a nib makes about existing code (e.g. "as `GetDeclaredMember` does") against the code before planning on it.
+- Decide in the nib which rule the behavior follows; a rule left open becomes a design decision made mid-review.
+
+### Review Findings and Scope
+- Fix in the branch: regressions against `main`, and defects in the behavior the nib specifies.
+- File a nib instead (placed per nib ordering): a finding whose fix adds a new procedure for deciding something (e.g. which implementations a virtual call can reach), or an edge case of behavior beyond the nib's spec.
+- When an automated review loop reaches its iteration cap, the remaining findings become nibs. Further rounds only on the user's explicit request.
+- A change to a shared helper in `Tools/Shared/` (e.g. `ReferenceSearch`, `ImplicitCalls`) also changes the other tools that use it. For each behavior change, add a test through each tool it affects.
 
 ### Test Assertions
 - **Assert exact expected values, not just existence or minimums.** Weak assertions hide bugs.
@@ -75,6 +86,9 @@ See `.editorconfig` for formatting rules. Key points:
   // Good: Order-independent collection comparison
   Assert.Equivalent(["Method1", "Method2"], actualMethodNames);
   ```
+
+- **Compare against a reference tool in both directions.** A subset check ("everything A lists, B also reports") cannot catch omissions. Assert equality, and list each known difference explicitly with the nib that tracks it.
+- **Compute expected values independently of the code under test**: by hand, or from the compiler's own APIs. An expected value derived with the production logic shares its blind spots.
 
 - **Use the JsonNode extension methods** from `DotLens.Tests.Helpers`:
   - `GetString`, `GetInt`, `GetBool`, `GetArray`, `GetObject` - throw if missing (use for required fields)
