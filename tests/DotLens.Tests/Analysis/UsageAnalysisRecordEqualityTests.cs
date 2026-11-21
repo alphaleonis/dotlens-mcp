@@ -94,7 +94,25 @@ public class UsageAnalysisRecordEqualityTests
    [InlineData("public static bool Run(object a, object b) => new Matcher<object>().Same(a, b); private sealed class Matcher<T> { public bool Same(T x, T y) => x is not null && x.Equals(y); }", true, true)]
    [InlineData("public static bool Run(string a, string b) => new Matcher<string>().Same(a, b); private sealed class Matcher<T> { public bool Same(T x, T y) => x is not null && x.Equals(y); }", false, false)]
    [InlineData("public static bool Run(string a, string b) => new Matcher<string>().Same(a, b); private sealed class Matcher<T> where T : IEquatable<T> { public bool Same(T x, T y) => x.Equals(y); }", false, false)]
-   [InlineData("public static bool Run(ValueType a, ValueType b) => a.Equals(b);", false, true)]
+   [InlineData("public static bool Run(ValueType a, ValueType b) => a.Equals(b);", true, true)]
+   [InlineData("public static bool Run(IComparable a, IComparable b) => a.Equals(b);", true, true)]
+   [InlineData("public static int Run(System.Runtime.CompilerServices.ITuple t) => t.GetHashCode();", true, true)]
+   [InlineData("public static bool Run(IStructuralEquatable a, IStructuralEquatable b) => a.Equals(b);", true, true)]
+   [InlineData("public static int Run(IStructuralComparable a) => a.GetHashCode();", true, true)]
+   [InlineData("public static bool Run<T>(T a, T b) where T : IComparable => a.Equals(b);", true, true)]
+   [InlineData("public static bool Run<T>(T a, T b) where T : struct, IComparable => a.Equals(b);", true, true)]
+   [InlineData("public static bool Run<T>(T a, T b) where T : IEquatable<T> => a.Equals(b);", true, true)]
+   [InlineData("public static bool Run<T>(T a, T b) where T : struct, IComparable<T> => a.Equals(b);", true, true)]
+   [InlineData("public static bool Run<T>(T a, T b) where T : unmanaged, IComparable<T> => a.Equals(b);", false, true)]
+   [InlineData("public static bool Run<T>(T a, T b) where T : class, IComparable<T> => a.Equals(b);", false, false)]
+   [InlineData("public static bool Run<T>(T a, T b) where T : IParsable<T> => a.Equals(b);", false, false)]
+   [InlineData("public static bool Run<T>(T a, T b) where T : unmanaged, IComparable => a.Equals(b);", false, true)]
+   [InlineData("public static bool Run<T>(T a, T b) where T : unmanaged, System.Runtime.CompilerServices.ITuple => a.Equals(b);", false, true)]
+   [InlineData("public static int Run(IStructuralEquatable a, IEqualityComparer c) => a.GetHashCode(c);", true, true)]
+   [InlineData("public static bool Run(IStructuralEquatable a, IEqualityComparer c) => a.Equals(null, c);", true, true)]
+   [InlineData("public static int Run(object[] a, IEqualityComparer c) => ((IStructuralEquatable)a).GetHashCode(c);", true, true)]
+   [InlineData("public static int Run(int[] a, IEqualityComparer c) => ((IStructuralEquatable)a).GetHashCode(c);", false, false)]
+   [InlineData("public static int Run(IStructuralComparable a, IComparer c) => a.CompareTo(null, c);", false, false)]
    [InlineData("public static bool Run(BaseKey a, BaseKey b) => a.Equals(b);", true, false)]
    [InlineData("public static bool Run(IKey a, IKey b) => a.Equals(b);", true, true)]
    [InlineData("public static bool Run(IUnrelated a, IUnrelated b) => a.Equals(b);", false, false)]
@@ -134,7 +152,8 @@ public class UsageAnalysisRecordEqualityTests
       Assert.Equal((record, @struct), (recordRead, structRead));
    }
 
-   // Only HeldStruct implements IComparable, so only a comparison that reaches an IComparable value reads its field.
+   // Only HeldStruct implements IFormattable, and no library holder does, so only a comparison that reaches an
+   // IFormattable value reads its field.
    private const string Held = """
       using System;
       using System.Collections.Generic;
@@ -142,11 +161,11 @@ public class UsageAnalysisRecordEqualityTests
 
       public interface IKey { }
 
-      internal struct HeldStruct : IComparable
+      internal struct HeldStruct : IFormattable
       {
          private int _code;
 
-         public int CompareTo(object? other) => 0;
+         public string ToString(string? format, IFormatProvider? provider) => "";
       }
 
       internal struct LooseStruct
@@ -154,23 +173,23 @@ public class UsageAnalysisRecordEqualityTests
          private int _code;
       }
 
-      internal sealed record Holder(IComparable Payload);
+      internal sealed record Holder(IFormattable Payload);
 
-      internal sealed record KeyedHolder(IComparable Payload) : IKey;
+      internal sealed record KeyedHolder(IFormattable Payload) : IKey;
 
       internal sealed record GenericHolder<T>(T Payload);
 
-      internal sealed record TupleHolder(ValueTuple<IComparable> Payload);
+      internal sealed record TupleHolder(ValueTuple<IFormattable> Payload);
 
-      internal sealed record TaskHolder(ValueTask<IComparable> Payload);
+      internal sealed record TaskHolder(ValueTask<IFormattable> Payload);
 
-      internal sealed record ListHolder(List<IComparable>? Payload);
+      internal sealed record ListHolder(List<IFormattable>? Payload);
 
-      internal sealed record ArrayHolder(IComparable[]? Payload);
+      internal sealed record ArrayHolder(IFormattable[]? Payload);
 
       internal struct StructHolder
       {
-         public IComparable Payload;
+         public IFormattable Payload;
       }
 
       public static class Live
@@ -180,20 +199,20 @@ public class UsageAnalysisRecordEqualityTests
       """;
 
    /// <summary>
-   /// Live.Run compares a record or struct whose member holds an IComparable value, so the equality of the holder
+   /// Live.Run compares a record or struct whose member holds an IFormattable value, so the equality of the holder
    /// compares the held value. See UsageAnalysis.GetEqualityReferrersAsync.
    /// </summary>
    [Theory]
-   [InlineData("public static bool Run(IComparable a, IComparable b) => new Holder(a) == new Holder(b);", true)]
-   [InlineData("public static bool Run(IComparable a) => new HashSet<StructHolder> { new() { Payload = a } }.Count > 0;", true)]
+   [InlineData("public static bool Run(IFormattable a, IFormattable b) => new Holder(a) == new Holder(b);", true)]
+   [InlineData("public static bool Run(IFormattable a) => new HashSet<StructHolder> { new() { Payload = a } }.Count > 0;", true)]
    [InlineData("public static bool Run(IKey a, IKey b) => a.Equals(b);", true)]
-   [InlineData("public static bool Run(IComparable a, IComparable b) => new GenericHolder<IComparable>(a) == new GenericHolder<IComparable>(b);", true)]
-   [InlineData("public static bool Run(IComparable a, IComparable b) => a.Equals(b);", true)]
+   [InlineData("public static bool Run(IFormattable a, IFormattable b) => new GenericHolder<IFormattable>(a) == new GenericHolder<IFormattable>(b);", true)]
+   [InlineData("public static bool Run(IFormattable a, IFormattable b) => a.Equals(b);", true)]
    [InlineData("public static bool Run() => new TupleHolder(default) == new TupleHolder(default);", true)]
    [InlineData("public static bool Run() => new TaskHolder(default) == new TaskHolder(default);", true)]
    [InlineData("public static bool Run() => new ListHolder(null) == new ListHolder(null);", false)]
    [InlineData("public static bool Run() => new ArrayHolder(null) == new ArrayHolder(null);", false)]
-   [InlineData("public static bool Run(IComparable a) => new Holder(a).Payload is null;", false)]
+   [InlineData("public static bool Run(IFormattable a) => new Holder(a).Payload is null;", false)]
    [InlineData("public static bool Run(string a, string b) => new GenericHolder<string>(a) == new GenericHolder<string>(b);", false)]
    public async Task IsUsed_FieldOfValueHeldByComparedRecordOrStruct_CountsWhereTheMemberTypeCanHoldTheValue(string run, bool expected)
    {
@@ -203,6 +222,39 @@ public class UsageAnalysisRecordEqualityTests
       var loose = await UsageAnalysisSource.IsUsedAsync(source, "LooseStruct", "_code");
 
       Assert.Equal((expected, false), (held, loose));
+   }
+
+   /// <summary>
+   /// Live.Run compares a record whose member has the type of the payload. A ValueTuple of any struct is an IComparable
+   /// and compares the struct, see UsageAnalysis.LibraryHolderKeys.
+   /// </summary>
+   [Theory]
+   [InlineData("IComparable", true)]
+   [InlineData("System.Runtime.CompilerServices.ITuple", true)]
+   [InlineData("IUnrelated", false)]
+   public async Task IsUsed_FieldOfStructInLibraryHolderOfComparedMember_CountsWhereAHolderCanBeTheMember(string payload, bool expected)
+   {
+      var source = $$"""
+         using System;
+
+         public interface IUnrelated { }
+
+         internal struct LooseStruct
+         {
+            private int _code;
+         }
+
+         internal sealed record PayloadHolder({{payload}} Payload);
+
+         public static class Live
+         {
+            public static bool Run({{payload}} a, {{payload}} b) => new PayloadHolder(a) == new PayloadHolder(b);
+         }
+         """;
+
+      var loose = await UsageAnalysisSource.IsUsedAsync(source, "LooseStruct", "_code");
+
+      Assert.Equal(expected, loose);
    }
 
    /// <summary>

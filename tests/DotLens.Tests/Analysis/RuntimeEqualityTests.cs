@@ -58,6 +58,17 @@ public class RuntimeEqualityTests
       ["Nullable<ValueTuple<object>>.Equals"] = (a, b) => ((ValueTuple<object>?)ValueTuple.Create(a)).Equals(ValueTuple.Create(b)),
       ["delegate Equals"] = (a, b) => new Func<string?>(a.ToString).Equals(new Func<string?>(b.ToString)),
       ["delegate GetHashCode"] = (a, _) => new Func<string?>(a.ToString).GetHashCode(),
+      ["ValueTuple<object> as ValueType Equals"] = (a, b) => ((ValueType)ValueTuple.Create(a)).Equals(ValueTuple.Create(b)),
+      ["ValueTuple<object> as IComparable GetHashCode"] = (a, _) => ((IComparable)ValueTuple.Create(a)).GetHashCode(),
+      ["ValueTuple<object> as ITuple Equals"] = (a, b) => ((ITuple)ValueTuple.Create(a)).Equals(ValueTuple.Create(b)),
+      ["ValueTuple<object> as IStructuralComparable Equals"] = (a, b) => ((IStructuralComparable)ValueTuple.Create(a)).Equals(ValueTuple.Create(b)),
+      ["Tuple<object> as IStructuralEquatable GetHashCode"] = (a, _) => ((IStructuralEquatable)Tuple.Create(a)).GetHashCode(),
+      ["Tuple<object> as IComparable Equals"] = (a, b) => ((IComparable)Tuple.Create(a)).Equals(Tuple.Create(b)),
+      ["KeyValuePair<object, int> as ValueType GetHashCode"] = (a, _) => ((ValueType)new KeyValuePair<object, int>(a, 1)).GetHashCode(),
+      ["ValueTask<object> as ValueType GetHashCode"] = (a, _) => ((ValueType)new ValueTask<object>(a)).GetHashCode(),
+      ["IStructuralEquatable.Equals with a library comparer"] = (a, b) => ((IStructuralEquatable)ValueTuple.Create(a)).Equals(ValueTuple.Create(b), EqualityComparer<object>.Default),
+      ["IStructuralEquatable.GetHashCode with a library comparer"] = (a, _) => ((IStructuralEquatable)ValueTuple.Create(a)).GetHashCode(EqualityComparer<object>.Default),
+      ["object[] as IStructuralEquatable.GetHashCode"] = (a, _) => ((IStructuralEquatable)new[] { a }).GetHashCode(EqualityComparer<object>.Default),
    };
 
    public static TheoryData<string, bool> Cases => new()
@@ -106,6 +117,17 @@ public class RuntimeEqualityTests
       { "Nullable<ValueTuple<object>>.Equals", true },
       { "delegate Equals", false },
       { "delegate GetHashCode", false },
+      { "ValueTuple<object> as ValueType Equals", true },
+      { "ValueTuple<object> as IComparable GetHashCode", true },
+      { "ValueTuple<object> as ITuple Equals", true },
+      { "ValueTuple<object> as IStructuralComparable Equals", true },
+      { "Tuple<object> as IStructuralEquatable GetHashCode", true },
+      { "Tuple<object> as IComparable Equals", true },
+      { "KeyValuePair<object, int> as ValueType GetHashCode", true },
+      { "ValueTask<object> as ValueType GetHashCode", true },
+      { "IStructuralEquatable.Equals with a library comparer", true },
+      { "IStructuralEquatable.GetHashCode with a library comparer", true },
+      { "object[] as IStructuralEquatable.GetHashCode", true },
    };
 
    [Theory]
@@ -119,6 +141,21 @@ public class RuntimeEqualityTests
 
       Assert.NotNull(result);
       Assert.Equal(runs, first.Calls + second.Calls > 0);
+   }
+
+   /// <summary>
+   /// A tuple's CompareTo compares the values it holds through their IComparable, so it runs no Equals or GetHashCode.
+   /// </summary>
+   [Fact]
+   public void TupleCompareTo_OnComparableValues_RunsNoEquality()
+   {
+      var first = new ComparableEqualityProbe();
+      var second = new ComparableEqualityProbe();
+
+      var compared = ((IComparable)ValueTuple.Create(first)).CompareTo(ValueTuple.Create(second));
+      var structural = ((IStructuralComparable)Tuple.Create(first)).CompareTo(Tuple.Create(second), Comparer<object>.Default);
+
+      Assert.Equal((0, 0, 0), (compared, structural, first.Calls + second.Calls));
    }
 
    // Console is global, so the write goes to a writer that only this call uses.
@@ -160,6 +197,25 @@ internal sealed class Holder<T>(T value)
 internal readonly struct ObjectFieldHolder(object value)
 {
    private readonly object _value = value;
+}
+
+internal sealed class ComparableEqualityProbe : IComparable
+{
+   public int Calls { get; private set; }
+
+   public int CompareTo(object? obj) => 0;
+
+   public override bool Equals(object? obj)
+   {
+      Calls++;
+      return ReferenceEquals(this, obj);
+   }
+
+   public override int GetHashCode()
+   {
+      Calls++;
+      return 1;
+   }
 }
 
 internal sealed class EqualityProbe

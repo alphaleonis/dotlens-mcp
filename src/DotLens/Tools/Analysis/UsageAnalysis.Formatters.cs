@@ -11,6 +11,32 @@ internal sealed partial class UsageAnalysis
 
    private const string TypeParameterKeyPrefix = "TP:";
 
+   /// <summary>
+   /// The key of a value of a type parameter that must be unmanaged, which every struct has. A class has no such key,
+   /// because an unmanaged value holds no reference.
+   /// </summary>
+   private const string UnmanagedKey = "unmanaged";
+
+   /// <summary>
+   /// The keys of the types other than object through which code can see a library holder of any value, such as a tuple,
+   /// whose ToString, Equals and GetHashCode reach that value, as RuntimeFormattingTests and RuntimeEqualityTests pin.
+   /// </summary>
+   internal static readonly string[] LibraryHolderKeys =
+   [
+      ValueTypeKey,
+      "T:System.IComparable",
+      "T:System.Collections.IStructuralEquatable",
+      "T:System.Collections.IStructuralComparable",
+      "T:System.Runtime.CompilerServices.ITuple",
+   ];
+
+   /// <summary>
+   /// The documentation IDs of the generic interfaces that a library holder of <see cref="LibraryHolderKeys"/>
+   /// implements over itself, such as IEquatable of a ValueTuple, as RuntimeFormattingTests pins. Each such holder is a
+   /// ValueTuple or ValueTask.
+   /// </summary>
+   internal static readonly string[] SelfConstrainedHolderInterfaces = ["T:System.IEquatable`1", "T:System.IComparable`1"];
+
    private readonly Dictionary<ISymbol, HashSet<string>> _formatterKeys = new(SymbolEqualityComparer.Default);
 
    /// <summary>
@@ -152,10 +178,14 @@ internal sealed partial class UsageAnalysis
    /// </summary>
    /// <remarks>
    /// A constructed generic type from metadata also gives the key of its definition, and
-   /// <see cref="AnyConstructionKey"/> when its type arguments mention a type parameter, see <see cref="FormatKey"/>.
+   /// <see cref="AnyConstructionKey"/> when its type arguments mention a type parameter, see <see cref="FormatKey"/>. A
+   /// struct also gives <see cref="UnmanagedKey"/>.
    /// </remarks>
    private static IEnumerable<string> GetFormatterTypeKeys(INamedTypeSymbol type)
    {
+      if (type.IsValueType)
+         yield return UnmanagedKey;
+
       IEnumerable<INamedTypeSymbol> holders = type.AllInterfaces;
       for (INamedTypeSymbol? current = type; current is not null; current = current.BaseType)
          holders = holders.Prepend(current);
@@ -179,9 +209,27 @@ internal sealed partial class UsageAnalysis
    }
 
    /// <summary>
+   /// Returns the keys of the types whose values can be an instance of the type or a library holder of one: the keys of
+   /// <see cref="GetFormatterTypeKeys"/> and <see cref="LibraryHolderKeys"/>.
+   /// </summary>
+   /// <remarks>
+   /// Reflection, a deserializer or library code can create such a holder of any type but a ref struct, so every other
+   /// type has these keys. A holder can hold another holder, so a KeyValuePair, which runs IFormattable.ToString and
+   /// TryFormat, can sit inside a holder of each of these types, see RuntimeFormattingTests.
+   /// </remarks>
+   private static IEnumerable<string> GetTypeKeysWithLibraryHolders(INamedTypeSymbol type)
+   {
+      var keys = GetFormatterTypeKeys(type);
+      if (type.IsRefLikeType)
+         return keys;
+
+      return keys.Concat(LibraryHolderKeys).Distinct();
+   }
+
+   /// <summary>
    /// Returns the keys of the types whose values can run the hand-written formatter: the keys of
-   /// <see cref="GetFormatterTypeKeys"/> for the formatter's type and for each type derived from it that inherits the
-   /// formatter, see <see cref="RunsFormatter"/>.
+   /// <see cref="GetTypeKeysWithLibraryHolders"/> for the formatter's type and for each type derived from it that inherits
+   /// the formatter, see <see cref="RunsFormatter"/>.
    /// </summary>
    private async Task<HashSet<string>> GetFormatterKeysAsync(IMethodSymbol formatter, CancellationToken cancellationToken)
    {
@@ -195,7 +243,7 @@ internal sealed partial class UsageAnalysis
             ? [type, .. await SymbolFinder.FindDerivedClassesAsync(type.OriginalDefinition, _solution, transitive: true, cancellationToken: cancellationToken)]
             : [type];
          foreach (var runtime in runtimes.Where(runtime => RunsFormatter(runtime, formatter)))
-            keys.UnionWith(GetFormatterTypeKeys(runtime));
+            keys.UnionWith(GetTypeKeysWithLibraryHolders(runtime));
       }
 
       _formatterKeys[formatter] = keys;
@@ -232,8 +280,8 @@ internal sealed partial class UsageAnalysis
 
    /// <summary>
    /// Returns the keys of <see cref="GetFormatterKeysAsync(IMethodSymbol, CancellationToken)"/> for every hand-written
-   /// formatter of the solution, and the keys of <see cref="GetFormatterTypeKeys"/> for every record whose ToString the
-   /// compiler generates, so the scan indexes only the format sites that can reach one.
+   /// formatter of the solution, and the keys of <see cref="GetTypeKeysWithLibraryHolders"/> for every record whose
+   /// ToString the compiler generates, so the scan indexes only the format sites that can reach one.
    /// </summary>
    private async Task<HashSet<string>> GetFormatterKeysAsync(CancellationToken cancellationToken)
    {
@@ -249,7 +297,7 @@ internal sealed partial class UsageAnalysis
                keys.UnionWith(await GetFormatterKeysAsync(formatter, cancellationToken));
 
             if (type.IsRecord && HasGeneratedToString(type))
-               keys.UnionWith(GetFormatterTypeKeys(type));
+               keys.UnionWith(GetTypeKeysWithLibraryHolders(type));
          }
       }
 
@@ -546,8 +594,12 @@ internal sealed partial class UsageAnalysis
    /// A type parameter has a key of its own, see <see cref="FormatTypeParameterKey"/>, that stands for the type
    /// arguments that code supplies for it, see <see cref="ResolveTypeParameterKeys"/>. When code outside the analysis
    /// can supply any type for it, it also counts as its constraint types, or as object without them. It counts as
-   /// ValueType instead of object when the type must be unmanaged, because an unmanaged value holds no reference. A
-   /// format counts a type parameter with constraint types only as those types.
+   /// <see cref="UnmanagedKey"/> instead of object when the type must be unmanaged, and so instead of a constraint type of
+   /// <see cref="LibraryHolderKeys"/>, because an unmanaged holder holds only structs. A type parameter of
+   /// <see cref="CanBeSelfConstrainedHolder"/> also counts as ValueType, or as <see cref="UnmanagedKey"/> when it must be
+   /// unmanaged. A format counts a type parameter with constraint types only as those types. A holder can satisfy a
+   /// constraint of <see cref="LibraryHolderKeys"/> or <see cref="CanBeSelfConstrainedHolder"/> only where code outside
+   /// the analysis supplies the type, so elsewhere such a constraint counts by the types that code supplies.
    /// </para>
    /// </remarks>
    private IEnumerable<string> HeldValueKeys(ITypeSymbol type, ValueReach reach)
@@ -583,10 +635,21 @@ internal sealed partial class UsageAnalysis
                   break;
 
                if (parameter.ConstraintTypes.IsEmpty)
-                  yield return parameter.HasUnmanagedTypeConstraint ? ValueTypeKey : ObjectKey;
+                  yield return parameter.HasUnmanagedTypeConstraint ? UnmanagedKey : ObjectKey;
+               else if (CanBeSelfConstrainedHolder(parameter))
+                  yield return takesAnyType || parameterKey is null ? HolderKey(parameter) : parameterKey;
 
                foreach (var constraint in parameter.ConstraintTypes)
-                  pending.Push(constraint);
+               {
+                  if (constraint is not INamedTypeSymbol named || !LibraryHolderKeys.Contains(FormatKey(named)))
+                     pending.Push(constraint);
+                  else if (!takesAnyType && parameterKey is not null)
+                     yield return parameterKey;
+                  else if (parameter.HasUnmanagedTypeConstraint)
+                     yield return UnmanagedKey;
+                  else
+                     pending.Push(constraint);
+               }
 
                break;
             case IArrayTypeSymbol array:
@@ -624,6 +687,28 @@ internal sealed partial class UsageAnalysis
          }
       }
    }
+
+   /// <summary>
+   /// Returns whether the type parameter can be a ValueTuple that holds a value of any type, because one of its
+   /// constraints is an interface of <see cref="SelfConstrainedHolderInterfaces"/> over the type parameter itself.
+   /// </summary>
+   /// <remarks>
+   /// A ValueTuple implements every interface of <see cref="LibraryHolderKeys"/> and
+   /// <see cref="SelfConstrainedHolderInterfaces"/>, see RuntimeFormattingTests, so the type parameter can be one when
+   /// each other constraint is such an interface and it does not have to be a class.
+   /// </remarks>
+   private static bool CanBeSelfConstrainedHolder(ITypeParameterSymbol parameter) =>
+      !parameter.HasReferenceTypeConstraint
+      && parameter.ConstraintTypes.Any(constraint => IsSelfConstrainedHolderInterface(constraint, parameter))
+      && parameter.ConstraintTypes.All(constraint =>
+         IsSelfConstrainedHolderInterface(constraint, parameter) || (constraint is INamedTypeSymbol named && LibraryHolderKeys.Contains(FormatKey(named))));
+
+   private static string HolderKey(ITypeParameterSymbol parameter) => parameter.HasUnmanagedTypeConstraint ? UnmanagedKey : ValueTypeKey;
+
+   private static bool IsSelfConstrainedHolderInterface(ITypeSymbol constraint, ITypeParameterSymbol parameter) =>
+      constraint is INamedTypeSymbol { TypeArguments: [var argument] } named
+      && SymbolEqualityComparer.Default.Equals(argument, parameter)
+      && SelfConstrainedHolderInterfaces.Contains(named.OriginalDefinition.GetDocumentationCommentId());
 
    /// <summary>
    /// Returns the type whose type arguments, with those of its containing types, an Equals or GetHashCode call on a value

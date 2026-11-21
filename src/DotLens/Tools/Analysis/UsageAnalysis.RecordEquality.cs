@@ -19,10 +19,10 @@ internal sealed partial class UsageAnalysis
    /// record that declares the member is compared.
    /// <para>
    /// Reflection or a deserializer can create the record without a conversion in source, so a site also counts where
-   /// it compares a value whose static type can hold the record, as the formats of a hand-written ToString count, see
-   /// <see cref="GetFormatterTypeKeys"/>. Those sites are the ones of <see cref="GetComparedTypes"/>. A member whose type
-   /// can hold the record compares it in the same way, as RuntimeEqualityTests pins, see
-   /// <see cref="SiteIndex.EqualityHolders"/>.
+   /// it compares a value whose static type can hold the record or a library holder of it, as the formats of a
+   /// hand-written ToString count, see <see cref="GetTypeKeysWithLibraryHolders"/>. Those sites are the ones of
+   /// <see cref="GetComparedTypes"/>. A member whose type can hold the record compares it in the same way, as
+   /// RuntimeEqualityTests pins, see <see cref="SiteIndex.EqualityHolders"/>.
    /// </para>
    /// </remarks>
    private async Task<IReadOnlyList<ISymbol?>> GetEqualityReferrersAsync(ISymbol symbol, CancellationToken cancellationToken)
@@ -60,7 +60,7 @@ internal sealed partial class UsageAnalysis
                }
             }
 
-            foreach (var key in GetFormatterTypeKeys(runtime))
+            foreach (var key in GetTypeKeysWithLibraryHolders(runtime))
             {
                if (index.Equalities.TryGetValue(key, out var sites))
                   referrers.AddRange(sites);
@@ -214,8 +214,9 @@ internal sealed partial class UsageAnalysis
    /// <summary>
    /// Returns the static types of the values whose Equals or GetHashCode the operation can run, each with the reach of
    /// the code that runs it: the receiver of an Equals or GetHashCode call or method reference and the argument of such
-   /// an Equals, the type arguments of <see cref="ComparedTypeArguments"/>, and the values that it hands to code outside
-   /// the solution, see <see cref="GetHandedOutTypes"/>.
+   /// an Equals, the receiver of <see cref="IsStructuralEqualityMember"/>, the type arguments of
+   /// <see cref="ComparedTypeArguments"/>, and the values that it hands to code outside the solution, see
+   /// <see cref="GetHandedOutTypes"/>.
    /// </summary>
    /// <remarks>
    /// An Equals or GetHashCode call runs the method of the receiver's runtime type, so its type arguments and argument
@@ -257,6 +258,9 @@ internal sealed partial class UsageAnalysis
       if (callsEquality && instance is { Syntax: not BaseExpressionSyntax } && Unconverted(instance).Type is { } receiver)
          compared.Add((receiver, ValueReach.EqualsCall));
 
+      if (IsStructuralEqualityMember(member) && instance is { Syntax: not BaseExpressionSyntax } && Unconverted(instance).Type is { } structural)
+         compared.Add((structural, ValueReach.OutsideCode));
+
       if (operation is IDynamicInvocationOperation
          {
             Operation: IDynamicMemberReferenceOperation { MemberName: WellKnownMemberNames.ObjectEquals or WellKnownMemberNames.ObjectGetHashCode, Instance.Type: { } dynamicReceiver },
@@ -267,6 +271,14 @@ internal sealed partial class UsageAnalysis
 
       return compared;
    }
+
+   /// <summary>
+   /// Returns whether the member is the Equals or GetHashCode of IStructuralEquatable, which a tuple or an array
+   /// implements by handing each value it holds to the comparer, see RuntimeEqualityTests.
+   /// </summary>
+   private static bool IsStructuralEqualityMember(ISymbol? member) =>
+      member is IMethodSymbol { Name: WellKnownMemberNames.ObjectEquals or WellKnownMemberNames.ObjectGetHashCode, ContainingType: { } owner }
+      && owner.GetDocumentationCommentId() == "T:System.Collections.IStructuralEquatable";
 
    /// <summary>
    /// The library methods, by the documentation ID of their type and by name, that run no Equals or GetHashCode on the
@@ -297,7 +309,7 @@ internal sealed partial class UsageAnalysis
       && NoValueComparers.Contains((ownerId, definition.Name));
 
    /// <summary>
-   /// Returns the keys of <see cref="GetFormatterTypeKeys"/> for every record and every struct of
+   /// Returns the keys of <see cref="GetTypeKeysWithLibraryHolders"/> for every record and every struct of
    /// <see cref="IsComparedByFields"/> of the solution, so the scan indexes only the equality sites that can reach one.
    /// </summary>
    private async Task<HashSet<string>> GetEquatedKeysAsync(CancellationToken cancellationToken)
@@ -311,7 +323,7 @@ internal sealed partial class UsageAnalysis
          foreach (var type in compilation.GetSymbolsWithName(_ => true, SymbolFilter.Type, cancellationToken).OfType<INamedTypeSymbol>())
          {
             if (type.IsRecord || IsComparedByFields(type))
-               keys.UnionWith(GetFormatterTypeKeys(type));
+               keys.UnionWith(GetTypeKeysWithLibraryHolders(type));
          }
       }
 

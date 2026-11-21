@@ -48,7 +48,7 @@ internal sealed partial class UsageAnalysis
             if (!HasGeneratedToString(runtime))
                continue;
 
-            foreach (var key in GetFormatterTypeKeys(runtime))
+            foreach (var key in GetTypeKeysWithLibraryHolders(runtime))
             {
                if (index.Formats.TryGetValue(key, out var formats))
                   referrers.AddRange(formats);

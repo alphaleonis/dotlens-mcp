@@ -221,7 +221,14 @@ public class UsageAnalysisFormatterTests
    [InlineData("public static string Run(dynamic d) => $\"{d}\";", "Dead", "Printed", true)]
    [InlineData("public static string Run(int n, string s) => $\"{n}{s}\";", "Dead", "Printed", false)]
    [InlineData("public static string Run(ValueType v) => $\"{v}\";", "DeadValue", "PrintedValue", true)]
-   [InlineData("public static string Run(ValueType v) => $\"{v}\";", "Dead", "Printed", false)]
+   [InlineData("public static string Run(ValueType v) => $\"{v}\";", "Dead", "Printed", true)]
+   [InlineData("public static string Run(IComparable c) => $\"{c}\";", "Dead", "Printed", true)]
+   [InlineData("public static string? Run(System.Runtime.CompilerServices.ITuple t) => t.ToString();", "Dead", "Printed", true)]
+   [InlineData("public static string Run(ValueType v) => $\"{v}\";", "DeadSpanFormattable", "SpanFormatted", true)]
+   [InlineData("public static string Run(IComparable c) => $\"{c}\";", "DeadSpanFormattable", "SpanFormatted", true)]
+   [InlineData("public static string Run(IComparable c) => $\"{c}\";", "DeadFormattable", "Formatted", true)]
+   [InlineData("public static string? Run(System.Runtime.CompilerServices.ITuple t) => t.ToString();", "DeadSpanFormattable", "SpanFormatted", true)]
+   [InlineData("public static string Run(IUnrelated u) => $\"{u}\";", "DeadSpanFormattable", "SpanFormatted", false)]
    [InlineData("public static string Run(BaseNote n) => $\"{n}\";", "DeadNote", "PrintedNote", true)]
    [InlineData("public static string Run(BaseNote n) => $\"{n}\";", "Dead", "Printed", false)]
    [InlineData("public static string Run(HolderNote n) => $\"{n}\";", "Dead", "Printed", true)]
@@ -297,6 +304,29 @@ public class UsageAnalysisFormatterTests
    [InlineData("public static string Run<T>(T value) where T : struct => $\"{value}\";", "Dead", "Printed", true)]
    [InlineData("public static string Run<T>(T value) where T : unmanaged => $\"{value}\";", "Dead", "Printed", false)]
    [InlineData("public static string Run<T>(T value) where T : unmanaged => $\"{value}\";", "DeadValue", "PrintedValue", true)]
+   [InlineData("public static string Run<T>(T value) where T : unmanaged, IComparable => $\"{value}\";", "Dead", "Printed", false)]
+   [InlineData("public static string Run<T>(T value) where T : unmanaged, IComparable => $\"{value}\";", "DeadValue", "PrintedValue", true)]
+   [InlineData("public static string Run<T>(T value) where T : struct, IComparable => $\"{value}\";", "Dead", "Printed", true)]
+   [InlineData("public static string Run<T>(T value) where T : IEquatable<T> => $\"{value}\";", "Dead", "Printed", true)]
+   [InlineData("public static string Run<T>(T value) where T : struct, IEquatable<T> => $\"{value}\";", "Dead", "Printed", true)]
+   [InlineData("public static string Run<T>(T value) where T : IComparable<T> => $\"{value}\";", "Dead", "Printed", true)]
+   [InlineData("public static string Run<T>(T value) where T : IEquatable<T>, IComparable<T>, IComparable => $\"{value}\";", "Dead", "Printed", true)]
+   [InlineData("public static string Run<T>(T value) where T : unmanaged, IEquatable<T> => $\"{value}\";", "Dead", "Printed", false)]
+   [InlineData("public static string Run<T>(T value) where T : unmanaged, IEquatable<T> => $\"{value}\";", "DeadValue", "PrintedValue", true)]
+   [InlineData("public static string Run<T>(T value) where T : unmanaged, IComparable<T> => $\"{value}\";", "DeadValue", "PrintedValue", true)]
+   [InlineData("public static string Run<T>(T value) where T : class, IEquatable<T> => $\"{value}\";", "Dead", "Printed", false)]
+   [InlineData("public static string Run<T>(T value) where T : HandleBase, IEquatable<T> => $\"{value}\";", "DeadFormattable", "Formatted", false)]
+   [InlineData("public static string Run<T>(T value) where T : IEquatable<T>, IUnrelated => $\"{value}\";", "Dead", "Printed", false)]
+   [InlineData("public static string Run<T>(T value) where T : IParsable<T> => $\"{value}\";", "Dead", "Printed", false)]
+   [InlineData("public static string Run<T>(T value) where T : IEquatable<int> => $\"{value}\";", "Dead", "Printed", false)]
+   [InlineData("public static string Run(int n) => Print(n); private static string Print<T>(T value) where T : IEquatable<T> => $\"{value}\";", "Dead", "Printed", false)]
+   [InlineData("public static string Run(int n) => Print(n); private static string Print<T>(T value) where T : IEquatable<T> => $\"{value}\";", "DeadValue", "PrintedValue", false)]
+   [InlineData("public static string Run(object o) => Print(ValueTuple.Create(o)); private static string Print<T>(T value) where T : IEquatable<T> => $\"{value}\";", "Dead", "Printed", true)]
+   [InlineData("public static string Run(int n) => Print(n); private static string Print<T>(T value) where T : IComparable => $\"{value}\";", "Dead", "Printed", false)]
+   [InlineData("public static string Run(int n) => Print(n); public static string Print<T>(T value) where T : IComparable => $\"{value}\";", "Dead", "Printed", true)]
+   [InlineData("public static string Run(IComparable c) => Print(c); private static string Print<T>(T value) where T : IComparable => $\"{value}\";", "Dead", "Printed", true)]
+   [InlineData("public static string Run(int n) => new Printer<int>().Print(n); private sealed class Printer<T> where T : IEquatable<T> { public string Print(T value) => $\"{value}\"; }", "Dead", "Printed", false)]
+   [InlineData("public static string Run(int n) => new Printer<int>().Print(n); public sealed class Printer<T> where T : IEquatable<T> { public string Print(T value) => $\"{value}\"; }", "Dead", "Printed", true)]
    [InlineData("public static string? Run<T>(T value) where T : unmanaged => value.ToString();", "Dead", "Printed", false)]
    [InlineData("public static string Run(object o) => Print(ValueTuple.Create(o)); private static string Print<T>(T value) where T : struct => $\"{value}\";", "Dead", "Printed", true)]
    [InlineData("public static string Run(int n) => Print(n); private static string Print<T>(T value) where T : struct => $\"{value}\";", "Dead", "Printed", false)]
@@ -329,6 +359,48 @@ public class UsageAnalysisFormatterTests
       var used = await UsageAnalysisSource.IsUsedAsync(Formatters.Replace("{{run}}", run), typeName, memberName);
 
       Assert.Equal(expected, used);
+   }
+
+   /// <summary>
+   /// Live.Run hands only int to a generic helper whose type parameter a ValueTuple can satisfy, so the helper formats
+   /// a tuple only when code outside the analysis can call it. See UsageAnalysis.HeldValueKeys.
+   /// </summary>
+   [Theory]
+   [InlineData("", "public", "internal", "IEquatable<T>", false)]
+   [InlineData("", "public", "public", "IEquatable<T>", true)]
+   [InlineData("", "internal", "public", "IEquatable<T>", false)]
+   [InlineData("[assembly: System.Runtime.CompilerServices.InternalsVisibleTo(\"Outside\")]", "internal", "public", "IEquatable<T>", true)]
+   [InlineData("", "public", "internal", "IComparable", false)]
+   [InlineData("", "internal", "public", "IComparable", false)]
+   [InlineData("[assembly: System.Runtime.CompilerServices.InternalsVisibleTo(\"Outside\")]", "internal", "public", "IComparable", true)]
+   public async Task IsUsed_FormatterOfValueFormattedByHelperThatATupleCanSatisfy_CountsWhenOutsideCodeCanCallTheHelper(
+      string attribute, string helperAccess, string methodAccess, string constraint, bool expected)
+   {
+      var source = $$"""
+         using System;
+
+         {{attribute}}
+
+         public static class Live
+         {
+            public static string Run(int n) => Helper.Print(n);
+         }
+
+         {{helperAccess}} static class Helper
+         {
+            {{methodAccess}} static string Print<T>(T value) where T : {{constraint}} => $"{value}";
+         }
+
+         internal sealed class Dead
+         {
+            public override string ToString() => Printed();
+            private string Printed() => "dead";
+         }
+         """;
+
+      var printed = await UsageAnalysisSource.IsUsedAsync(source, "Dead", "Printed");
+
+      Assert.Equal(expected, printed);
    }
 
    /// <summary>
