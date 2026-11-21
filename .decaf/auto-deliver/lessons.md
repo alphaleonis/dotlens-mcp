@@ -176,3 +176,6 @@
 ## dotlens-qnrh — records in library tuples (2026-11-21)
 - Every widening of a key ("this static type can hold any record") needs the gate the neighboring path already has: the equality path stopped at "outside code cannot supply the type", the format path did not, and the third review found it. When adding a branch to one of two parallel rules, diff the gates of both.
 - Reflection tests that pin a production list against the runtime (holder interfaces, self-implemented generic interfaces) made the "which types" decisions checkable instead of argued.
+
+## dotlens-05su — spread element conversions (2026-11-21)
+- A shape table run through Roslyn before coding gave a one-review fix whose only finding was a rebind-from-text limit; any code that writes a type back as source text needs an anonymous-type case in its tests.

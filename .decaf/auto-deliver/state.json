@@ -5,8 +5,8 @@
   "current_phase": null,
   "step": "SELECT",
   "review_spec": "bugs",
-  "note": "Run 3 (2026-11-21): pmuj+6a2b 9ea0f20, o9vt 95a8568, qnrh bca0da2. Next: 05su (find_references spread element conversion).",
+  "note": "Run 3 (2026-11-21): pmuj+6a2b 9ea0f20, o9vt 95a8568, qnrh bca0da2, 05su 8e4b6df. Follow-ups under nh23: dotlens-q9bb, dotlens-rpdo (both find_references/call-graph area).",
   "exit": "",
   "started_at": "2026-11-20T22:17:22.642Z",
-  "updated_at": "2026-11-21T01:35:57.697Z"
+  "updated_at": "2026-11-21T01:58:26.120Z"
 }
