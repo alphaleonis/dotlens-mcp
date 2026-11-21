@@ -51,7 +51,12 @@ public class FindCallersTool
    }
 
    [McpServerTool(Name = "find_callers", ReadOnly = true, Idempotent = true, OpenWorld = false)]
-   [Description("Find all methods/properties that call or reference a specific symbol.")]
+   [Description("""
+      Find all methods/properties that call or reference a specific symbol.
+      Not found: the Add calls of a collection expression or params collection whose type is built on an anonymous type,
+      when a generic method infers that type from the collection's own elements, or when its method wins overload
+      resolution only on how those elements convert.
+      """)]
    public async Task<ToolResult<FindCallersResponse>> FindCallersAsync(
       [Description("Method or property to find callers for.")] SymbolLookup target,
       [Description("Maximum number of call sites to return.")]

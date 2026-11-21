@@ -32,6 +32,9 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
    private const string CompilerInsertedSpreadInitializers = "CompilerInsertedSpreadInitializers.cs";
    private const string CompilerInsertedSpreadConversions = "CompilerInsertedSpreadConversions.cs";
    private const string CompilerInsertedAnonymousSpreads = "CompilerInsertedAnonymousSpreads.cs";
+   private const string CompilerInsertedAnonymousCollections = "CompilerInsertedAnonymousCollections.cs";
+   private const string CompilerInsertedAnonymousContexts = "CompilerInsertedAnonymousContexts.cs";
+   private const string CompilerInsertedAnonymousParams = "CompilerInsertedAnonymousParams.cs";
 
    private readonly ReferenceSearchFixtureWorkspace _fixture;
 
@@ -435,7 +438,7 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
    {
       (int Line, int Column, (string Caller, string File, int Line, int Column, ReferenceKind Kind)[] Uses) reached = member switch
       {
-         "DispatchGenericEnumerator.Dispose" => (19, 16, [("Method Loops", CompilerInsertedBoundaries, 61, 7, ReferenceKind.Call), ("Method Loops", CompilerInsertedDispatch, 199, 7, ReferenceKind.Call), ("Method Count", CompilerInsertedGenericReceivers, 40, 7, ReferenceKind.Call), ("Method Sum", CompilerInsertedGenericReceivers, 49, 7, ReferenceKind.Call), ("Method Rows", CompilerInsertedGenericReceivers, 85, 7, ReferenceKind.Call)]),
+         "DispatchGenericEnumerator.Dispose" => (19, 16, [("Method Fill", CompilerInsertedAnonymousCollections, 137, 49, ReferenceKind.Call), ("Method Loops", CompilerInsertedBoundaries, 61, 7, ReferenceKind.Call), ("Method Loops", CompilerInsertedDispatch, 199, 7, ReferenceKind.Call), ("Method Count", CompilerInsertedGenericReceivers, 40, 7, ReferenceKind.Call), ("Method Sum", CompilerInsertedGenericReceivers, 49, 7, ReferenceKind.Call), ("Method Rows", CompilerInsertedGenericReceivers, 85, 7, ReferenceKind.Call)]),
          "DispatchAsyncEnumerator.MoveNextAsync" => (28, 27, [("Method AsyncLoop", CompilerInsertedDispatch, 213, 7, ReferenceKind.Call)]),
          "DispatchAsyncEnumerator.DisposeAsync" => (30, 21, [("Method AsyncLoop", CompilerInsertedDispatch, 213, 7, ReferenceKind.Call)]),
          "DispatchStringEnumerator.Dispose" => (45, 16, [("Method Loops", CompilerInsertedDispatch, 199, 7, ReferenceKind.Call), ("Method Count", CompilerInsertedGenericReceivers, 40, 7, ReferenceKind.Call)]),
@@ -1062,6 +1065,113 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
 
       await AssertReferencesAsync(lookup, [.. uses.Select(use => (CompilerInsertedAnonymousSpreads, use.Line, use.Column, ReferenceKind.Call))]);
       await AssertCallersInAsync(lookup, [.. uses.Select(use => (use.Caller, CompilerInsertedAnonymousSpreads, use.Line, use.Column))]);
+   }
+
+   /// <summary>
+   /// Each collection type is built on an anonymous type, so it has no name in source, or a spread adds values of such a
+   /// type. The collection expressions sit in a body, a lambda, an expression-bodied member, a field or property
+   /// initializer, a constructor initializer and a primary constructor's base call.
+   /// </summary>
+   [Theory]
+   [InlineData("AnonymousBag.Add(T)")]
+   [InlineData("AnonymousBag.Add(string)")]
+   [InlineData("AnonymousGenericBag.Add")]
+   [InlineData("AnonymousExtendedBagExtensions.Add")]
+   [InlineData("AnonymousParamsBag.Add")]
+   [InlineData("AnonymousPairBag.Add")]
+   [InlineData("implicit operator AnonymousElementWrap")]
+   public async Task FindReferencesAndCallers_AddOrConversionOfCollectionWithoutSourceName_ListEachElement(string member)
+   {
+      (int Line, int Column, (string Caller, int Line, int Column)[] Uses) declared = member switch
+      {
+         "AnonymousBag.Add(T)" => (16, 16,
+         [
+            ("Constructor .ctor", 91, 97),
+            ("Constructor .ctor", 96, 117),
+            ("Field Field", 100, 72),
+            ("Method Arrow", 124, 65),
+            ("Method Fill", 130, 46),
+            ("Method Fill", 130, 78),
+            ("Method Fill", 136, 65),
+            ("Method Fill", 137, 49),
+            ("Method Fill", 138, 52),
+            ("Method Fill", 138, 58),
+            ("Method Fill", 139, 39),
+         ]),
+         "AnonymousBag.Add(string)" => (20, 16, [("Method Fill", 130, 70)]),
+         "AnonymousGenericBag.Add" => (31, 16, [("Method Fill", 131, 57), ("Method Fill", 131, 81)]),
+         "AnonymousExtendedBagExtensions.Add" => (49, 23, [("Method Fill", 132, 59), ("Method Fill", 132, 83)]),
+         "AnonymousParamsBag.Add" => (56, 16, [("Method Fill", 133, 57), ("Method Fill", 133, 81)]),
+         "AnonymousPairBag.Add" => (67, 16, [("Property Property", 102, 79), ("Method Fill", 134, 54)]),
+         "implicit operator AnonymousElementWrap" => (10, 27,
+            [("Property Property", 102, 79), ("Method ToGeneric", 121, 15), ("Method Fill", 134, 54), ("Method Fill", 135, 56)]),
+         _ => throw new InvalidOperationException($"Unexpected member: {member}"),
+      };
+      var lookup = new LookupByPosition { FilePath = _fixture.GetPath(CompilerInsertedAnonymousCollections), Line = declared.Line, Column = declared.Column };
+
+      await AssertReferencesAsync(lookup, [.. declared.Uses.Select(use => (CompilerInsertedAnonymousCollections, use.Line, use.Column, ReferenceKind.Call))]);
+      await AssertCallersInAsync(lookup, [.. declared.Uses.Select(use => (use.Caller, CompilerInsertedAnonymousCollections, use.Line, use.Column))]);
+   }
+
+   /// <summary>
+   /// Each collection type is built on an anonymous type. The collection expressions sit in a lambda block or a local
+   /// function inside a field or property initializer, target a nullable struct, are an argument that only the
+   /// collection expression can be among the overloads, or spread an inline array.
+   /// </summary>
+   [Theory]
+   [InlineData("ContextBag.Add")]
+   [InlineData("ContextStructBag.Add")]
+   [InlineData("ContextPairBag.Add")]
+   [InlineData("implicit operator ContextWrap")]
+   public async Task FindReferencesAndCallers_AddOrConversionOfCollectionWithoutSourceNameInOtherContexts_ListEachElement(string member)
+   {
+      (int Line, int Column, (string Caller, int Line, int Column)[] Uses) declared = member switch
+      {
+         "ContextBag.Add" => (16, 16,
+         [
+            ("Field FieldLambda", 58, 99),
+            ("Property PropertyLambda", 60, 102),
+            ("Method Make", 62, 111),
+            ("Field NestedLambda", 64, 112),
+            ("Method Fill", 83, 50),
+            ("Method Fill", 85, 52),
+            ("Method Fill", 86, 51),
+         ]),
+         "ContextStructBag.Add" => (27, 25, [("Method Fill", 82, 57)]),
+         "ContextPairBag.Add" => (38, 16, [("Field PairLambda", 66, 151)]),
+         "implicit operator ContextWrap" => (11, 27, [("Field PairLambda", 66, 151)]),
+         _ => throw new InvalidOperationException($"Unexpected member: {member}"),
+      };
+      var lookup = new LookupByPosition { FilePath = _fixture.GetPath(CompilerInsertedAnonymousContexts), Line = declared.Line, Column = declared.Column };
+
+      await AssertReferencesAsync(lookup, [.. declared.Uses.Select(use => (CompilerInsertedAnonymousContexts, use.Line, use.Column, ReferenceKind.Call))]);
+      await AssertCallersInAsync(lookup, [.. declared.Uses.Select(use => (use.Caller, CompilerInsertedAnonymousContexts, use.Line, use.Column))]);
+   }
+
+   /// <summary>
+   /// Each params collection type is built on an anonymous type. The calls pass no, one or several elements, by
+   /// position, by name or out of order, in a field initializer, a body, a lambda block, and a collection initializer
+   /// element.
+   /// </summary>
+   [Fact]
+   public async Task FindReferencesAndCallers_AddOfParamsCollectionWithoutSourceName_ListEachElement()
+   {
+      (string Caller, int Line, int Column)[] uses =
+      [
+         ("Field Field", 32, 70),
+         ("Method Fill", 39, 44),
+         ("Method Fill", 40, 45),
+         ("Method Fill", 40, 67),
+         ("Method Fill", 41, 61),
+         ("Method Fill", 42, 35),
+         ("Method Fill", 43, 79),
+         ("Method Fill", 44, 73),
+         ("Method Fill", 44, 95),
+      ];
+      var lookup = new LookupByPosition { FilePath = _fixture.GetPath(CompilerInsertedAnonymousParams), Line = 10, Column = 16 };
+
+      await AssertReferencesAsync(lookup, [.. uses.Select(use => (CompilerInsertedAnonymousParams, use.Line, use.Column, ReferenceKind.Call))]);
+      await AssertCallersInAsync(lookup, [.. uses.Select(use => (use.Caller, CompilerInsertedAnonymousParams, use.Line, use.Column))]);
    }
 
    private static (string File, int Line, int Column) PositionInFile(Location location)

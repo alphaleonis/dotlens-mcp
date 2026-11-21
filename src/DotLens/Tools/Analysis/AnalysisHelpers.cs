@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using DotLens.Infrastructure;
+using DotLens.Tools.Shared;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CodeActions;
 using Microsoft.CodeAnalysis.CodeFixes;
@@ -397,12 +398,13 @@ internal static class AnalysisHelpers
    /// </para>
    /// <para>
    /// Besides explicit calls, a property or indexer access links to the accessors it calls, an event subscription to
-   /// its accessor, and foreach, await, deconstruction, positional patterns, collection expressions and with
-   /// expressions to the members they call. A constructor links to its implicit base constructor and to the calls in
-   /// the instance initializers it runs, and a record's generated members link to what the C# specification says they
-   /// call. A delegate invocation, a method group, dynamic code and the awaits of an await foreach link to nothing.
-   /// Neither do the Dispose call of a using statement and the Add calls of a collection expression, because the
-   /// operation tree does not hold their targets.
+   /// its accessor, and foreach, await, deconstruction, positional patterns, collection expressions, spreads and with
+   /// expressions to the members they call. A spread links to the members it calls on its operand and the conversions
+   /// it applies to its values, see <see cref="ImplicitCalls.GetSpreadMembers"/>. A constructor links to its implicit
+   /// base constructor and to the calls in the instance initializers it runs, and a record's generated members link to
+   /// what the C# specification says they call. A delegate invocation, a method group, dynamic code and the awaits of
+   /// an await foreach link to nothing. Neither do the Dispose call of a using statement and the Add calls of a
+   /// collection expression, those at a spread included, because the operation tree does not hold their targets.
    /// </para>
    /// <para>
    /// A call in a lambda belongs to the declaration around the lambda, and a call in a local function belongs to the
@@ -563,7 +565,7 @@ internal static class AnalysisHelpers
                var semanticModel = GetSemanticModel(declaration.SyntaxTree);
                if (semanticModel.GetOperation(declaration, cancellationToken) is { } body)
                {
-                  foreach (var callee in AnalysisHelpers.GetCalledMethods(body, semanticModel))
+                  foreach (var callee in AnalysisHelpers.GetCalledMethods(body, semanticModel, cancellationToken))
                      yield return callee;
                }
             }
@@ -648,7 +650,7 @@ internal static class AnalysisHelpers
                if (GetInstanceInitializer(initializer, semanticModel, cancellationToken) is var (initializedType, operation)
                   && SymbolEqualityComparer.Default.Equals(initializedType, type))
                {
-                  calls.AddRange(AnalysisHelpers.GetCalledMethods(operation, semanticModel).OfType<IMethodSymbol>());
+                  calls.AddRange(AnalysisHelpers.GetCalledMethods(operation, semanticModel, cancellationToken).OfType<IMethodSymbol>());
                }
             }
          }
@@ -990,13 +992,13 @@ internal static class AnalysisHelpers
    /// <summary>
    /// Returns the methods that the operation calls, outside the local functions declared in it.
    /// </summary>
-   private static IEnumerable<IMethodSymbol?> GetCalledMethods(IOperation body, SemanticModel semanticModel)
+   internal static IEnumerable<IMethodSymbol?> GetCalledMethods(IOperation body, SemanticModel semanticModel, CancellationToken cancellationToken)
    {
       var pending = new Stack<IOperation>();
       pending.Push(body);
       while (pending.TryPop(out var operation))
       {
-         foreach (var called in GetMethodsCalledBy(operation, semanticModel))
+         foreach (var called in GetMethodsCalledBy(operation, semanticModel, cancellationToken))
             yield return called;
 
          // The operand of nameof is only named, never evaluated.
@@ -1108,7 +1110,7 @@ internal static class AnalysisHelpers
    /// <summary>
    /// Returns the methods that one operation calls, without those of its child operations.
    /// </summary>
-   private static IEnumerable<IMethodSymbol?> GetMethodsCalledBy(IOperation operation, SemanticModel semanticModel) => operation switch
+   private static IEnumerable<IMethodSymbol?> GetMethodsCalledBy(IOperation operation, SemanticModel semanticModel, CancellationToken cancellationToken) => operation switch
    {
       IInvocationOperation invocation => [invocation.TargetMethod],
       IObjectCreationOperation creation => [creation.Constructor],
@@ -1136,6 +1138,8 @@ internal static class AnalysisHelpers
          => GetDeconstructionCalls(semanticModel.GetDeconstructionInfo(assignment)),
       IRecursivePatternOperation pattern => [pattern.DeconstructSymbol as IMethodSymbol],
       ICollectionExpressionOperation collection => [collection.ConstructMethod],
+      ISpreadOperation spread => ImplicitCalls.GetSpreadMembers(semanticModel, spread, cancellationToken)
+         .Select(member => member as IMethodSymbol ?? (member as IPropertySymbol)?.GetMethod),
       IWithOperation with => [with.CloneMethod],
       _ => []
    };

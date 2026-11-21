@@ -300,6 +300,31 @@ public class CognitiveComplexityTests : TestFixtureTestBase
          await GetCognitiveComplexitiesAsync("Analysis/CognitiveImplicitCallRecursion.cs"));
    }
 
+   [Fact]
+   public async Task Cognitive_RecursionCycleRunsThroughTheCallsOfASpread()
+   {
+      Assert.Equal<(string, int?, int?)>(
+         [
+            ("GetEnumerator", 7, 1),
+            ("Spread", 10, 1),
+            ("MoveNext", 18, 0),
+            ("GetEnumerator", 25, 0),
+            ("Spread", 28, 1),
+            ("MoveNext", 36, 0),
+            ("op_Implicit", 43, 1),
+            ("Wrap", 46, 1),
+            ("op_Implicit", 52, 1),
+            ("Label", 55, 1),
+            ("GetEnumerator", 64, 0),
+            ("MoveNext", 72, 0),
+            ("Dispose", 75, 0),
+            ("op_Implicit", 83, 0),
+            ("ConvertDegrees", 89, 0),
+            ("ConvertPairs", 92, 0),
+         ],
+         await GetCognitiveComplexitiesAsync("Analysis/CognitiveSpreadRecursion.cs"));
+   }
+
    /// <summary>
    /// A single-method target resolves recursion through its own semantic model.
    /// </summary>
