@@ -35,11 +35,13 @@ public class GetOutgoingCallsToolTests : TestFixtureTestBase
 
       AssertSuccess(result);
       var data = GetData(result);
-      // ProcessSequentialAsync calls only CalculateAsync (3 call sites, but 1 unique method)
+      // ProcessSequentialAsync calls only CalculateAsync (3 call sites, but 1 unique method); the framework members of
+      // its awaits and its async method builder are not listed.
       Assert.Equal(1, data.GetInt("outgoingCallCount"));
       var calls = data.GetArray("outgoingCalls");
-      var callNames = calls.Select(c => c.GetString("name")).ToList();
+      var callNames = calls.Select(c => c.GetObject("symbol").GetString("name")).ToList();
       Assert.Equivalent(new[] { "CalculateAsync" }, callNames);
+      Assert.Equal(["explicit"], Assert.Single(calls).GetArray("callKinds").Select(k => k?.GetValue<string>()));
    }
 
    [Fact]
@@ -55,7 +57,7 @@ public class GetOutgoingCallsToolTests : TestFixtureTestBase
       Assert.Equal("ProcessSequentialAsync", data.GetString("methodName"));
       // ProcessSequentialAsync calls only CalculateAsync (3 call sites, but 1 unique method)
       var calls = data.GetArray("outgoingCalls");
-      var callNames = calls.Select(c => c.GetString("name")).ToList();
+      var callNames = calls.Select(c => c.GetObject("symbol").GetString("name")).ToList();
       Assert.Equivalent(new[] { "CalculateAsync" }, callNames);
    }
 
@@ -86,9 +88,9 @@ public class GetOutgoingCallsToolTests : TestFixtureTestBase
 
       // Full verbosity should include locations for source symbols
       // ProcessSequentialAsync calls methods in the same file, so they should have locations
-      var callWithLocation = calls.FirstOrDefault(c => c["location"] != null);
+      var callWithLocation = calls.FirstOrDefault(c => c.GetObject("symbol")["location"] != null);
       Assert.NotNull(callWithLocation); // Should have at least one call with location
-      var location = callWithLocation.GetObject("location");
+      var location = callWithLocation.GetObject("symbol").GetObject("location");
       Assert.Contains("AsyncPatterns.cs", location.GetString("filePath"));
       Assert.True(location.GetInt("line") > 0, "Call location should have positive line number");
    }
@@ -142,10 +144,10 @@ public class GetOutgoingCallsToolTests : TestFixtureTestBase
 
       // Should detect event subscriptions as outgoing calls (kind is lowercase "event")
       var eventCalls = calls.Where(c =>
-         string.Equals(c.GetStringOrNull("kind"), "event", StringComparison.OrdinalIgnoreCase)).ToList();
+         string.Equals(c.GetObject("symbol").GetStringOrNull("kind"), "event", StringComparison.OrdinalIgnoreCase)).ToList();
 
       // Verify we found exactly the 3 expected events
-      var eventNames = eventCalls.Select(c => c.GetString("name")).ToList();
+      var eventNames = eventCalls.Select(c => c.GetObject("symbol").GetString("name")).ToList();
       Assert.Equivalent(new[] { "StatusChanged", "DataReceived", "MessageSent" }, eventNames);
    }
 }

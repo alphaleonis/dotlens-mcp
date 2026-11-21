@@ -85,7 +85,8 @@ internal enum ImplicitCallShapes
 /// <param name="Member">The member that the call binds to.</param>
 /// <param name="Receiver">The static type of the value that the call is made on, or null when the call has no such
 /// value or its type is not known.</param>
-internal sealed record ImplicitCallSite(Location Location, ISymbol Member, ITypeSymbol? Receiver);
+/// <param name="Shape">The kind of code that makes the call.</param>
+internal sealed record ImplicitCallSite(Location Location, ISymbol Member, ITypeSymbol? Receiver, ImplicitCallShapes Shape);
 
 /// <summary>
 /// Finds the calls that the compiler inserts and that <see cref="Microsoft.CodeAnalysis.FindSymbols.SymbolFinder"/>
@@ -297,7 +298,12 @@ internal static class ImplicitCalls
    /// every operation of the document.
    /// </remarks>
    public static List<SyntaxNode> FindCandidates(SyntaxNode root, ImplicitCallShapes shapes) =>
-      root.DescendantNodes().Where(node => (GetCandidateShapes(node) & shapes) != 0).ToList();
+      root.DescendantNodes().Where(node => IsCandidate(node, shapes)).ToList();
+
+   /// <summary>
+   /// Returns whether <see cref="FindCandidates"/> returns the node for the given kinds.
+   /// </summary>
+   public static bool IsCandidate(SyntaxNode node, ImplicitCallShapes shapes) => (GetCandidateShapes(node) & shapes) != 0;
 
    public static bool NeedsOperations(ImplicitCallShapes shapes) =>
       (shapes & (ImplicitCallShapes.Conversion | ImplicitCallShapes.TrueOrFalse)) != 0;
@@ -393,10 +399,10 @@ internal static class ImplicitCalls
    {
       public List<ImplicitCallSite> Sites { get; } = [];
 
-      public void Add(SyntaxNodeOrToken site, ISymbol? member, ITypeSymbol? receiver = null)
+      public void Add(ImplicitCallShapes shape, SyntaxNodeOrToken site, ISymbol? member, ITypeSymbol? receiver = null)
       {
          if (member is not null && site.GetLocation() is { } location)
-            Sites.Add(new ImplicitCallSite(location, member, receiver));
+            Sites.Add(new ImplicitCallSite(location, member, receiver, shape));
       }
    }
 
@@ -502,13 +508,13 @@ internal static class ImplicitCalls
             AddQueryClauseCalls(model, clause, add, cancellationToken);
             break;
          case SelectClauseSyntax select:
-            add.Add(select.SelectKeyword, model.GetSymbolInfo(select, cancellationToken).Symbol, GetQueryReceiver(model, select, cancellationToken));
+            add.Add(ImplicitCallShapes.Query, select.SelectKeyword, model.GetSymbolInfo(select, cancellationToken).Symbol, GetQueryReceiver(model, select, cancellationToken));
             break;
          case GroupClauseSyntax group:
-            add.Add(group.GroupKeyword, model.GetSymbolInfo(group, cancellationToken).Symbol, GetQueryReceiver(model, group, cancellationToken));
+            add.Add(ImplicitCallShapes.Query, group.GroupKeyword, model.GetSymbolInfo(group, cancellationToken).Symbol, GetQueryReceiver(model, group, cancellationToken));
             break;
          case OrderingSyntax ordering:
-            add.Add(ordering, model.GetSymbolInfo(ordering, cancellationToken).Symbol, GetQueryReceiver(model, ordering, cancellationToken));
+            add.Add(ImplicitCallShapes.Query, ordering, model.GetSymbolInfo(ordering, cancellationToken).Symbol, GetQueryReceiver(model, ordering, cancellationToken));
             break;
          case InterpolatedStringExpressionSyntax interpolatedString:
             AddInterpolatedStringHandlerCalls(model, interpolatedString, add, cancellationToken);
@@ -517,7 +523,7 @@ internal static class ImplicitCalls
             foreach (var variable in @fixed.Declaration.Variables)
             {
                if (variable.Initializer?.Value is { } value)
-                  add.Add(value, GetPinnableReference(model, value, cancellationToken), model.GetTypeInfo(value, cancellationToken).Type);
+                  add.Add(ImplicitCallShapes.Fixed, value, GetPinnableReference(model, value, cancellationToken), model.GetTypeInfo(value, cancellationToken).Type);
             }
 
             break;
@@ -527,9 +533,9 @@ internal static class ImplicitCalls
                var bracket = node is ElementAccessExpressionSyntax elementAccess
                   ? elementAccess.ArgumentList.OpenBracketToken
                   : ((ElementBindingExpressionSyntax)node).ArgumentList.OpenBracketToken;
-               add.Add(bracket, access.LengthSymbol, access.Instance?.Type);
+               add.Add(ImplicitCallShapes.IndexOrRange, bracket, access.LengthSymbol, access.Instance?.Type);
                if (access.IndexerSymbol is IMethodSymbol slice)
-                  add.Add(bracket, slice, access.Instance?.Type);
+                  add.Add(ImplicitCallShapes.IndexOrRange, bracket, slice, access.Instance?.Type);
             }
 
             if ((shapes & ImplicitCallShapes.CollectionExpression) != 0)
@@ -539,14 +545,14 @@ internal static class ImplicitCalls
          case ListPatternSyntax listPattern:
             if (model.GetOperation(listPattern, cancellationToken) is IListPatternOperation list)
             {
-               add.Add(listPattern.OpenBracketToken, list.LengthSymbol, list.NarrowedType);
-               add.Add(listPattern.OpenBracketToken, list.IndexerSymbol, list.NarrowedType);
+               add.Add(ImplicitCallShapes.ListPattern, listPattern.OpenBracketToken, list.LengthSymbol, list.NarrowedType);
+               add.Add(ImplicitCallShapes.ListPattern, listPattern.OpenBracketToken, list.IndexerSymbol, list.NarrowedType);
             }
 
             foreach (var slicePattern in listPattern.Patterns.OfType<SlicePatternSyntax>())
             {
                if (model.GetOperation(slicePattern, cancellationToken) is ISlicePatternOperation slice)
-                  add.Add(slicePattern.DotDotToken, slice.SliceSymbol, slice.InputType);
+                  add.Add(ImplicitCallShapes.ListPattern, slicePattern.DotDotToken, slice.SliceSymbol, slice.InputType);
             }
 
             break;
@@ -554,7 +560,7 @@ internal static class ImplicitCalls
             // Code that names Invoke calls it explicitly, and find-references reports the name.
             if (model.GetSymbolInfo(invocation, cancellationToken).Symbol is IMethodSymbol { MethodKind: MethodKind.DelegateInvoke } invoke
                && model.GetSymbolInfo(invocation.Expression, cancellationToken).Symbol is not IMethodSymbol { MethodKind: MethodKind.DelegateInvoke })
-               add.Add(invocation.ArgumentList.OpenParenToken, invoke);
+               add.Add(ImplicitCallShapes.DelegateInvoke, invocation.ArgumentList.OpenParenToken, invoke);
 
             if ((shapes & ImplicitCallShapes.CollectionExpression) != 0)
                AddParamsCollectionCalls(model, node, add, cancellationToken);
@@ -585,7 +591,7 @@ internal static class ImplicitCalls
          case RecursivePatternSyntax or ParenthesizedVariableDesignationSyntax:
             // A positional pattern sits at the parentheses that deconstruct.
             if (model.GetOperation(node, cancellationToken) is IRecursivePatternOperation { DeconstructSymbol: IMethodSymbol deconstruct } recursive)
-               add.Add(node is RecursivePatternSyntax { PositionalPatternClause: { } clause } ? clause : node, deconstruct, recursive.NarrowedType);
+               add.Add(ImplicitCallShapes.PositionalPattern, node is RecursivePatternSyntax { PositionalPatternClause: { } clause } ? clause : node, deconstruct, recursive.NarrowedType);
 
             break;
          case AssignmentExpressionSyntax { Left: TupleExpressionSyntax or DeclarationExpressionSyntax } assignment:
@@ -618,17 +624,17 @@ internal static class ImplicitCalls
 
       var awaiter = getAwaiter.ReturnType;
       if (includeGetAwaiter)
-         add.Add(site, getAwaiter, getAwaiter.ReceiverType);
+         add.Add(ImplicitCallShapes.Await, site, getAwaiter, getAwaiter.ReceiverType);
 
-      add.Add(site, info.IsCompletedProperty, awaiter);
-      add.Add(site, info.GetResultMethod, awaiter);
+      add.Add(ImplicitCallShapes.Await, site, info.IsCompletedProperty, awaiter);
+      add.Add(ImplicitCallShapes.Await, site, info.GetResultMethod, awaiter);
 
       var compilation = model.Compilation;
       var (contract, name) = IsCriticalAwaiter(compilation, awaiter)
          ? (compilation.GetTypeByMetadataName(CriticalNotifyCompletion), "UnsafeOnCompleted")
          : (compilation.GetTypeByMetadataName("System.Runtime.CompilerServices.INotifyCompletion"), "OnCompleted");
       if (contract is not null && compilation.ClassifyCommonConversion(awaiter, contract).IsImplicit)
-         add.Add(site, contract.GetMembers(name).FirstOrDefault(), awaiter);
+         add.Add(ImplicitCallShapes.Await, site, contract.GetMembers(name).FirstOrDefault(), awaiter);
    }
 
    private const string CriticalNotifyCompletion = "System.Runtime.CompilerServices.ICriticalNotifyCompletion";
@@ -649,22 +655,22 @@ internal static class ImplicitCalls
       var loopsByIndex = model.GetTypeInfo(forEach.Expression).Type is IArrayTypeSymbol or { SpecialType: SpecialType.System_String };
       if (forEach.AwaitKeyword.IsKind(SyntaxKind.AwaitKeyword))
       {
-         add.Add(forEach.AwaitKeyword, info.GetEnumeratorMethod, model.GetTypeInfo(forEach.Expression).Type);
-         add.Add(forEach.AwaitKeyword, info.MoveNextMethod, enumerator);
-         add.Add(forEach.AwaitKeyword, info.DisposeMethod, enumerator);
+         add.Add(ImplicitCallShapes.AsyncForEach, forEach.AwaitKeyword, info.GetEnumeratorMethod, model.GetTypeInfo(forEach.Expression).Type);
+         add.Add(ImplicitCallShapes.AsyncForEach, forEach.AwaitKeyword, info.MoveNextMethod, enumerator);
+         add.Add(ImplicitCallShapes.AsyncForEach, forEach.AwaitKeyword, info.DisposeMethod, enumerator);
          AddAwaiterCalls(model, info.MoveNextAwaitableInfo, forEach.AwaitKeyword, includeGetAwaiter: true, add);
          AddAwaiterCalls(model, info.DisposeAwaitableInfo, forEach.AwaitKeyword, includeGetAwaiter: true, add);
       }
       else if (!loopsByIndex)
       {
-         add.Add(forEach.ForEachKeyword, info.DisposeMethod, enumerator);
+         add.Add(ImplicitCallShapes.ForEachDispose, forEach.ForEachKeyword, info.DisposeMethod, enumerator);
       }
 
       switch (forEach)
       {
          case ForEachStatementSyntax single:
-            add.Add(single.Identifier, info.ElementConversion.MethodSymbol);
-            add.Add(single.Identifier, info.CurrentConversion.MethodSymbol);
+            add.Add(ImplicitCallShapes.Conversion, single.Identifier, info.ElementConversion.MethodSymbol);
+            add.Add(ImplicitCallShapes.Conversion, single.Identifier, info.CurrentConversion.MethodSymbol);
             if (info.ElementConversion.MethodSymbol is null
                && info.ElementType is { } element
                && model.GetDeclaredSymbol(single) is ILocalSymbol { Type: var variable })
@@ -699,7 +705,7 @@ internal static class ImplicitCalls
          _ => (null, null),
       };
       if (method is { IsStatic: false })
-         add.Add(operatorToken, method, target?.Type);
+         add.Add(ImplicitCallShapes.CompoundAssignment, operatorToken, method, target?.Type);
    }
 
    /// <summary>
@@ -736,14 +742,14 @@ internal static class ImplicitCalls
       if (model.GetTypeInfo(spread.Expression, cancellationToken).Type is not { } operand || operand is IArrayTypeSymbol)
          return [];
 
-      add.Add(spread.OperatorToken, FindLengthOrCount(model, spread.SpanStart, operand), operand);
+      add.Add(ImplicitCallShapes.Spread, spread.OperatorToken, FindLengthOrCount(model, spread.SpanStart, operand), operand);
       if (BindSpreadEnumeration(model, spread) is { } info)
       {
          var enumerator = info.GetEnumeratorMethod?.ReturnType;
-         add.Add(spread.OperatorToken, info.GetEnumeratorMethod, operand);
-         add.Add(spread.OperatorToken, info.MoveNextMethod, enumerator);
-         add.Add(spread.OperatorToken, info.CurrentProperty, enumerator);
-         add.Add(spread.OperatorToken, info.DisposeMethod, enumerator);
+         add.Add(ImplicitCallShapes.Spread, spread.OperatorToken, info.GetEnumeratorMethod, operand);
+         add.Add(ImplicitCallShapes.Spread, spread.OperatorToken, info.MoveNextMethod, enumerator);
+         add.Add(ImplicitCallShapes.Spread, spread.OperatorToken, info.CurrentProperty, enumerator);
+         add.Add(ImplicitCallShapes.Spread, spread.OperatorToken, info.DisposeMethod, enumerator);
       }
 
       return [.. add.Sites];
@@ -831,11 +837,11 @@ internal static class ImplicitCalls
       {
          var info = statement is UsingStatementSyntax @using ? model.GetAwaitExpressionInfo(@using) : model.GetAwaitExpressionInfo((LocalDeclarationStatementSyntax)statement);
          AddAwaiterCalls(model, info, awaitKeyword, includeGetAwaiter: true, add);
-         AddDisposeCalls(model, statement, awaitKeyword, resources, disposeCalls, add, cancellationToken);
+         AddDisposeCalls(model, statement, awaitKeyword, ImplicitCallShapes.AsyncUsing, resources, disposeCalls, add, cancellationToken);
       }
       else
       {
-         AddDisposeCalls(model, statement, usingKeyword, resources, disposeCalls, add, cancellationToken, onTypeParameters: true);
+         AddDisposeCalls(model, statement, usingKeyword, ImplicitCallShapes.TypeParameterUsing, resources, disposeCalls, add, cancellationToken, onTypeParameters: true);
       }
    }
 
@@ -850,6 +856,7 @@ internal static class ImplicitCalls
       SemanticModel model,
       SyntaxNode statement,
       SyntaxToken site,
+      ImplicitCallShapes shape,
       IReadOnlyList<SyntaxNode?> resources,
       Dictionary<SyntaxNode, List<IInvocationOperation>> disposeCalls,
       CallSites add,
@@ -879,7 +886,7 @@ internal static class ImplicitCalls
       {
          var receiver = GetReceiverType(invocation.Instance);
          if (!onTypeParameters || receiver is ITypeParameterSymbol)
-            add.Add(site, invocation.TargetMethod, receiver);
+            add.Add(shape, site, invocation.TargetMethod, receiver);
       }
    }
 
@@ -937,19 +944,19 @@ internal static class ImplicitCalls
       {
          case FromClauseSyntax from:
             if (from.Type is { } fromType)
-               add.Add(fromType, info.CastInfo.Symbol);
-            add.Add(from.FromKeyword, info.OperationInfo.Symbol, GetQueryReceiver(model, from, cancellationToken));
+               add.Add(ImplicitCallShapes.Query, fromType, info.CastInfo.Symbol);
+            add.Add(ImplicitCallShapes.Query, from.FromKeyword, info.OperationInfo.Symbol, GetQueryReceiver(model, from, cancellationToken));
             break;
          case JoinClauseSyntax join:
             if (join.Type is { } joinType)
-               add.Add(joinType, info.CastInfo.Symbol);
-            add.Add(join.JoinKeyword, info.OperationInfo.Symbol, GetQueryReceiver(model, join, cancellationToken));
+               add.Add(ImplicitCallShapes.Query, joinType, info.CastInfo.Symbol);
+            add.Add(ImplicitCallShapes.Query, join.JoinKeyword, info.OperationInfo.Symbol, GetQueryReceiver(model, join, cancellationToken));
             break;
          case LetClauseSyntax let:
-            add.Add(let.LetKeyword, info.OperationInfo.Symbol, GetQueryReceiver(model, let, cancellationToken));
+            add.Add(ImplicitCallShapes.Query, let.LetKeyword, info.OperationInfo.Symbol, GetQueryReceiver(model, let, cancellationToken));
             break;
          case WhereClauseSyntax where:
-            add.Add(where.WhereKeyword, info.OperationInfo.Symbol, GetQueryReceiver(model, where, cancellationToken));
+            add.Add(ImplicitCallShapes.Query, where.WhereKeyword, info.OperationInfo.Symbol, GetQueryReceiver(model, where, cancellationToken));
             break;
          case OrderByClauseSyntax:
             // Each ordering of the clause calls its own method.
@@ -984,9 +991,9 @@ internal static class ImplicitCalls
       if (creation is not IInterpolatedStringHandlerCreationOperation handler)
          return;
 
-      add.Add(handler.Syntax, (handler.HandlerCreation as IObjectCreationOperation)?.Constructor);
+      add.Add(ImplicitCallShapes.InterpolatedStringHandler, handler.Syntax, (handler.HandlerCreation as IObjectCreationOperation)?.Constructor);
       foreach (var append in interpolatedString.Parts.OfType<IInterpolatedStringAppendOperation>())
-         add.Add(append.Syntax, (append.AppendCall as IInvocationOperation)?.TargetMethod);
+         add.Add(ImplicitCallShapes.InterpolatedStringHandler, append.Syntax, (append.AppendCall as IInvocationOperation)?.TargetMethod, handler.HandlerCreation.Type);
    }
 
    /// <summary>
@@ -1026,7 +1033,7 @@ internal static class ImplicitCalls
    private static void AddDeconstructionConversions(SemanticModel model, DeconstructionInfo info, SyntaxNode target, ITypeSymbol? source, CallSites add)
    {
       var site = target is DeclarationExpressionSyntax { Designation: SingleVariableDesignationSyntax designation } ? designation : target;
-      add.Add(site, info.Conversion?.MethodSymbol);
+      add.Add(ImplicitCallShapes.Conversion, site, info.Conversion?.MethodSymbol);
       if (info.Conversion is { MethodSymbol: null, IsIdentity: false }
          && source is not null
          && target is ExpressionSyntax expression
@@ -1056,20 +1063,20 @@ internal static class ImplicitCalls
       switch (operation)
       {
          case IConversionOperation { OperatorMethod: { } conversion } converted when !IsInCast(converted):
-            add.Add(converted.Syntax, conversion);
+            add.Add(ImplicitCallShapes.Conversion, converted.Syntax, conversion);
             break;
          case IConversionOperation { OperatorMethod: null, Operand.Type: { } source, Type: { } destination } converted:
             AddTupleElementConversions(compilation, source, destination, converted.Syntax, add);
             break;
          case IUnaryOperation { OperatorKind: UnaryOperatorKind.True or UnaryOperatorKind.False, OperatorMethod: { } test } unary:
-            add.Add(unary.Syntax, test);
+            add.Add(ImplicitCallShapes.TrueOrFalse, unary.Syntax, test);
             break;
          case IBinaryOperation { OperatorKind: BinaryOperatorKind.ConditionalAnd or BinaryOperatorKind.ConditionalOr, OperatorMethod: { } logical, Syntax: BinaryExpressionSyntax binary } shortCircuit:
-            add.Add(binary.OperatorToken, GetShortCircuitTest(logical, shortCircuit.OperatorKind));
+            add.Add(ImplicitCallShapes.TrueOrFalse, binary.OperatorToken, GetShortCircuitTest(logical, shortCircuit.OperatorKind));
             break;
          case ICompoundAssignmentOperation compound:
-            add.Add(compound.Target.Syntax, compound.InConversion.MethodSymbol);
-            add.Add(compound.Target.Syntax, compound.OutConversion.MethodSymbol);
+            add.Add(ImplicitCallShapes.Conversion, compound.Target.Syntax, compound.InConversion.MethodSymbol);
+            add.Add(ImplicitCallShapes.Conversion, compound.Target.Syntax, compound.OutConversion.MethodSymbol);
             break;
          case ISpreadOperation { Syntax: SpreadElementSyntax syntax } spread:
             AddSpreadConversions(model, spread, syntax.OperatorToken, add);
@@ -1090,7 +1097,7 @@ internal static class ImplicitCalls
       var conversion = spread.ElementConversion;
       if (conversion.MethodSymbol is { } method)
       {
-         add.Add(site, method);
+         add.Add(ImplicitCallShapes.Conversion, site, method);
          return;
       }
 
@@ -1166,7 +1173,7 @@ internal static class ImplicitCalls
       foreach (var (element, target) in from.TupleElements.Zip(to.TupleElements))
       {
          if (compilation.ClassifyCommonConversion(element.Type, target.Type).MethodSymbol is { } conversion)
-            add.Add(site, conversion);
+            add.Add(ImplicitCallShapes.Conversion, site, conversion);
          else
             AddTupleElementConversions(compilation, element.Type, target.Type, site, add);
       }
@@ -1220,12 +1227,13 @@ internal static class ImplicitCalls
             is not IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator } comparer)
             return;
 
-         add.Add(binary.OperatorToken, comparer);
+         add.Add(ImplicitCallShapes.TupleEquality, binary.OperatorToken, comparer);
          if (comparer.ReturnType.SpecialType == SpecialType.System_Boolean)
             return;
 
          var toBool = model.Compilation.ClassifyCommonConversion(comparer.ReturnType, model.Compilation.GetSpecialType(SpecialType.System_Boolean));
          add.Add(
+            ImplicitCallShapes.TupleEquality,
             binary.OperatorToken,
             toBool.IsImplicit
                ? toBool.MethodSymbol
@@ -1337,7 +1345,7 @@ internal static class ImplicitCalls
          if (argument is not { ArgumentKind: ArgumentKind.ParamCollection, Value: ICollectionExpressionOperation collection })
             continue;
 
-         add.Add(site, collection.ConstructMethod);
+         add.Add(ImplicitCallShapes.CollectionExpression, site, collection.ConstructMethod);
          AddCollectionAddCalls(model, collection, add);
       }
    }
@@ -1485,7 +1493,7 @@ internal static class ImplicitCalls
          ? [.. elements.Select(element => BindCollectionAdd(model, element.Position, type, element.Value))]
          : BindCollectionAddsInPlace(model, collection, type, [.. elements.Select(element => element.Value)]);
       for (var index = 0; index < elements.Count; index++)
-         add.Add(elements[index].Site, methods[index], type);
+         add.Add(ImplicitCallShapes.CollectionExpression, elements[index].Site, methods[index], type);
    }
 
    /// <summary>
@@ -1768,16 +1776,16 @@ internal static class ImplicitCalls
          return;
 
       var isGeneric = builder.Arity == 1;
-      add.Add(asyncKeyword, FindBuilderMember(builder, "Create", member => member is IMethodSymbol { IsStatic: true, Parameters: [], IsGenericMethod: false, RefKind: RefKind.None } create
+      add.Add(ImplicitCallShapes.AsyncMethodBuilder, asyncKeyword, FindBuilderMember(builder, "Create", member => member is IMethodSymbol { IsStatic: true, Parameters: [], IsGenericMethod: false, RefKind: RefKind.None } create
          && SymbolEqualityComparer.Default.Equals(create.ReturnType, builder.OriginalDefinition)));
-      add.Add(asyncKeyword, FindBuilderMember(builder, "Task", member => member is IPropertySymbol { IsStatic: false, Parameters: [] }), builder);
-      add.Add(asyncKeyword, FindBuilderMember(builder, "Start", member => IsBuilderMethod(member, arity: 1, RefKind.Ref)), builder);
-      add.Add(asyncKeyword, FindBuilderMember(builder, "SetResult", member => isGeneric
+      add.Add(ImplicitCallShapes.AsyncMethodBuilder, asyncKeyword, FindBuilderMember(builder, "Task", member => member is IPropertySymbol { IsStatic: false, Parameters: [] }), builder);
+      add.Add(ImplicitCallShapes.AsyncMethodBuilder, asyncKeyword, FindBuilderMember(builder, "Start", member => IsBuilderMethod(member, arity: 1, RefKind.Ref)), builder);
+      add.Add(ImplicitCallShapes.AsyncMethodBuilder, asyncKeyword, FindBuilderMember(builder, "SetResult", member => isGeneric
          ? IsBuilderMethod(member, arity: 0, RefKind.None) && member is IMethodSymbol { Parameters: [{ Type: ITypeParameterSymbol { TypeParameterKind: TypeParameterKind.Type, Ordinal: 0 } }] }
          : IsBuilderMethod(member, arity: 0)), builder);
-      add.Add(asyncKeyword, FindBuilderMember(builder, "SetException", member => IsBuilderMethod(member, arity: 0, RefKind.None)
+      add.Add(ImplicitCallShapes.AsyncMethodBuilder, asyncKeyword, FindBuilderMember(builder, "SetException", member => IsBuilderMethod(member, arity: 0, RefKind.None)
          && member is IMethodSymbol { Parameters: [{ Type: { Name: "Exception", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } }] }), builder);
-      add.Add(asyncKeyword, FindBuilderMember(builder, "SetStateMachine", member => IsBuilderMethod(member, arity: 0, RefKind.None)
+      add.Add(ImplicitCallShapes.AsyncMethodBuilder, asyncKeyword, FindBuilderMember(builder, "SetStateMachine", member => IsBuilderMethod(member, arity: 0, RefKind.None)
          && member is IMethodSymbol { Parameters: [{ Type: { Name: "IAsyncStateMachine", ContainingNamespace: { Name: "CompilerServices" } } }] }), builder);
 
       var awaitOnCompleted = FindBuilderMember(builder, "AwaitOnCompleted", member => IsBuilderMethod(member, arity: 2, RefKind.Ref, RefKind.Ref));
@@ -1786,12 +1794,12 @@ internal static class ImplicitCalls
       {
          if (info.IsDynamic)
          {
-            add.Add(awaitKeyword, awaitOnCompleted, builder);
-            add.Add(awaitKeyword, awaitUnsafeOnCompleted, builder);
+            add.Add(ImplicitCallShapes.AsyncMethodBuilder, awaitKeyword, awaitOnCompleted, builder);
+            add.Add(ImplicitCallShapes.AsyncMethodBuilder, awaitKeyword, awaitUnsafeOnCompleted, builder);
          }
          else if (info.GetAwaiterMethod is { ReturnType: var awaiter })
          {
-            add.Add(awaitKeyword, IsCriticalAwaiter(model.Compilation, awaiter) ? awaitUnsafeOnCompleted : awaitOnCompleted, builder);
+            add.Add(ImplicitCallShapes.AsyncMethodBuilder, awaitKeyword, IsCriticalAwaiter(model.Compilation, awaiter) ? awaitUnsafeOnCompleted : awaitOnCompleted, builder);
          }
       }
    }

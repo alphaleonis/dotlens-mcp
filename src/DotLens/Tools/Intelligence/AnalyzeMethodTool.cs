@@ -24,7 +24,7 @@ public class AnalyzeMethodTool
    [McpServerTool(Name = "analyze_method", ReadOnly = true, OpenWorld = false)]
    [Description("""
       Get comprehensive method analysis in ONE CALL: signature + callers + outgoing calls + location.
-      Outgoing calls are the explicit ones that get_outgoing_calls lists.
+      Outgoing calls are those that get_outgoing_calls lists, one entry per call, with its kind.
       """)]
    public async Task<ToolResult<AnalyzeMethodResponse>> AnalyzeMethodAsync(
       [Description("Method to analyze.")] SymbolLookup target,
@@ -125,26 +125,26 @@ public class AnalyzeMethodTool
       CancellationToken cancellationToken)
    {
       var solution = _workspaceManager.EnsureSolutionLoaded();
-      var (totalCount, rawCalls) = await IntelligenceHelpers.GetOutgoingCallsWithLocationsAsync(
-         method, solution, maxOutgoingCalls, cancellationToken);
+      var allCalls = await OutgoingCalls.FindAsync(method, solution, cancellationToken);
 
       if (verbosity == ToolResultVerbosity.Summary)
       {
-         return (totalCount, null);
+         return (allCalls.Count, null);
       }
 
       var calls = new List<OutgoingCallInfo>();
-      foreach (var call in rawCalls)
+      foreach (var call in allCalls.Take(maxOutgoingCalls))
       {
          calls.Add(new OutgoingCallInfo
          {
             Symbol = await RoslynHelpers.CreateSymbolResponseAsync(
-               call.Symbol, verbosity, solution, _workspaceManager.SolutionPath, _workspaceManager.UseAbsolutePaths, cancellationToken),
-            CallSite = call.CallSite.ToSymbolLocation(_workspaceManager.FormatPath)
+               call.Callee, verbosity, solution, _workspaceManager.SolutionPath, _workspaceManager.UseAbsolutePaths, cancellationToken),
+            CallSite = call.Location.GetLineSpan().ToSymbolLocation(_workspaceManager.FormatPath),
+            Kind = call.Kind
          });
       }
 
-      return (totalCount, calls);
+      return (allCalls.Count, calls);
    }
 }
 
@@ -173,7 +173,7 @@ public record AnalyzeMethodResponse
    [Description("Total outgoing call count (useful when OutgoingCalls list is truncated or null in Summary mode).")]
    public int? OutgoingCallCount { get; init; }
 
-   [Description("Methods, properties, and constructors called by this method. Null when verbosity is Summary.")]
+   [Description("Each call that this method makes, with its site and kind, in source order. Null when verbosity is Summary.")]
    public IReadOnlyList<OutgoingCallInfo>? OutgoingCalls { get; init; }
 }
 
@@ -187,6 +187,9 @@ public record OutgoingCallInfo
 
    [Description("Location within the calling method where the call is made.")]
    public required SymbolLocation CallSite { get; init; }
+
+   [Description("How the method makes the call.")]
+   public required OutgoingCallKind Kind { get; init; }
 }
 
 /// <summary>

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- `get_outgoing_calls` and `analyze_method` list the calls of the method, its lambdas and local functions included: property reads without a qualifier or through `?.`, constructor initializers, and the calls the compiler inserts for `foreach`, `using`, `await`, deconstruction, patterns, operators, conversions, collection expressions and initializers, spreads, queries, interpolated string handlers and async method builders. A call that does not name its callee is listed under each member declared in the solution that it can run: the implementation or override to which each type that its receiver's value can have dispatches it. A call that names its callee is listed under the member it binds to. Each call in `analyze_method` has a `kind`, and `get_outgoing_calls` lists each callee as a `symbol` with its `callKinds`.
 - The default `DOTLENS_TimeoutSeconds` is 60 seconds, up from 30, so `find_unused_code` on a large project finishes on a cold workspace.
 
 ### Fixed

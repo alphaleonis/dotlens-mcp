@@ -1,0 +1,1444 @@
+using DotLens.Infrastructure;
+using DotLens.Infrastructure.Results;
+using DotLens.Infrastructure.SymbolLookup;
+using DotLens.Tools.Intelligence;
+using DotLens.Tools.Shared;
+using FakeItEasy;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.Text;
+using Xunit;
+
+namespace DotLens.Tests.Integration;
+
+/// <summary>
+/// Covers the calls that get_outgoing_calls and analyze_method list for a method, with their kinds, on a project with
+/// two targets.
+/// </summary>
+public class OutgoingCallsParityTests : IClassFixture<ReferenceSearchFixtureWorkspace>
+{
+   private const string Fixture = "OutgoingCallsParity.cs";
+
+   private readonly ReferenceSearchFixtureWorkspace _fixture;
+
+   public OutgoingCallsParityTests(ReferenceSearchFixtureWorkspace fixture)
+   {
+      _fixture = fixture;
+   }
+
+   private static CancellationToken CT => TestContext.Current.CancellationToken;
+
+   /// <summary>
+   /// The calls of each fixture method, by the name or position that the tests look it up with, each as the callee's
+   /// type and name, the site's line and column, and the kind.
+   /// </summary>
+   private static readonly Dictionary<string, (string Callee, int Line, int Column, OutgoingCallKind Kind)[]> ExpectedCalls = new()
+   {
+      ["ParityUses.Loop"] =
+      [
+         ("ParitySequence.GetEnumerator", 296, 7, OutgoingCallKind.ForEach),
+         ("ParityEnumerator.MoveNext", 296, 7, OutgoingCallKind.ForEach),
+         ("ParityEnumerator.Current", 296, 7, OutgoingCallKind.ForEach),
+         ("ParityEnumerator.Dispose", 296, 7, OutgoingCallKind.ForEach),
+      ],
+      ["ParityUses.Await"] =
+      [
+         ("ParityAwaitable.GetAwaiter", 301, 70, OutgoingCallKind.Await),
+         ("ParityAwaiter.IsCompleted", 301, 70, OutgoingCallKind.Await),
+         ("ParityAwaiter.GetResult", 301, 70, OutgoingCallKind.Await),
+         ("ParityAwaiter.OnCompleted", 301, 70, OutgoingCallKind.Await),
+      ],
+      ["ParityUses.AsyncLoop"] =
+      [
+         ("ParityAsyncEnumerator.Current", 306, 7, OutgoingCallKind.ForEach),
+         ("ParityAsyncSequence.GetAsyncEnumerator", 306, 7, OutgoingCallKind.ForEach),
+         ("ParityAsyncEnumerator.MoveNextAsync", 306, 7, OutgoingCallKind.ForEach),
+         ("ParityAsyncEnumerator.DisposeAsync", 306, 7, OutgoingCallKind.ForEach),
+         ("ParityStep.GetAwaiter", 306, 7, OutgoingCallKind.Await),
+         ("ParityStepAwaiter.IsCompleted", 306, 7, OutgoingCallKind.Await),
+         ("ParityStepAwaiter.GetResult", 306, 7, OutgoingCallKind.Await),
+         ("ParityStepAwaiter.OnCompleted", 306, 7, OutgoingCallKind.Await),
+      ],
+      ["ParityUses.AsyncRelease"] =
+      [
+         ("ParityAsyncResource.DisposeAsync", 313, 7, OutgoingCallKind.Using),
+      ],
+      ["ParityUses.Release"] =
+      [
+         ("ParityResource.Dispose", 320, 7, OutgoingCallKind.Using),
+      ],
+      ["ParityUses.GenericRelease"] =
+      [
+         ("ParityResource.Dispose", 328, 7, OutgoingCallKind.Using),
+      ],
+      ["ParityUses.Query"] =
+      [
+         ("ParityQuery.Where", 333, 79, OutgoingCallKind.Query),
+         ("ParityQuery.Select", 333, 94, OutgoingCallKind.Query),
+      ],
+      ["ParityUses.Interpolate"] =
+      [
+         ("ParityLog.Write", 335, 59, OutgoingCallKind.Explicit),
+         ("ParityHandler..ctor", 335, 65, OutgoingCallKind.InterpolatedStringHandler),
+         ("ParityHandler.AppendLiteral", 335, 67, OutgoingCallKind.InterpolatedStringHandler),
+         ("ParityHandler.AppendFormatted", 335, 73, OutgoingCallKind.InterpolatedStringHandler),
+      ],
+      ["ParityUses.Pin"] =
+      [
+         ("ParityPinned.GetPinnableReference", 339, 29, OutgoingCallKind.Fixed),
+      ],
+      ["ParityUses.IndexAndRange"] =
+      [
+         ("ParitySliced.this[]", 347, 24, OutgoingCallKind.Explicit),
+         ("ParitySliced.Length", 347, 24, OutgoingCallKind.IndexOrRange),
+         ("ParitySliced.Length", 348, 24, OutgoingCallKind.IndexOrRange),
+         ("ParitySliced.Slice", 348, 24, OutgoingCallKind.IndexOrRange),
+         ("ParitySliced.this[]", 349, 25, OutgoingCallKind.Explicit),
+      ],
+      ["ParityUses.ListPattern"] =
+      [
+         ("ParityListed.Count", 352, 65, OutgoingCallKind.ListPattern),
+         ("ParityListed.this[]", 352, 65, OutgoingCallKind.ListPattern),
+         ("ParityListed.Slice", 352, 69, OutgoingCallKind.ListPattern),
+         ("ParityListed.this[]", 352, 89, OutgoingCallKind.Explicit),
+      ],
+      ["ParityUses.Callback"] =
+      [
+         ("ParityCallback.Invoke", 354, 67, OutgoingCallKind.DelegateInvoke),
+      ],
+      ["ParityUses.Convert"] =
+      [
+         ("ParityValue.op_Implicit", 358, 27, OutgoingCallKind.Conversion),
+         ("ParityValue.op_Explicit", 359, 14, OutgoingCallKind.Conversion),
+      ],
+      ["ParityUses.Operators"] =
+      [
+         ("ParityValue.op_UnaryNegation", 362, 80, OutgoingCallKind.Operator),
+         ("ParityValue.op_Addition", 362, 87, OutgoingCallKind.Operator),
+      ],
+      ["ParityUses.Condition"] =
+      [
+         ("ParityCondition.op_True", 364, 80, OutgoingCallKind.TrueOrFalse),
+         ("ParityCondition.op_BitwiseAnd", 364, 85, OutgoingCallKind.Operator),
+         ("ParityCondition.op_False", 364, 85, OutgoingCallKind.TrueOrFalse),
+      ],
+      ["ParityUses.TupleEquals"] =
+      [
+         ("ParityPoint.op_Equality", 366, 85, OutgoingCallKind.TupleEquality),
+      ],
+      ["ParityUses.Collect"] =
+      [
+         ("ParityBag..ctor", 368, 41, OutgoingCallKind.CollectionExpression),
+         ("ParityBag.Add", 368, 42, OutgoingCallKind.CollectionExpression),
+         ("ParityBag.Add", 368, 45, OutgoingCallKind.CollectionExpression),
+      ],
+      ["ParityUses.Initialize"] =
+      [
+         ("ParityBag..ctor", 370, 48, OutgoingCallKind.Explicit),
+         ("ParityBag.Add", 370, 60, OutgoingCallKind.CollectionInitializer),
+         ("ParityBag.Add", 370, 63, OutgoingCallKind.CollectionInitializer),
+      ],
+      ["ParityUses.Params"] =
+      [
+         ("ParityUses.Gather", 372, 35, OutgoingCallKind.Explicit),
+         ("ParityBag..ctor", 372, 41, OutgoingCallKind.CollectionExpression),
+         ("ParityBag.Add", 372, 42, OutgoingCallKind.CollectionExpression),
+         ("ParityBag.Add", 372, 45, OutgoingCallKind.CollectionExpression),
+      ],
+      ["ParityUses.Spread"] =
+      [
+         ("ParitySpreadSource.Count", 378, 62, OutgoingCallKind.Spread),
+         ("ParitySpreadSource.GetEnumerator", 378, 62, OutgoingCallKind.Spread),
+         ("ParitySpreadEnumerator.MoveNext", 378, 62, OutgoingCallKind.Spread),
+         ("ParitySpreadEnumerator.Current", 378, 62, OutgoingCallKind.Spread),
+      ],
+      ["ParityUses.Built"] =
+      [
+         ("ParityTaskBuilder.Create", 380, 18, OutgoingCallKind.AsyncMethodBuilder),
+         ("ParityTaskBuilder.Task", 380, 18, OutgoingCallKind.AsyncMethodBuilder),
+         ("ParityTaskBuilder.Start", 380, 18, OutgoingCallKind.AsyncMethodBuilder),
+         ("ParityTaskBuilder.SetResult", 380, 18, OutgoingCallKind.AsyncMethodBuilder),
+         ("ParityTaskBuilder.SetException", 380, 18, OutgoingCallKind.AsyncMethodBuilder),
+         ("ParityTaskBuilder.SetStateMachine", 380, 18, OutgoingCallKind.AsyncMethodBuilder),
+         ("ParityAwaitable.GetAwaiter", 382, 7, OutgoingCallKind.Await),
+         ("ParityTaskBuilder.AwaitOnCompleted", 382, 7, OutgoingCallKind.AsyncMethodBuilder),
+         ("ParityAwaiter.IsCompleted", 382, 7, OutgoingCallKind.Await),
+         ("ParityAwaiter.GetResult", 382, 7, OutgoingCallKind.Await),
+         ("ParityAwaiter.OnCompleted", 382, 7, OutgoingCallKind.Await),
+         ("ParityAwaitable..ctor", 382, 17, OutgoingCallKind.Explicit),
+      ],
+      ["ParityUses.Accumulate"] =
+      [
+         ("ParityCounter.op_AdditionAssignment", 387, 15, OutgoingCallKind.CompoundAssignment),
+         ("ParityCounter.op_IncrementAssignment", 388, 14, OutgoingCallKind.CompoundAssignment),
+      ],
+      ["ParityUses.Positional"] =
+      [
+         ("ParityPair.Deconstruct", 391, 70, OutgoingCallKind.PositionalPattern),
+      ],
+      ["ParityUses.Deconstruct"] =
+      [
+         ("ParityPair.Deconstruct", 395, 7, OutgoingCallKind.Deconstruction),
+      ],
+      ["ParityUses.With"] =
+      [
+         ("ParityRecord.Value", 399, 74, OutgoingCallKind.Explicit),
+      ],
+      ["ParityUses.Nested"] =
+      [
+         ("ParityDerived.Size", 403, 38, OutgoingCallKind.Explicit),
+         ("ParityUses.Local", 404, 23, OutgoingCallKind.Explicit),
+         ("ParityDerived.Read", 406, 30, OutgoingCallKind.Explicit),
+      ],
+      ["ParityUses.Mixed"] =
+      [
+         ("ParityPair.Deconstruct", 423, 12, OutgoingCallKind.Explicit),
+         ("ParityPair.Deconstruct", 424, 7, OutgoingCallKind.Deconstruction),
+         ("ParitySequence.GetEnumerator", 425, 7, OutgoingCallKind.ForEach),
+         ("ParityEnumerator.MoveNext", 425, 7, OutgoingCallKind.ForEach),
+         ("ParityEnumerator.Current", 425, 7, OutgoingCallKind.ForEach),
+         ("ParityEnumerator.Dispose", 425, 7, OutgoingCallKind.ForEach),
+         ("ParitySequence.GetEnumerator", 427, 40, OutgoingCallKind.Explicit),
+         ("ParityEnumerator.Current", 427, 56, OutgoingCallKind.Explicit),
+      ],
+      ["ParityDispatchUses.NoEnumerator"] =
+      [
+         ("ParityNoneItems.GetEnumerator", 537, 7, OutgoingCallKind.ForEach),
+      ],
+      ["ParityDispatchUses.OneEnumerator"] =
+      [
+         ("ParityOneItems.GetEnumerator", 544, 7, OutgoingCallKind.ForEach),
+         ("ParityOneCursor.MoveNext", 544, 7, OutgoingCallKind.ForEach),
+         ("ParityOneCursor.Current", 544, 7, OutgoingCallKind.ForEach),
+         ("ParityOneCursor.Dispose", 544, 7, OutgoingCallKind.ForEach),
+      ],
+      ["ParityDispatchUses.TwoEnumerators"] =
+      [
+         ("ParityTwoItems.GetEnumerator", 551, 7, OutgoingCallKind.ForEach),
+         ("ParityTwoCursor.MoveNext", 551, 7, OutgoingCallKind.ForEach),
+         ("ParityTwoCursor.Current", 551, 7, OutgoingCallKind.ForEach),
+         ("ParityTwoCursor.Dispose", 551, 7, OutgoingCallKind.ForEach),
+         ("ParityOtherTwoCursor.MoveNext", 551, 7, OutgoingCallKind.ForEach),
+         ("ParityOtherTwoCursor.Current", 551, 7, OutgoingCallKind.ForEach),
+         ("ParityOtherTwoCursor.Dispose", 551, 7, OutgoingCallKind.ForEach),
+      ],
+      ["ParityDispatchUses.Unsealed"] =
+      [
+         ("ParityBaseResource.Dispose", 558, 7, OutgoingCallKind.Using),
+         ("ParityDerivedResource.Dispose", 558, 7, OutgoingCallKind.Using),
+      ],
+      ["ParityDispatchUses.Derived"] =
+      [
+         ("ParityDerivedResource.Dispose", 565, 7, OutgoingCallKind.Using),
+      ],
+      ["ParityReachUses.SealedLoop"] =
+      [
+         ("ParityBaseCollection.GetEnumerator", 654, 7, OutgoingCallKind.ForEach),
+         ("ParitySequenceCursor.MoveNext", 654, 7, OutgoingCallKind.ForEach),
+         ("ParitySequenceCursor.Current", 654, 7, OutgoingCallKind.ForEach),
+      ],
+      ["ParityReachUses.SealedDeconstruct"] =
+      [
+         ("ParityBasePoint.Deconstruct", 661, 7, OutgoingCallKind.Deconstruction),
+      ],
+      ["ParityReachUses.LeafRelease"] =
+      [
+         ("ParityLeafHandle.Dispose", 667, 7, OutgoingCallKind.Using),
+      ],
+      ["ParityReachUses.MiddleRelease"] =
+      [
+         ("ParityMiddleHandle.Dispose", 674, 7, OutgoingCallKind.Using),
+         ("ParityLeafHandle.Dispose", 674, 7, OutgoingCallKind.Using),
+      ],
+      ["ParityReachUses.BaseRelease"] =
+      [
+         ("ParityBaseHandle.Dispose", 681, 7, OutgoingCallKind.Using),
+         ("ParityMiddleHandle.Dispose", 681, 7, OutgoingCallKind.Using),
+         ("ParityLeafHandle.Dispose", 681, 7, OutgoingCallKind.Using),
+         ("ParityOtherHandle.Dispose", 681, 7, OutgoingCallKind.Using),
+      ],
+      ["ParityDispatchUses.Sealed"] =
+      [
+         ("ParityBaseResource.Dispose", 572, 7, OutgoingCallKind.Using),
+      ],
+      ["ParityEdgeUses.DefaultDeconstruct"] =
+      [
+         ("IParityDefaultPair.Deconstruct", 829, 7, OutgoingCallKind.Deconstruction),
+         ("ParityOwnPair.Deconstruct", 829, 7, OutgoingCallKind.Deconstruction),
+         ("ParityReabstractPair.Deconstruct", 829, 7, OutgoingCallKind.Deconstruction),
+         ("IParityOverridePair.IParityDefaultPair.Deconstruct", 829, 7, OutgoingCallKind.Deconstruction),
+      ],
+      ["ParityEdgeUses.OverrideDeconstruct"] =
+      [
+         ("IParityOverridePair.IParityDefaultPair.Deconstruct", 835, 7, OutgoingCallKind.Deconstruction),
+      ],
+      ["ParityEdgeUses.SealedDeconstruct"] =
+      [
+         ("IParitySealedPair.Deconstruct", 841, 7, OutgoingCallKind.Deconstruction),
+      ],
+      ["ParityEdgeUses.ClassAndInterface"] =
+      [
+         ("ParityGuardDerived.Dispose", 848, 7, OutgoingCallKind.Using),
+      ],
+      ["ParityEdgeUses.StructAndInterface"] =
+      [
+         ("ParityGuardStruct.Dispose", 856, 7, OutgoingCallKind.Using),
+      ],
+      ["ParityEdgeUses.InterfaceOnly"] =
+      [
+         ("ParityGuardDerived.Dispose", 864, 7, OutgoingCallKind.Using),
+         ("ParityGuardOther.Dispose", 864, 7, OutgoingCallKind.Using),
+         ("ParityGuardStruct.Dispose", 864, 7, OutgoingCallKind.Using),
+      ],
+      ["ParityEdgeUses.StructRelease"] =
+      [
+         ("ParityGuardStruct.Dispose", 871, 7, OutgoingCallKind.Using),
+      ],
+      ["ParityEdgeUses.IntFeed"] =
+      [
+         ("ParityMultiFeed.IParityFeed<System.Int32>.GetEnumerator", 878, 7, OutgoingCallKind.ForEach),
+      ],
+      ["ParityEdgeUses.StringFeed"] =
+      [
+         ("ParityMultiFeed.IParityFeed<System.String>.GetEnumerator", 885, 7, OutgoingCallKind.ForEach),
+      ],
+      ["ParityEdgeUses.OpenInterpolate"] =
+      [
+         ("ParityOpenLog.Write", 890, 67, OutgoingCallKind.Explicit),
+         ("ParityOpenHandler..ctor", 890, 73, OutgoingCallKind.InterpolatedStringHandler),
+         ("ParityOpenHandler.AppendLiteral", 890, 75, OutgoingCallKind.InterpolatedStringHandler),
+         ("ParityOpenHandler.AppendFormatted", 890, 81, OutgoingCallKind.InterpolatedStringHandler),
+      ],
+      ["ParityDerived.Read"] =
+      [
+         ("ParityDerived.Size", 279, 25, OutgoingCallKind.Explicit),
+         ("ParityDerived.Next", 279, 33, OutgoingCallKind.Explicit),
+         ("ParityDerived.Size", 279, 39, OutgoingCallKind.Explicit),
+      ],
+      ["ParityDerived()"] =
+      [
+         ("ParityBase..ctor", 266, 9, OutgoingCallKind.Explicit),
+      ],
+      ["ParityDerived(int)"] =
+      [
+         ("ParityDerived..ctor", 271, 9, OutgoingCallKind.Explicit),
+      ],
+   };
+
+   /// <summary>
+   /// The fixture method that makes the calls of each shape that find_callers adds to those of find-references.
+   /// </summary>
+   private static readonly Dictionary<ImplicitCallShapes, string> MethodsByShape = new()
+   {
+      [ImplicitCallShapes.PositionalPattern] = "ParityUses.Positional",
+      [ImplicitCallShapes.Await] = "ParityUses.Await",
+      [ImplicitCallShapes.AsyncForEach] = "ParityUses.AsyncLoop",
+      [ImplicitCallShapes.ForEachDispose] = "ParityUses.Loop",
+      [ImplicitCallShapes.AsyncUsing] = "ParityUses.AsyncRelease",
+      [ImplicitCallShapes.Query] = "ParityUses.Query",
+      [ImplicitCallShapes.InterpolatedStringHandler] = "ParityUses.Interpolate",
+      [ImplicitCallShapes.Fixed] = "ParityUses.Pin",
+      [ImplicitCallShapes.IndexOrRange] = "ParityUses.IndexAndRange",
+      [ImplicitCallShapes.ListPattern] = "ParityUses.ListPattern",
+      [ImplicitCallShapes.DelegateInvoke] = "ParityUses.Callback",
+      [ImplicitCallShapes.Conversion] = "ParityUses.Convert",
+      [ImplicitCallShapes.TrueOrFalse] = "ParityUses.Condition",
+      [ImplicitCallShapes.TypeParameterUsing] = "ParityUses.GenericRelease",
+      [ImplicitCallShapes.TupleEquality] = "ParityUses.TupleEquals",
+      [ImplicitCallShapes.CollectionExpression] = "ParityUses.Collect",
+      [ImplicitCallShapes.AsyncMethodBuilder] = "ParityUses.Built",
+      [ImplicitCallShapes.CompoundAssignment] = "ParityUses.Accumulate",
+      [ImplicitCallShapes.Spread] = "ParityUses.Spread",
+   };
+
+   public static TheoryData<string> ParityMethods => [.. ExpectedCalls.Keys];
+
+   [Theory]
+   [MemberData(nameof(ParityMethods))]
+   public async Task AnalyzeMethod_FixtureMethod_ListsExactlyTheExpectedCallsAtSitesThatFindCallersReports(string method)
+   {
+      var lookup = Lookup(method);
+
+      var result = await new AnalyzeMethodTool(_fixture.Workspace, new SymbolLookupService(_fixture.Workspace))
+         .AnalyzeMethodAsync(lookup, IncludeCalls.Outgoing, maxOutgoingCalls: 100, cancellationToken: CT);
+
+      var calls = result.Data.OutgoingCalls ?? throw new InvalidOperationException("Compact verbosity lists outgoing calls");
+      Assert.Equivalent(ExpectedCalls[method], calls.Select(c => (Describe(c.Symbol), c.CallSite.Line, c.CallSite.Column, c.Kind)), strict: true);
+      Assert.Equal(ExpectedCalls[method].Length, result.Data.OutgoingCallCount);
+      Assert.All(calls, c => Assert.Equal(Fixture, c.CallSite.FilePath));
+      await AssertFindCallersListsEachCallAsync(lookup);
+   }
+
+   [Fact]
+   public void FixtureMethods_CoverEveryImplicitCallShape()
+   {
+      var shapes = Enum.GetValues<ImplicitCallShapes>().Where(shape => shape != ImplicitCallShapes.None).ToList();
+      Assert.NotEmpty(shapes);
+      foreach (var shape in shapes)
+      {
+         Assert.True(MethodsByShape.TryGetValue(shape, out var method), $"No fixture method makes the calls of {shape}");
+         Assert.Contains(OutgoingCalls.GetKind(shape), ExpectedCalls[method].Select(call => call.Kind));
+      }
+   }
+
+   [Fact]
+   public async Task GetOutgoingCalls_CallKinds_ListEachKindByWhichTheMethodCallsTheCallee()
+   {
+      var result = await GetOutgoingCallsAsync(new LookupByName { Name = "ParityUses.Mixed" });
+
+      Assert.Equal(
+         [
+            ("ParityPair.Deconstruct", Kinds(OutgoingCallKind.Explicit, OutgoingCallKind.Deconstruction)),
+            ("ParityEnumerator.Current", Kinds(OutgoingCallKind.Explicit, OutgoingCallKind.ForEach)),
+            ("ParityEnumerator.Dispose", Kinds(OutgoingCallKind.ForEach)),
+            ("ParityEnumerator.MoveNext", Kinds(OutgoingCallKind.ForEach)),
+            ("ParitySequence.GetEnumerator", Kinds(OutgoingCallKind.Explicit, OutgoingCallKind.ForEach)),
+         ],
+         Callees(result));
+      Assert.Equal(5, result.Data.OutgoingCallCount);
+   }
+
+   [Fact]
+   public async Task GetOutgoingCalls_CallKinds_ListOneKindForEachCompilerInsertedFamily()
+   {
+      var result = await GetOutgoingCallsAsync(new LookupByName { Name = "ParityUses.Built" });
+
+      Assert.Equal(
+         [
+            ("ParityTaskBuilder.Create", Kinds(OutgoingCallKind.AsyncMethodBuilder)),
+            ("ParityTaskBuilder.SetException", Kinds(OutgoingCallKind.AsyncMethodBuilder)),
+            ("ParityTaskBuilder.SetResult", Kinds(OutgoingCallKind.AsyncMethodBuilder)),
+            ("ParityTaskBuilder.SetStateMachine", Kinds(OutgoingCallKind.AsyncMethodBuilder)),
+            ("ParityTaskBuilder.Start", Kinds(OutgoingCallKind.AsyncMethodBuilder)),
+            ("ParityTaskBuilder.Task", Kinds(OutgoingCallKind.AsyncMethodBuilder)),
+            ("ParityAwaitable.GetAwaiter", Kinds(OutgoingCallKind.Await)),
+            ("ParityAwaiter.GetResult", Kinds(OutgoingCallKind.Await)),
+            ("ParityAwaiter.IsCompleted", Kinds(OutgoingCallKind.Await)),
+            ("ParityAwaiter.OnCompleted", Kinds(OutgoingCallKind.Await)),
+            ("ParityTaskBuilder.AwaitOnCompleted", Kinds(OutgoingCallKind.AsyncMethodBuilder)),
+            ("ParityAwaitable..ctor", Kinds(OutgoingCallKind.Explicit)),
+         ],
+         Callees(result));
+      Assert.Equal(12, result.Data.OutgoingCallCount);
+   }
+
+   /// <summary>
+   /// The method awaits a Task, loops over a List&lt;int&gt; and interpolates a string, whose framework members are no
+   /// calls to list.
+   /// </summary>
+   [Fact]
+   public async Task OutgoingCalls_LibraryCallees_ListOnlyTheLibraryCallsThatNameTheirCallee()
+   {
+      var lookup = new LookupByName { Name = "ParityUses.Library" };
+
+      var callees = await GetOutgoingCallsAsync(lookup);
+      var analysis = await new AnalyzeMethodTool(_fixture.Workspace, new SymbolLookupService(_fixture.Workspace))
+         .AnalyzeMethodAsync(lookup, IncludeCalls.Outgoing, cancellationToken: CT);
+
+      Assert.Equal(
+         [("System.Console.WriteLine", Kinds(OutgoingCallKind.Explicit)), ("ParityUses.Trace", Kinds(OutgoingCallKind.Explicit))],
+         Callees(callees));
+      Assert.Equal(
+         [("System.Console.WriteLine", 413, 18, OutgoingCallKind.Explicit), ("ParityUses.Trace", 414, 7, OutgoingCallKind.Explicit)],
+         (analysis.Data.OutgoingCalls ?? throw new InvalidOperationException("Compact verbosity lists outgoing calls"))
+            .Select(c => (Describe(c.Symbol), c.CallSite.Line, c.CallSite.Column, c.Kind)));
+      Assert.Equal(2, analysis.Data.OutgoingCallCount);
+   }
+
+   [Theory]
+   [InlineData(284)]
+   [InlineData(286)]
+   public async Task OutgoingCalls_DeclarationsAndNested_PartialMethodByEitherDeclarationListsTheImplementationCalls(int line)
+   {
+      var lookup = new LookupByPosition { FilePath = _fixture.GetPath(Fixture), Line = line, Column = 23 };
+
+      var analysis = await new AnalyzeMethodTool(_fixture.Workspace, new SymbolLookupService(_fixture.Workspace))
+         .AnalyzeMethodAsync(lookup, IncludeCalls.Outgoing, cancellationToken: CT);
+      var callees = await GetOutgoingCallsAsync(lookup);
+
+      Assert.Equal(
+         [("ParityPartial.Helper", 286, 32, OutgoingCallKind.Explicit)],
+         (analysis.Data.OutgoingCalls ?? throw new InvalidOperationException("Compact verbosity lists outgoing calls"))
+            .Select(c => (Describe(c.Symbol), c.CallSite.Line, c.CallSite.Column, c.Kind)));
+      Assert.Equal([("ParityPartial.Helper", Kinds(OutgoingCallKind.Explicit))], Callees(callees));
+      await AssertFindCallersListsEachCallAsync(lookup);
+   }
+
+   /// <summary>
+   /// Find-callers reports the call in the lambda under the method, and the call in the local function under the local
+   /// function, which the method declares.
+   /// </summary>
+   [Fact]
+   public async Task OutgoingCalls_DeclarationsAndNested_LambdaAndLocalFunctionCallsAreTheMethods()
+   {
+      var lookup = new LookupByName { Name = "ParityUses.Nested" };
+      var method = (await new SymbolLookupService(_fixture.Workspace).FindSingleAsync<IMethodSymbol>(lookup, m => m.IsCallableMethod(), CT)).Symbol;
+      var solution = _fixture.Workspace.EnsureSolutionLoaded();
+
+      var calls = await OutgoingCalls.FindAsync(method, solution, CT);
+
+      Assert.Equal(
+         [("Size", 403, 38, OutgoingCallKind.Explicit), ("Local", 404, 23, OutgoingCallKind.Explicit), ("Read", 406, 30, OutgoingCallKind.Explicit)],
+         calls.Select(c => (c.Callee.Name, Line(c.Location), Column(c.Location), c.Kind)));
+      var callingSymbols = new List<string?>();
+      foreach (var call in calls)
+      {
+         var callers = await ReferenceSearch.FindCallersAsync(call.Callee, solution, CT);
+         callingSymbols.Add(Assert.Single(callers, c => c.Locations.Any(l => IsAt(l, call.Location))).CallingSymbol?.Name);
+      }
+
+      Assert.Equal(["Nested", "Nested", "Local"], callingSymbols);
+   }
+
+   /// <summary>
+   /// The members that a value of each receiver type can run, computed from the types of the fixture alone: the nearest
+   /// override of the bound member, or of its interface implementation, in each class or struct that converts to the
+   /// receiver type.
+   /// find_callers also lists members that the receiver's type overrides or never inherits, so this pins the other direction.
+   /// </summary>
+   [Theory]
+   [InlineData("ParityReachUses", "SealedLoop", 654, "ParityBaseCollection.GetEnumerator", false)]
+   [InlineData("ParityReachUses", "SealedDeconstruct", 661, "ParityBasePoint.Deconstruct", false)]
+   [InlineData("ParityReachUses", "LeafRelease", 667, "System.IDisposable.Dispose", false)]
+   [InlineData("ParityReachUses", "MiddleRelease", 674, "System.IDisposable.Dispose", false)]
+   [InlineData("ParityReachUses", "BaseRelease", 681, "System.IDisposable.Dispose", false)]
+   [InlineData("ParityDispatchUses", "Unsealed", 558, "System.IDisposable.Dispose", false)]
+   [InlineData("ParityDispatchUses", "Derived", 565, "System.IDisposable.Dispose", false)]
+   [InlineData("ParityDispatchUses", "Sealed", 572, "System.IDisposable.Dispose", false)]
+   [InlineData("ParityDispatchUses", "NoEnumerator", 537, "System.Collections.IEnumerator.MoveNext", true)]
+   [InlineData("ParityDispatchUses", "OneEnumerator", 544, "System.Collections.IEnumerator.MoveNext", true)]
+   [InlineData("ParityDispatchUses", "TwoEnumerators", 551, "System.Collections.IEnumerator.MoveNext", true)]
+   [InlineData("ParityDispatchUses", "TwoEnumerators", 551, "System.IDisposable.Dispose", true)]
+   [InlineData("ParityEdgeUses", "DefaultDeconstruct", 829, "IParityDefaultPair.Deconstruct", false)]
+   [InlineData("ParityEdgeUses", "OverrideDeconstruct", 835, "IParityDefaultPair.Deconstruct", false)]
+   [InlineData("ParityEdgeUses", "StructRelease", 871, "System.IDisposable.Dispose", false)]
+   [InlineData("ParityEdgeUses", "IntFeed", 878, "IParityFeed`1.GetEnumerator", false)]
+   [InlineData("ParityEdgeUses", "StringFeed", 885, "IParityFeed`1.GetEnumerator", false)]
+   public async Task OutgoingCalls_InsertedCall_ListsExactlyTheMembersThatAValueOfTheReceiverTypeCanRun(
+      string type, string method, int line, string bound, bool onEnumerator)
+   {
+      var solution = _fixture.Workspace.EnsureSolutionLoaded();
+      var compilation = await solution.Projects.First().GetCompilationAsync(CT) ?? throw new InvalidOperationException("The fixture project compiles");
+      var use = Assert.Single(compilation.GetTypeByMetadataName($"ReferenceSearchTestProject.{type}")?.GetMembers(method).OfType<IMethodSymbol>() ?? []);
+      var parameterType = Assert.Single(use.Parameters).Type;
+      var receiver = onEnumerator
+         ? Assert.Single(parameterType.GetMembers("GetEnumerator").OfType<IMethodSymbol>()).ReturnType
+         : parameterType;
+      var boundMember = FindMember(compilation, bound);
+
+      var runnable = RunnableMembers(compilation, receiver, boundMember);
+      var listed = (await OutgoingCalls.FindAsync(use, solution, CT))
+         .Where(call => Line(call.Location) == line && (call.Callee.Name == boundMember.Name || call.Callee.Name.EndsWith($".{boundMember.Name}", StringComparison.Ordinal)))
+         .Select(call => call.Callee.ToDisplayString())
+         .ToList();
+
+      Assert.Equivalent(runnable, listed, strict: true);
+   }
+
+   private static ISymbol FindMember(Compilation compilation, string qualifiedName)
+   {
+      var separator = qualifiedName.LastIndexOf('.');
+      var declaringType = compilation.GetTypeByMetadataName(qualifiedName[..separator])
+         ?? compilation.GetTypeByMetadataName($"ReferenceSearchTestProject.{qualifiedName[..separator]}")
+         ?? throw new InvalidOperationException($"No type declares {qualifiedName}");
+      return Assert.Single(declaringType.GetMembers(qualifiedName[(separator + 1)..]));
+   }
+
+   /// <summary>
+   /// Returns the members in source that a call of the bound member runs on a value of each class or struct of the
+   /// compilation that is not abstract and converts to the receiver type.
+   /// </summary>
+   /// <remarks>
+   /// The compiler's conversions decide which types and which constructions of a generic interface a value can have. A
+   /// slot that an interface member fills runs that member, and a slot of a class runs its nearest override.
+   /// </remarks>
+   private static List<string> RunnableMembers(Compilation compilation, ITypeSymbol receiver, ISymbol bound)
+   {
+      var csharp = (CSharpCompilation)compilation;
+      var declaring = bound.ContainingType.OriginalDefinition;
+      List<ITypeSymbol> receiverConstructions = SymbolEqualityComparer.Default.Equals(receiver.OriginalDefinition, declaring)
+         ? [receiver]
+         : [.. receiver.AllInterfaces.Where(contract => SymbolEqualityComparer.Default.Equals(contract.OriginalDefinition, declaring))];
+      var runnable = new List<string>();
+      foreach (var type in SourceTypes(compilation.Assembly.GlobalNamespace))
+      {
+         if (type is not { TypeKind: TypeKind.Class or TypeKind.Struct, IsAbstract: false, IsGenericType: false } || !Converts(type, receiver))
+            continue;
+
+         IEnumerable<ISymbol?> slots = declaring.TypeKind == TypeKind.Interface
+            ? type.AllInterfaces
+               .Where(construction => SymbolEqualityComparer.Default.Equals(construction.OriginalDefinition, declaring)
+                  && receiverConstructions.Any(target => Converts(construction, target)))
+               .Select(construction => construction.GetMembers(bound.Name).Single(member => SymbolEqualityComparer.Default.Equals(member.OriginalDefinition, bound.OriginalDefinition)))
+               .Select(type.FindImplementationForInterfaceMember)
+            : [bound];
+         foreach (var slot in slots.OfType<ISymbol>())
+         {
+            var runs = slot.ContainingType.TypeKind == TypeKind.Interface ? slot : NearestOverride(type, slot);
+            if (runs is not null && runs.Locations.Any(location => location.IsInSource) && !runnable.Contains(runs.ToDisplayString()))
+               runnable.Add(runs.ToDisplayString());
+         }
+      }
+
+      return runnable;
+
+      bool Converts(ITypeSymbol source, ITypeSymbol destination) =>
+         csharp.ClassifyConversion(source, destination) is { IsIdentity: true } or { IsImplicit: true, IsReference: true } or { IsImplicit: true, IsBoxing: true };
+   }
+
+   private static IEnumerable<INamedTypeSymbol> SourceTypes(INamespaceSymbol scope) =>
+      scope.GetNamespaceMembers().SelectMany(SourceTypes).Concat(scope.GetTypeMembers());
+
+   private static ISymbol? NearestOverride(INamedTypeSymbol type, ISymbol bound)
+   {
+      for (var current = type; current is not null; current = current.BaseType)
+      {
+         foreach (var candidate in current.GetMembers(bound.Name).OfType<IMethodSymbol>())
+         {
+            for (var overridden = candidate; overridden is not null; overridden = overridden.OverriddenMethod)
+            {
+               if (SymbolEqualityComparer.Default.Equals(overridden.OriginalDefinition, bound.OriginalDefinition))
+                  return candidate;
+            }
+         }
+      }
+
+      return null;
+   }
+
+   /// <summary>
+   /// Two projects compile one file, as the targets of a multi-targeted project do, so a solution search finds each
+   /// implementation once in each project.
+   /// </summary>
+   [Theory]
+   [InlineData(true)]
+   [InlineData(false)]
+   public async Task OutgoingCalls_LinkedFile_ListsEachCalleeOnceAsASymbolOfTheCallersCompilation(bool sameAssemblyName)
+   {
+      var code = @"
+using System;
+
+public sealed class Res : IDisposable
+{
+    public void Dispose() { }
+}
+
+public static class Uses
+{
+    public static void M(IDisposable resource, Res own)
+    {
+        using (resource) { }
+        own.Dispose();
+    }
+}";
+      using var workspace = new AdhocWorkspace();
+      var solution = workspace.CurrentSolution;
+      foreach (var name in new[] { "First", "Second" })
+      {
+         var projectId = ProjectId.CreateNewId();
+         solution = solution
+            .AddProject(ProjectInfo.Create(
+               projectId,
+               VersionStamp.Create(),
+               name,
+               sameAssemblyName ? "Linked" : name,
+               LanguageNames.CSharp,
+               compilationOptions: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary),
+               metadataReferences: TestHelpers.CoreReferences))
+            .AddDocument(DocumentId.CreateNewId(projectId), "Linked.cs", SourceText.From(code), filePath: Path.Combine(Path.GetTempPath(), "Linked.cs"));
+      }
+
+      var callees = new List<(string Project, string Callee, string Kinds, bool IsOwn)>();
+      foreach (var project in solution.Projects)
+      {
+         var compilation = await project.GetCompilationAsync(CT) ?? throw new InvalidOperationException("The project compiles");
+         var method = Assert.Single(compilation.GetTypeByMetadataName("Uses")?.GetMembers("M").OfType<IMethodSymbol>() ?? []);
+         callees.AddRange((await OutgoingCalls.FindAsync(method, solution, CT))
+            .GroupBy(call => call.Callee, SymbolEqualityComparer.Default)
+            .Select(group => (project.Name, group.Key?.ToDisplayString() ?? "", Kinds([.. group.Select(call => call.Kind).Order()]), SymbolEqualityComparer.Default.Equals(group.Key?.ContainingAssembly, compilation.Assembly))));
+      }
+
+      Assert.Equal(
+         [
+            ("First", "Res.Dispose()", Kinds(OutgoingCallKind.Explicit, OutgoingCallKind.Using), true),
+            ("Second", "Res.Dispose()", Kinds(OutgoingCallKind.Explicit, OutgoingCallKind.Using), true),
+         ],
+         callees);
+   }
+
+   /// <summary>
+   /// Each receiver's type is a type parameter that another type parameter constrains, through one or two steps, or that
+   /// the type parameter of the enclosing class constrains.
+   /// </summary>
+   [Fact]
+   public async Task OutgoingCalls_TypeParameterBoundByTypeParameter_ReachesTheTypesOfTheBoundsConstraints()
+   {
+      var code = @"
+using System;
+using System.Collections;
+using System.Collections.Generic;
+
+public class Holder : IDisposable { public void Dispose() { } }
+public interface IMark : IDisposable { }
+public sealed class Marked : IMark { public void Dispose() { } }
+public sealed class Other : IDisposable { public void Dispose() { } }
+public sealed class Seq : IEnumerable<int>
+{
+    public IEnumerator<int> GetEnumerator() => throw new InvalidOperationException();
+    IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+}
+
+public static class Uses
+{
+    public static void ToClass<U, T>(T value) where U : Holder where T : U { using (value) { } }
+    public static void ToInterface<U, T>(T value) where U : IMark where T : U { using (value) { } }
+    public static void TwoSteps<V, U, T>(T value) where V : IMark where U : V where T : U { using (value) { } }
+    public static void Loop<U, T>(T items) where U : IEnumerable<int> where T : U { foreach (var item in items) { } }
+}
+
+public class Outer<U> where U : IMark
+{
+    public void InClass<T>(T value) where T : U { using (value) { } }
+}";
+      var (workspace, document) = TestHelpers.CreateWorkspaceWithCode(code);
+      try
+      {
+         var listed = await ListInsertedCallsAsync(workspace.CurrentSolution, document.Project, [("Uses", "ToClass"), ("Uses", "ToInterface"), ("Uses", "TwoSteps"), ("Uses", "Loop"), ("Outer`1", "InClass")]);
+
+         Assert.Equal(
+            [
+               ("ToClass", "Holder.Dispose()", 18),
+               ("ToInterface", "Marked.Dispose()", 19),
+               ("TwoSteps", "Marked.Dispose()", 20),
+               ("Loop", "Seq.GetEnumerator()", 21),
+               ("InClass", "Marked.Dispose()", 26),
+            ],
+            listed);
+      }
+      finally
+      {
+         workspace.Dispose();
+      }
+   }
+
+   /// <summary>
+   /// The type parameters require new(), allow a ref struct or do neither. NoCtor has no public parameterless
+   /// constructor, AbstractRes is abstract, and only RefRes is a ref struct.
+   /// </summary>
+   [Fact]
+   public async Task OutgoingCallsAndFindCallers_TypeParameterConstraints_ReachOnlyTheTypesThatMeetNewAndRefStruct()
+   {
+      var code = @"
+using System;
+
+public sealed class NoCtor : IDisposable { private NoCtor() { } public void Dispose() { } }
+public sealed class WithCtor : IDisposable { public void Dispose() { } }
+public abstract class AbstractRes : IDisposable { public void Dispose() { } }
+public struct StructRes : IDisposable { public void Dispose() { } }
+public ref struct RefRes : IDisposable { public void Dispose() { } }
+public interface IPlain : IDisposable { }
+public sealed class Plain : IPlain { public void Dispose() { } }
+
+public static class Uses
+{
+    public static void New<T>(T value) where T : IDisposable, new() { using (value) { } }
+    public static void NoRef<T>(T value) where T : IDisposable { using (value) { } }
+    public static void AllowsRef<T>(T value) where T : IDisposable, allows ref struct { using (value) { } }
+    public static void AllowsRefPlain<T>(T value) where T : IPlain, allows ref struct { using (value) { } }
+}";
+      var (workspace, document) = TestHelpers.CreateWorkspaceWithCode(code);
+      try
+      {
+         var solution = workspace.CurrentSolution;
+         var listed = await ListInsertedCallsAsync(solution, document.Project, [("Uses", "New"), ("Uses", "NoRef"), ("Uses", "AllowsRef"), ("Uses", "AllowsRefPlain")]);
+         var compilation = await document.Project.GetCompilationAsync(CT) ?? throw new InvalidOperationException("The project compiles");
+         var callers = new List<(string Member, string Caller)>();
+         foreach (var type in new[] { "NoCtor", "WithCtor", "AbstractRes", "StructRes", "RefRes", "Plain" })
+         {
+            var dispose = Assert.Single(compilation.GetTypeByMetadataName(type)?.GetMembers("Dispose") ?? []);
+            foreach (var caller in await ReferenceSearch.FindCallersAsync(dispose, solution, CT))
+               callers.Add((type, caller.CallingSymbol?.Name ?? ""));
+         }
+
+         Assert.Equivalent(
+            new[]
+            {
+               ("New", "WithCtor.Dispose()", 14), ("New", "StructRes.Dispose()", 14), ("New", "Plain.Dispose()", 14),
+               ("NoRef", "NoCtor.Dispose()", 15), ("NoRef", "WithCtor.Dispose()", 15), ("NoRef", "StructRes.Dispose()", 15), ("NoRef", "Plain.Dispose()", 15),
+               ("AllowsRef", "NoCtor.Dispose()", 16), ("AllowsRef", "WithCtor.Dispose()", 16), ("AllowsRef", "StructRes.Dispose()", 16),
+               ("AllowsRef", "RefRes.Dispose()", 16), ("AllowsRef", "Plain.Dispose()", 16),
+               ("AllowsRefPlain", "Plain.Dispose()", 17),
+            },
+            listed,
+            strict: true);
+         Assert.Equivalent(
+            new[]
+            {
+               ("NoCtor", "NoRef"), ("NoCtor", "AllowsRef"),
+               ("WithCtor", "New"), ("WithCtor", "NoRef"), ("WithCtor", "AllowsRef"),
+               ("AbstractRes", "NoRef"), ("AbstractRes", "AllowsRef"),
+               ("StructRes", "New"), ("StructRes", "NoRef"), ("StructRes", "AllowsRef"),
+               ("RefRes", "AllowsRef"),
+               ("Plain", "New"), ("Plain", "NoRef"), ("Plain", "AllowsRef"), ("Plain", "AllowsRefPlain"),
+            },
+            callers,
+            strict: true);
+      }
+      finally
+      {
+         workspace.Dispose();
+      }
+   }
+
+   /// <summary>
+   /// Two projects compile one file whose #if leaves N.Foo out of the second project, which declares an N.Foo of its own
+   /// with the same documentation ID in another file. Neither copy of N.Foo maps onto the other.
+   /// </summary>
+   [Theory]
+   [InlineData(true)]
+   [InlineData(false)]
+   public async Task OutgoingCalls_LinkedFileWithIf_ListsTheDeclarationThatEachProjectCompiles(bool sameAssemblyName)
+   {
+      var shared = @"
+using System;
+
+namespace N
+{
+#if FIRST
+    public sealed class Foo : IDisposable { public void Dispose() { } }
+#endif
+
+    public static class Uses
+    {
+        public static void M(IDisposable resource) { using (resource) { } }
+    }
+}";
+      var own = @"
+using System;
+
+namespace N
+{
+    public sealed class Foo : IDisposable { public void Dispose() { } }
+}";
+      using var workspace = new AdhocWorkspace();
+      var (solution, first) = AddProject(workspace.CurrentSolution, "First", sameAssemblyName ? "Linked" : "First", ["FIRST"], [("Shared.cs", shared)]);
+      (solution, var second) = AddProject(solution, "Second", sameAssemblyName ? "Linked" : "Second", [], [("Shared.cs", shared), ("Own.cs", own)]);
+
+      var listed = new List<(string Project, string Callee, string File, bool IsOwn)>();
+      foreach (var projectId in new[] { first, second })
+      {
+         var project = solution.GetProject(projectId) ?? throw new InvalidOperationException("The solution holds the project");
+         var compilation = await project.GetCompilationAsync(CT) ?? throw new InvalidOperationException("The project compiles");
+         var method = Assert.Single(compilation.GetTypeByMetadataName("N.Uses")?.GetMembers("M").OfType<IMethodSymbol>() ?? []);
+         listed.AddRange((await OutgoingCalls.FindAsync(method, solution, CT)).Select(call => (
+            project.Name,
+            call.Callee.ToDisplayString(),
+            Path.GetFileName(call.Callee.Locations.Single().SourceTree?.FilePath ?? ""),
+            SymbolEqualityComparer.Default.Equals(call.Callee.ContainingAssembly, compilation.Assembly))));
+         await AssertFindCallersListsEachInsertedCallAsync(solution, method);
+      }
+
+      // Every project can refer to IDisposable, so each can hold a value of the other's N.Foo.
+      Assert.Equal(
+         [
+            ("First", "N.Foo.Dispose()", "Own.cs", false), ("First", "N.Foo.Dispose()", "Shared.cs", true),
+            ("Second", "N.Foo.Dispose()", "Own.cs", true), ("Second", "N.Foo.Dispose()", "Shared.cs", false),
+         ],
+         listed);
+   }
+
+   /// <summary>
+   /// The second project references the first and calls the N.Foo that the first project compiles from a file whose
+   /// #if leaves it out of the second, which declares an N.Foo of its own.
+   /// </summary>
+   [Fact]
+   public async Task OutgoingCalls_LinkedFileWithIf_ListsANamedCallUnderTheMemberItBindsTo()
+   {
+      var shared = @"
+using System;
+
+namespace N
+{
+#if FIRST
+    public sealed class Foo : IDisposable { public void Dispose() { } }
+
+    public static class Api
+    {
+        public static Foo Get() => new Foo();
+    }
+#endif
+}";
+      var own = @"
+using System;
+
+namespace N
+{
+    public sealed class Foo : IDisposable { public void Dispose() { } }
+
+    public static class Uses
+    {
+        public static void M() => Api.Get().Dispose();
+    }
+}";
+      using var workspace = new AdhocWorkspace();
+      var (solution, first) = AddProject(workspace.CurrentSolution, "First", "First", ["FIRST"], [("Shared.cs", shared)]);
+      (solution, var second) = AddProject(solution, "Second", "Second", [], [("Shared.cs", shared), ("Own.cs", own)], [first]);
+      var compilation = await (solution.GetProject(second)?.GetCompilationAsync(CT) ?? throw new InvalidOperationException("The solution holds the project"))
+         ?? throw new InvalidOperationException("The project compiles");
+      var method = Assert.Single(compilation.GetTypeByMetadataName("N.Uses")?.GetMembers("M").OfType<IMethodSymbol>() ?? []);
+
+      var calls = await OutgoingCalls.FindAsync(method, solution, CT);
+
+      Assert.Equal(
+         [("N.Api.Get()", "Shared.cs", "First", OutgoingCallKind.Explicit), ("N.Foo.Dispose()", "Shared.cs", "First", OutgoingCallKind.Explicit)],
+         calls.Select(call => (call.Callee.ToDisplayString(), Path.GetFileName(call.Callee.Locations.Single().SourceTree?.FilePath ?? ""), call.Callee.ContainingAssembly.Name, call.Kind)));
+   }
+
+   /// <summary>
+   /// Lib uses its own interface and IDisposable through using statements, and App and Third, which reference only Lib,
+   /// implement them.
+   /// </summary>
+   [Fact]
+   public async Task OutgoingCallsAndFindCallers_ImplementationsInReferencingProjects_ListEachOtherInBothDirections()
+   {
+      var lib = @"
+using System;
+
+namespace L
+{
+    public interface ILibRes : IDisposable { }
+    public sealed class LibRes : ILibRes { public void Dispose() { } }
+
+    public static class Uses
+    {
+        public static void M(IDisposable resource) { using (resource) { } }
+        public static void M2(ILibRes resource) { using (resource) { } }
+    }
+}";
+      var app = @"
+using System;
+
+namespace A
+{
+    public sealed class AppRes : IDisposable { public void Dispose() { } }
+    public sealed class AppLibRes : L.ILibRes { public void Dispose() { } }
+}";
+      var third = @"
+namespace T
+{
+    public sealed class ThirdLibRes : L.ILibRes { public void Dispose() { } }
+}";
+      using var workspace = new AdhocWorkspace();
+      var (solution, libId) = AddProject(workspace.CurrentSolution, "Lib", "Lib", [], [("Lib.cs", lib)]);
+      (solution, var appId) = AddProject(solution, "App", "App", [], [("App.cs", app)], [libId]);
+      (solution, var thirdId) = AddProject(solution, "Third", "Third", [], [("Third.cs", third)], [libId]);
+
+      var listed = new List<(string Method, string Callee)>();
+      var libCompilation = await (solution.GetProject(libId)?.GetCompilationAsync(CT) ?? throw new InvalidOperationException("The solution holds Lib"))
+         ?? throw new InvalidOperationException("Lib compiles");
+      foreach (var name in new[] { "M", "M2" })
+      {
+         var method = Assert.Single(libCompilation.GetTypeByMetadataName("L.Uses")?.GetMembers(name).OfType<IMethodSymbol>() ?? []);
+         listed.AddRange((await OutgoingCalls.FindAsync(method, solution, CT)).Select(call => (name, call.Callee.ToDisplayString())));
+         await AssertFindCallersListsEachInsertedCallAsync(solution, method);
+      }
+
+      var reported = new List<(string Method, string Callee)>();
+      foreach (var (projectId, type) in new[] { (libId, "L.LibRes"), (appId, "A.AppRes"), (appId, "A.AppLibRes"), (thirdId, "T.ThirdLibRes") })
+      {
+         var compilation = await (solution.GetProject(projectId)?.GetCompilationAsync(CT) ?? throw new InvalidOperationException("The solution holds the project"))
+            ?? throw new InvalidOperationException("The project compiles");
+         var dispose = Assert.Single(compilation.GetTypeByMetadataName(type)?.GetMembers("Dispose") ?? []);
+         foreach (var caller in await ReferenceSearch.FindCallersAsync(dispose, solution, CT))
+            reported.Add((caller.CallingSymbol?.Name ?? "", dispose.ToDisplayString()));
+      }
+
+      Assert.Equivalent(
+         new[]
+         {
+            ("M", "L.LibRes.Dispose()"), ("M", "A.AppRes.Dispose()"), ("M", "A.AppLibRes.Dispose()"), ("M", "T.ThirdLibRes.Dispose()"),
+            ("M2", "L.LibRes.Dispose()"), ("M2", "A.AppLibRes.Dispose()"), ("M2", "T.ThirdLibRes.Dispose()"),
+         },
+         listed,
+         strict: true);
+      Assert.Subset(reported.ToHashSet(), listed.ToHashSet());
+   }
+
+   /// <summary>
+   /// The type parameter requires unmanaged, which every generic struct definition passes, and a struct without type
+   /// parameters passes only when it is unmanaged.
+   /// </summary>
+   [Fact]
+   public async Task OutgoingCallsAndFindCallers_UnmanagedConstraint_ReachGenericStructsAndTheUnmanagedOthers()
+   {
+      var code = @"
+using System;
+using System.Collections.Generic;
+
+public struct Box<X> : IDisposable { private X _value; public void Dispose() { } }
+public struct RefBox<X> : IDisposable { private X _value; private string _text; public void Dispose() { } }
+public struct EBox<X> : IDisposable where X : struct, Enum { private X _value; public void Dispose() { } }
+public struct In<X> { private X _value; }
+public struct Two<X> : IDisposable { private In<X> _first; private In<List<X>> _second; public void Dispose() { } }
+public struct EvBox<X> : IDisposable { private X _value; public event Action Changed; public void Dispose() { } }
+public class Outer<X> { public class Mid { public struct Inner : IDisposable { private X _value; public void Dispose() { } } } }
+public struct Flat : IDisposable { private int _value; public void Dispose() { } }
+public struct Text : IDisposable { private string _text; public void Dispose() { } }
+
+public static class Uses
+{
+    public static void M<T>(T value) where T : unmanaged, IDisposable { using (value) { } }
+}";
+      var (workspace, document) = TestHelpers.CreateWorkspaceWithCode(code);
+      try
+      {
+         var solution = workspace.CurrentSolution;
+         var listed = await ListInsertedCallsAsync(solution, document.Project, [("Uses", "M")]);
+         var compilation = await document.Project.GetCompilationAsync(CT) ?? throw new InvalidOperationException("The project compiles");
+         var callers = new List<(string Member, string Caller)>();
+         foreach (var type in new[] { "Box`1", "RefBox`1", "EBox`1", "Two`1", "EvBox`1", "Outer`1+Mid+Inner", "Flat", "Text" })
+         {
+            var dispose = Assert.Single(compilation.GetTypeByMetadataName(type)?.GetMembers("Dispose") ?? []);
+            foreach (var caller in await ReferenceSearch.FindCallersAsync(dispose, solution, CT))
+               callers.Add((type, caller.CallingSymbol?.Name ?? ""));
+         }
+
+         Assert.Equivalent(
+            new[]
+            {
+               ("M", "Box<X>.Dispose()", 17), ("M", "RefBox<X>.Dispose()", 17), ("M", "EBox<X>.Dispose()", 17), ("M", "Two<X>.Dispose()", 17),
+               ("M", "EvBox<X>.Dispose()", 17), ("M", "Outer<X>.Mid.Inner.Dispose()", 17), ("M", "Flat.Dispose()", 17),
+            },
+            listed,
+            strict: true);
+         Assert.Equivalent(
+            new[] { ("Box`1", "M"), ("RefBox`1", "M"), ("EBox`1", "M"), ("Two`1", "M"), ("EvBox`1", "M"), ("Outer`1+Mid+Inner", "M"), ("Flat", "M") },
+            callers,
+            strict: true);
+      }
+      finally
+      {
+         workspace.Dispose();
+      }
+   }
+
+   /// <summary>
+   /// Two target frameworks of Lib each compile Lib.cs, and each App target references its Lib target, so the search
+   /// finds one copy of AppBase.Dispose in each App target.
+   /// </summary>
+   [Theory]
+   [InlineData("Lib(a)")]
+   [InlineData("Lib(b)")]
+   public async Task OutgoingCalls_ImplementationInEachTargetFramework_ListsTheCalleeOnce(string caller)
+   {
+      var lib = @"
+using System;
+
+namespace L
+{
+    public interface ILib : IDisposable { }
+
+    public static class Uses
+    {
+        public static void Both(ILib resource, IDisposable other) { using (resource) { } using (other) { } }
+    }
+}";
+      var app = @"
+namespace A
+{
+    public class AppBase : L.ILib { public void Dispose() { } }
+}";
+      using var workspace = new AdhocWorkspace();
+      var (solution, libA) = AddProject(workspace.CurrentSolution, "Lib(a)", "Lib", [], [("Lib.cs", lib)]);
+      (solution, var libB) = AddProject(solution, "Lib(b)", "Lib", [], [("Lib.cs", lib)]);
+      (solution, _) = AddProject(solution, "App(b)", "App", [], [("App.cs", app)], [libB]);
+      (solution, _) = AddProject(solution, "App(a)", "App", [], [("App.cs", app)], [libA]);
+      var libDocument = (solution.GetProject(caller == "Lib(a)" ? libA : libB) ?? throw new InvalidOperationException("The solution holds the project")).Documents.Single();
+      var workspaceView = FakeWorkspace(solution, libDocument);
+      var lookup = new LookupByPosition { FilePath = libDocument.FilePath ?? "", Line = 10, Column = 28 };
+
+      var callees = await new GetOutgoingCallsTool(workspaceView, new SymbolLookupService(workspaceView)).GetOutgoingCallsAsync(lookup, cancellationToken: CT);
+      var analysis = await new AnalyzeMethodTool(workspaceView, new SymbolLookupService(workspaceView))
+         .AnalyzeMethodAsync(lookup, IncludeCalls.Outgoing, cancellationToken: CT);
+
+      Assert.Equal([("A.AppBase.Dispose", Kinds(OutgoingCallKind.Using))], (callees.Data.OutgoingCalls ?? throw new InvalidOperationException("Compact verbosity lists outgoing calls"))
+         .Select(c => ($"{c.Symbol.ContainingType}.{c.Symbol.Name}", Kinds([.. c.CallKinds]))));
+      Assert.Equal(1, callees.Data.OutgoingCallCount);
+      Assert.Equal(
+         [("A.AppBase.Dispose", 10, 69, OutgoingCallKind.Using), ("A.AppBase.Dispose", 10, 90, OutgoingCallKind.Using)],
+         (analysis.Data.OutgoingCalls ?? throw new InvalidOperationException("Compact verbosity lists outgoing calls"))
+            .Select(c => ($"{c.Symbol.ContainingType}.{c.Symbol.Name}", c.CallSite.Line, c.CallSite.Column, c.Kind)));
+      Assert.Equal(2, analysis.Data.OutgoingCallCount);
+   }
+
+   /// <summary>
+   /// A foreach makes four calls at its keyword, which come in the order of the callees' names.
+   /// </summary>
+   [Fact]
+   public async Task AnalyzeMethod_CallsAtOneSite_ComeInTheOrderOfTheCalleesNames()
+   {
+      var result = await new AnalyzeMethodTool(_fixture.Workspace, new SymbolLookupService(_fixture.Workspace))
+         .AnalyzeMethodAsync(new LookupByName { Name = "ParityUses.Loop" }, IncludeCalls.Outgoing, cancellationToken: CT);
+
+      Assert.Equal(
+         ["ParityEnumerator.Current", "ParityEnumerator.Dispose", "ParityEnumerator.MoveNext", "ParitySequence.GetEnumerator"],
+         (result.Data.OutgoingCalls ?? throw new InvalidOperationException("Compact verbosity lists outgoing calls")).Select(c => Describe(c.Symbol)));
+   }
+
+   /// <summary>
+   /// The compiler declares a record's two Equals and two constructors, and a primary-constructor struct's two
+   /// constructors, at their type's name, so each pair shares a location.
+   /// </summary>
+   [Fact]
+   public async Task GetOutgoingCalls_GeneratedMembersAtOneLocation_ListsEachAsItsOwnCallee()
+   {
+      var code = @"
+public record R;
+public struct S(int x) { public int X => x; }
+
+public record D : R
+{
+    public D(D other) : base(other)
+    {
+        var fresh = new R();
+        var same = ((R)other).Equals((R)other);
+        var equal = ((R)other).Equals((object)other);
+        var empty = new S();
+        var five = new S(5);
+    }
+}";
+      using var workspace = new AdhocWorkspace();
+      var (solution, projectId) = AddProject(workspace.CurrentSolution, "Records", "Records", [], [("Records.cs", code)]);
+      var document = (solution.GetProject(projectId) ?? throw new InvalidOperationException("The solution holds the project")).Documents.Single();
+      var view = FakeWorkspace(solution, document);
+
+      var callees = await new GetOutgoingCallsTool(view, new SymbolLookupService(view))
+         .GetOutgoingCallsAsync(new LookupByPosition { FilePath = document.FilePath ?? "", Line = 7, Column = 12 }, cancellationToken: CT);
+
+      Assert.Equal(
+         ["R.R(R original)", "R.R()", "bool R.Equals(R? other)", "bool R.Equals(object? obj)", "S.S()", "S.S(int x)"],
+         (callees.Data.OutgoingCalls ?? throw new InvalidOperationException("Compact verbosity lists outgoing calls")).Select(c => Signature(c.Symbol)));
+      Assert.Equal(6, callees.Data.OutgoingCallCount);
+   }
+
+   /// <summary>
+   /// Two projects compile one file whose #if puts the same code in namespace N1 in the first project and in N2 in the
+   /// second, so the two Res types share a location but not a documentation ID.
+   /// </summary>
+   [Theory]
+   [InlineData(true)]
+   [InlineData(false)]
+   public async Task GetOutgoingCalls_SameCodeInAnotherNamespacePerProject_ListsTwoCallees(bool sameAssemblyName)
+   {
+      var shared = @"
+using System;
+
+#if FIRST
+namespace N1
+#else
+namespace N2
+#endif
+{
+    public sealed class Res : IDisposable { public void Dispose() { } }
+
+    public static class Uses
+    {
+        public static void M(IDisposable resource) { using (resource) { } }
+    }
+}";
+      using var workspace = new AdhocWorkspace();
+      var (solution, first) = AddProject(workspace.CurrentSolution, "First", sameAssemblyName ? "Linked" : "First", ["FIRST"], [("Shared.cs", shared)]);
+      (solution, _) = AddProject(solution, "Second", sameAssemblyName ? "Linked" : "Second", [], [("Shared.cs", shared)]);
+      var document = (solution.GetProject(first) ?? throw new InvalidOperationException("The solution holds the project")).Documents.Single();
+      var view = FakeWorkspace(solution, document);
+
+      var callees = await new GetOutgoingCallsTool(view, new SymbolLookupService(view))
+         .GetOutgoingCallsAsync(new LookupByPosition { FilePath = document.FilePath ?? "", Line = 14, Column = 28 }, cancellationToken: CT);
+
+      Assert.Equivalent(
+         new[] { "N1.Res.Dispose", "N2.Res.Dispose" },
+         (callees.Data.OutgoingCalls ?? throw new InvalidOperationException("Compact verbosity lists outgoing calls")).Select(c => $"{c.Symbol.ContainingType}.{c.Symbol.Name}"),
+         strict: true);
+      Assert.Equal(2, callees.Data.OutgoingCallCount);
+   }
+
+   private static IReadOnlyWorkspace FakeWorkspace(Solution solution, Document document)
+   {
+      var view = A.Fake<IReadOnlyWorkspace>();
+      A.CallTo(() => view.Solution).Returns(solution);
+      A.CallTo(() => view.EnsureSolutionLoaded()).Returns(solution);
+      A.CallTo(() => view.UseAbsolutePaths).Returns(true);
+      A.CallTo(() => view.FormatPath(A<string?>._)).ReturnsLazily((string? path) => path ?? "");
+      A.CallTo(() => view.GetDocumentAsync(A<string>._, A<CancellationToken>._)).Returns(document);
+      return view;
+   }
+
+   private static string Signature(SymbolResponse symbol) => symbol switch
+   {
+      MethodSymbolResponse { Signature: { } signature } => signature,
+      ConstructorSymbolResponse { Signature: { } signature } => signature,
+      _ => $"{symbol.ContainingType}.{symbol.Name}",
+   };
+
+   private static (Solution Solution, ProjectId Project) AddProject(
+      Solution solution, string name, string assemblyName, string[] symbols, (string File, string Code)[] files, ProjectId[]? references = null)
+   {
+      var projectId = ProjectId.CreateNewId();
+      solution = solution.AddProject(ProjectInfo.Create(
+         projectId,
+         VersionStamp.Create(),
+         name,
+         assemblyName,
+         LanguageNames.CSharp,
+         compilationOptions: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary),
+         parseOptions: new CSharpParseOptions(LanguageVersion.Latest, preprocessorSymbols: symbols),
+         metadataReferences: TestHelpers.CoreReferences,
+         projectReferences: (references ?? []).Select(reference => new ProjectReference(reference))));
+      foreach (var (fileName, code) in files)
+         solution = solution.AddDocument(DocumentId.CreateNewId(projectId), fileName, SourceText.From(code), filePath: Path.Combine(Path.GetTempPath(), "OutgoingLinked", fileName));
+
+      return (solution, projectId);
+   }
+
+   /// <summary>
+   /// Returns the calls that the compiler inserts in each method, each as the method, the callee and the line, after
+   /// asserting that find_callers lists each of them.
+   /// </summary>
+   private static async Task<List<(string Method, string Callee, int Line)>> ListInsertedCallsAsync(
+      Solution solution, Project project, (string Type, string Method)[] methods)
+   {
+      var compilation = await project.GetCompilationAsync(CT) ?? throw new InvalidOperationException("The project compiles");
+      var listed = new List<(string Method, string Callee, int Line)>();
+      foreach (var (type, name) in methods)
+      {
+         var method = Assert.Single(compilation.GetTypeByMetadataName(type)?.GetMembers(name).OfType<IMethodSymbol>() ?? []);
+         listed.AddRange((await OutgoingCalls.FindAsync(method, solution, CT))
+            .Where(call => call.Kind != OutgoingCallKind.Explicit)
+            .Select(call => (name, call.Callee.ToDisplayString(), Line(call.Location))));
+         await AssertFindCallersListsEachInsertedCallAsync(solution, method);
+      }
+
+      return listed;
+   }
+
+   private static async Task AssertFindCallersListsEachInsertedCallAsync(Solution solution, IMethodSymbol method)
+   {
+      foreach (var call in (await OutgoingCalls.FindAsync(method, solution, CT)).Where(call => call.Kind != OutgoingCallKind.Explicit))
+      {
+         var callers = await ReferenceSearch.FindCallersAsync(call.Callee, solution, CT);
+         Assert.True(
+            callers.Any(c => IsDeclaredIn(c.CallingSymbol, method) && c.Locations.Any(l => IsAt(l, call.Location))),
+            $"find_callers on {call.Callee.ToDisplayString()} does not list {method.Name} at {Line(call.Location)}:{Column(call.Location)}");
+      }
+   }
+
+   /// <summary>
+   /// The type implements IEnumerable&lt;T&gt; for two type arguments, and a type parameter without constraints has no
+   /// type whose members an inserted call could reach.
+   /// </summary>
+   [Fact]
+   public async Task OutgoingCalls_InsertedCall_ReachesTheImplementationOfTheReceiversConstruction()
+   {
+      var code = @"
+using System;
+using System.Collections;
+using System.Collections.Generic;
+
+public sealed class Multi : IEnumerable<int>, IEnumerable<string>
+{
+    IEnumerator<int> IEnumerable<int>.GetEnumerator() => throw new InvalidOperationException();
+    IEnumerator<string> IEnumerable<string>.GetEnumerator() => throw new InvalidOperationException();
+    IEnumerator IEnumerable.GetEnumerator() => throw new InvalidOperationException();
+}
+
+public sealed class Res : IDisposable
+{
+    public void Dispose() { }
+}
+
+public static class Uses
+{
+    public static void Ints(IEnumerable<int> items) { foreach (var item in items) { } }
+    public static void Strings(IEnumerable<string> items) { foreach (var item in items) { } }
+    public static void Objects(IEnumerable<object> items) { foreach (var item in items) { } }
+    public static void Free<T>(T value) { }
+}";
+      var (workspace, document) = TestHelpers.CreateWorkspaceWithCode(code);
+      try
+      {
+         var compilation = await document.Project.GetCompilationAsync(CT) ?? throw new InvalidOperationException("The project compiles");
+         var uses = compilation.GetTypeByMetadataName("Uses") ?? throw new InvalidOperationException("The code declares Uses");
+         var listed = new List<(string Method, string Callee, int Line, OutgoingCallKind Kind)>();
+         foreach (var name in new[] { "Ints", "Strings", "Objects" })
+         {
+            var method = Assert.Single(uses.GetMembers(name).OfType<IMethodSymbol>());
+            listed.AddRange((await OutgoingCalls.FindAsync(method, workspace.CurrentSolution, CT)).Select(c => (name, c.Callee.ToDisplayString(), Line(c.Location), c.Kind)));
+         }
+
+         var free = Assert.Single(uses.GetMembers("Free").OfType<IMethodSymbol>());
+         var dispose = Assert.Single(compilation.GetSpecialType(SpecialType.System_IDisposable).GetMembers("Dispose"));
+         var unconstrained = await ReferenceSearch.FindInsertedCallTargetsAsync(dispose, [free.TypeParameters[0]], workspace.CurrentSolution, CT);
+
+         Assert.Equal(
+            [
+               ("Ints", "Multi.System.Collections.Generic.IEnumerable<int>.GetEnumerator()", 20, OutgoingCallKind.ForEach),
+               ("Strings", "Multi.System.Collections.Generic.IEnumerable<string>.GetEnumerator()", 21, OutgoingCallKind.ForEach),
+               ("Objects", "Multi.System.Collections.Generic.IEnumerable<string>.GetEnumerator()", 22, OutgoingCallKind.ForEach),
+            ],
+            listed);
+         Assert.Empty(unconstrained);
+      }
+      finally
+      {
+         workspace.Dispose();
+      }
+   }
+
+   /// <summary>
+   /// The enumerators and the resource have interface types, as in a loop over an IEnumerable&lt;int&gt;, a loop over a
+   /// collection whose GetEnumerator returns IEnumerator&lt;int&gt;, and a using on an IDisposable.
+   /// </summary>
+   [Fact]
+   public async Task OutgoingCalls_ImplicitDispatch_ListFrameworkInterfaceCallsUnderTheirImplementations()
+   {
+      var code = @"
+using System;
+using System.Collections;
+using System.Collections.Generic;
+
+public sealed class En : IEnumerator<int>
+{
+    public int Current => 0;
+    object IEnumerator.Current => Current;
+    public bool MoveNext() => false;
+    public void Reset() { }
+    public void Dispose() { }
+}
+
+public sealed class Coll : IEnumerable<int>
+{
+    public IEnumerator<int> GetEnumerator() => new En();
+    IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+}
+
+public sealed class Res : IDisposable
+{
+    public void Dispose() { }
+}
+
+public static class Uses
+{
+    public static void M(IEnumerable<int> sequence, Coll collection, IDisposable resource)
+    {
+        foreach (var item in sequence) { }
+        foreach (var item in collection) { }
+        using (resource) { }
+    }
+}";
+      var (workspace, document) = TestHelpers.CreateWorkspaceWithCode(code);
+      try
+      {
+         var compilation = await document.Project.GetCompilationAsync(CT) ?? throw new InvalidOperationException("The project compiles");
+         var method = Assert.Single(compilation.GetTypeByMetadataName("Uses")?.GetMembers("M").OfType<IMethodSymbol>() ?? []);
+         var members = new[] { "En", "Coll", "Res" }
+            .SelectMany(name => compilation.GetTypeByMetadataName(name)?.GetMembers() ?? [])
+            .Where(member => member is IMethodSymbol { MethodKind: MethodKind.Ordinary or MethodKind.ExplicitInterfaceImplementation } or IPropertySymbol)
+            .ToList();
+
+         var calls = await OutgoingCalls.FindAsync(method, workspace.CurrentSolution, CT);
+
+         var listed = calls.Select(c => (c.Callee.ToDisplayString(), Line(c.Location), Column(c.Location), c.Kind)).ToList();
+         Assert.Equivalent(
+            new[]
+            {
+               ("Coll.GetEnumerator()", 30, 9, OutgoingCallKind.ForEach),
+               ("En.MoveNext()", 30, 9, OutgoingCallKind.ForEach),
+               ("En.Current", 30, 9, OutgoingCallKind.ForEach),
+               ("En.Dispose()", 30, 9, OutgoingCallKind.ForEach),
+               ("Coll.GetEnumerator()", 31, 9, OutgoingCallKind.ForEach),
+               ("En.MoveNext()", 31, 9, OutgoingCallKind.ForEach),
+               ("En.Current", 31, 9, OutgoingCallKind.ForEach),
+               ("En.Dispose()", 31, 9, OutgoingCallKind.ForEach),
+               ("En.Dispose()", 32, 9, OutgoingCallKind.Using),
+               ("Res.Dispose()", 32, 9, OutgoingCallKind.Using),
+            },
+            listed,
+            strict: true);
+         var reported = new List<(string, int, int)>();
+         foreach (var member in members)
+         {
+            foreach (var caller in await ReferenceSearch.FindCallersAsync(member, workspace.CurrentSolution, CT))
+            {
+               if (caller.CallingSymbol?.Name == "M")
+                  reported.AddRange(caller.Locations.Select(l => (member.ToDisplayString(), Line(l), Column(l))));
+            }
+         }
+
+         Assert.Equivalent(reported, listed.Select(l => (l.Item1, l.Item2, l.Item3)), strict: true);
+      }
+      finally
+      {
+         workspace.Dispose();
+      }
+   }
+
+   private SymbolLookup Lookup(string method) => method switch
+   {
+      "ParityDerived()" => new LookupByPosition { FilePath = _fixture.GetPath(Fixture), Line = 265, Column = 11 },
+      "ParityDerived(int)" => new LookupByPosition { FilePath = _fixture.GetPath(Fixture), Line = 270, Column = 11 },
+      _ => new LookupByName { Name = method },
+   };
+
+   private async Task<ToolResult<OutgoingCallsResponse>> GetOutgoingCallsAsync(SymbolLookup lookup) =>
+      await new GetOutgoingCallsTool(_fixture.Workspace, new SymbolLookupService(_fixture.Workspace))
+         .GetOutgoingCallsAsync(lookup, cancellationToken: CT);
+
+   private static List<(string Callee, string Kinds)> Callees(ToolResult<OutgoingCallsResponse> result) =>
+      [.. (result.Data.OutgoingCalls ?? throw new InvalidOperationException("Compact verbosity lists outgoing calls"))
+         .Select(c => (Describe(c.Symbol), Kinds([.. c.CallKinds])))];
+
+   private static string Kinds(params OutgoingCallKind[] kinds) => string.Join(", ", kinds);
+
+   /// <summary>
+   /// Asserts that find_callers on each callee of the method lists the call's site under the method, or under a local
+   /// function that the method declares.
+   /// </summary>
+   private async Task AssertFindCallersListsEachCallAsync(SymbolLookup lookup)
+   {
+      var method = (await new SymbolLookupService(_fixture.Workspace).FindSingleAsync<IMethodSymbol>(lookup, m => m.IsCallableMethod(), CT)).Symbol;
+      var caller = method.PartialImplementationPart ?? method;
+      var solution = _fixture.Workspace.EnsureSolutionLoaded();
+
+      var calls = await OutgoingCalls.FindAsync(method, solution, CT);
+
+      Assert.NotEmpty(calls);
+      foreach (var call in calls)
+      {
+         var callers = await ReferenceSearch.FindCallersAsync(call.Callee, solution, CT);
+         Assert.True(
+            callers.Any(c => IsDeclaredIn(c.CallingSymbol, caller) && c.Locations.Any(l => IsAt(l, call.Location))),
+            $"find_callers on {call.Callee.ToDisplayString()} does not list {caller.Name} at {Line(call.Location)}:{Column(call.Location)}");
+      }
+   }
+
+   private static bool IsDeclaredIn(ISymbol? callingSymbol, ISymbol method)
+   {
+      for (var current = callingSymbol; current is not null; current = current.ContainingSymbol)
+      {
+         if (ReferenceSearch.DeclarationComparer.Instance.Equals(current, method))
+            return true;
+      }
+
+      return false;
+   }
+
+   private static bool IsAt(Location location, Location site) =>
+      location.SourceTree?.FilePath == site.SourceTree?.FilePath && Line(location) == Line(site) && Column(location) == Column(site);
+
+   private static int Line(Location location) => location.GetLineSpan().StartLinePosition.Line + 1;
+
+   private static int Column(Location location) => location.GetLineSpan().StartLinePosition.Character + 1;
+
+   private static string Describe(SymbolResponse symbol) =>
+      $"{symbol.ContainingType}.{symbol.Name}".Replace("ReferenceSearchTestProject.", "");
+}

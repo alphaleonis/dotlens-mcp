@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
 using Microsoft.CodeAnalysis.FindSymbols;
 using Microsoft.CodeAnalysis.Operations;
@@ -129,6 +130,187 @@ internal static class ReferenceSearch
       }
 
       return calls;
+   }
+
+   /// <summary>
+   /// Returns the members in source that a call of <paramref name="member"/>, which the compiler inserts on a value of
+   /// one of <paramref name="receivers"/>, can run: those to which a type that such a value can have dispatches the call.
+   /// </summary>
+   /// <param name="member">The member that the call binds to.</param>
+   /// <param name="receivers">The static types of the values that the call can be made on, or none when they are not known.</param>
+   /// <param name="solution">The solution to search.</param>
+   /// <param name="cancellationToken">The token to cancel the search.</param>
+   /// <param name="exactReceivers">Whether each value has exactly a receiver type, as a handler that the compiler creates.</param>
+   /// <remarks>
+   /// A value's type is a class or struct that is not abstract: the receiver type itself, or a type that derives from it
+   /// or implements it in a project that can refer to it, and for a type parameter, a type of its constraints that meets
+   /// them, see <see cref="MeetsConstraints"/>. An interface member dispatches through the type's implementation for each
+   /// construction of the interface that converts to the receiver's, and a virtual or abstract class member through the
+   /// type's nearest override. A call with no known receiver type can run every such member. Find-callers lists such a
+   /// call under more members: also those that the value's type overrides or does not inherit.
+   /// </remarks>
+   internal static async Task<List<ISymbol>> FindInsertedCallTargetsAsync(
+      ISymbol member,
+      IReadOnlyList<ITypeSymbol> receivers,
+      Solution solution,
+      CancellationToken cancellationToken,
+      bool exactReceivers = false)
+   {
+      var called = GetMemberTarget(member.OriginalDefinition);
+      if (called is not ({ IsVirtual: true } or { IsAbstract: true } or { IsOverride: true, IsSealed: false }))
+         return IsInSource(called) ? [called] : [];
+
+      var reached = new List<ISymbol>();
+      if (receivers.Count == 0)
+         reached.AddRange(await FindRunnableMembersAsync(called, solution, cancellationToken));
+
+      foreach (var receiver in receivers)
+      {
+         var types = exactReceivers
+            ? receiver is INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Struct, IsAbstract: false } exact ? [exact] : []
+            : await FindValueTypesAsync(receiver, solution, cancellationToken);
+         foreach (var type in types)
+         {
+            IEnumerable<ISymbol?> slots = called.ContainingType is { TypeKind: TypeKind.Interface } contract
+               ? GetConstructions(receiver, contract).SelectMany(construction => FindImplementations(type, called, construction))
+               : [called];
+
+            // An interface member fills its slot itself, and a class member runs as the type's override.
+            foreach (var slot in slots.OfType<ISymbol>())
+            {
+               if ((slot.ContainingType is { TypeKind: TypeKind.Interface } ? slot : FindOverride(type, slot)) is { } runs)
+                  reached.Add(GetMemberTarget(runs.OriginalDefinition));
+            }
+         }
+      }
+
+      // Copies of a member in projects that compile its file share a declaration, but members that only share a
+      // documentation ID, as in projects with one assembly name, stay apart.
+      var seen = new HashSet<ISymbol>(DeclarationComparer.Instance);
+      return [.. reached.Where(IsInSource).Where(seen.Add)];
+
+      static bool IsInSource(ISymbol symbol) => symbol.Locations.Any(location => location.IsInSource);
+   }
+
+   /// <summary>
+   /// Returns the constructions of <paramref name="contract"/> that a value of <paramref name="receiver"/> has: the
+   /// receiver itself, the interfaces it implements, or those of the constraints of a type parameter, through the
+   /// constraints of each type parameter that constrains it.
+   /// </summary>
+   private static List<INamedTypeSymbol> GetConstructions(ITypeSymbol receiver, INamedTypeSymbol contract)
+   {
+      var constructions = new List<INamedTypeSymbol>();
+      var visited = new HashSet<ITypeParameterSymbol>(SymbolEqualityComparer.Default);
+      Add(receiver);
+      return constructions;
+
+      void Add(ITypeSymbol type)
+      {
+         if (type is ITypeParameterSymbol parameter)
+         {
+            if (visited.Add(parameter))
+            {
+               foreach (var constraint in parameter.ConstraintTypes)
+                  Add(constraint);
+            }
+
+            return;
+         }
+
+         IEnumerable<INamedTypeSymbol> types = type is INamedTypeSymbol named ? [named, .. named.AllInterfaces] : type.AllInterfaces;
+         constructions.AddRange(types.Where(candidate => IsSameSymbol(candidate, contract)));
+      }
+   }
+
+   /// <summary>
+   /// Returns the members of <paramref name="type"/> that implement <paramref name="interfaceMember"/> for each
+   /// construction of its interface that converts to <paramref name="construction"/>.
+   /// </summary>
+   private static IEnumerable<ISymbol?> FindImplementations(INamedTypeSymbol type, ISymbol interfaceMember, INamedTypeSymbol construction) =>
+      type.AllInterfaces
+         .Where(implemented => IsSameSymbol(implemented, construction) && IsAssignableTo(implemented, construction))
+         .Select(implemented => implemented.GetMembers(interfaceMember.Name).FirstOrDefault(candidate => IsSameSymbol(candidate, interfaceMember)))
+         .Select(implementedMember => implementedMember is null ? null : type.FindImplementationForInterfaceMember(implementedMember));
+
+   /// <summary>
+   /// Returns the classes and structs that are not abstract and whose values a value of <paramref name="receiver"/>
+   /// can be: the type itself, the types that derive from it or implement it in the projects that can refer to it, see
+   /// <see cref="SearchProjectsAsync{T}"/>, and for a type parameter, the types of its constraints that meet them.
+   /// </summary>
+   private static async Task<List<INamedTypeSymbol>> FindValueTypesAsync(
+      ITypeSymbol receiver, Solution solution, CancellationToken cancellationToken, HashSet<ITypeParameterSymbol>? visited = null)
+   {
+      List<INamedTypeSymbol> types = [];
+      switch (receiver)
+      {
+         case ITypeParameterSymbol parameter:
+            visited ??= new HashSet<ITypeParameterSymbol>(SymbolEqualityComparer.Default);
+            if (!visited.Add(parameter))
+               return types;
+
+            foreach (var constraint in parameter.ConstraintTypes)
+               types.AddRange(await FindValueTypesAsync(constraint, solution, cancellationToken, visited));
+            break;
+         case INamedTypeSymbol { TypeKind: TypeKind.Interface } contract:
+            types.AddRange(await SearchProjectsAsync(solution, contract.OriginalDefinition, projects =>
+               SymbolFinder.FindImplementationsAsync(contract.OriginalDefinition, solution, transitive: true, projects, cancellationToken), cancellationToken));
+            break;
+         case INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Struct } type:
+            types.Add(type);
+            break;
+         default:
+            return types;
+      }
+
+      foreach (var baseClass in types.Where(type => type is { TypeKind: TypeKind.Class, IsSealed: false }).ToList())
+         types.AddRange(await SearchProjectsAsync(solution, baseClass.OriginalDefinition, projects =>
+            SymbolFinder.FindDerivedClassesAsync(baseClass.OriginalDefinition, solution, transitive: true, projects, cancellationToken), cancellationToken));
+
+      return [.. types.Where(type => type is { TypeKind: TypeKind.Class or TypeKind.Struct, IsAbstract: false } && IsAssignableTo(type, receiver))];
+   }
+
+   /// <summary>
+   /// Returns what <paramref name="search"/> finds in the projects that can refer to <paramref name="symbol"/>: those
+   /// that declare it and those that depend on them, or every project for a symbol from metadata, see
+   /// <see cref="GetSearchScope"/>.
+   /// </summary>
+   /// <remarks>
+   /// A search of several projects with one assembly name returns only one of the types they declare with one name, so
+   /// each such project is searched apart from the others.
+   /// </remarks>
+   private static async Task<List<T>> SearchProjectsAsync<T>(
+      Solution solution, ISymbol symbol, Func<IImmutableSet<Project>, Task<IEnumerable<T>>> search, CancellationToken cancellationToken)
+   {
+      var scope = GetSearchScope(solution, [symbol], cancellationToken);
+      var projects = scope is null ? solution.Projects : scope.Select(solution.GetProject).OfType<Project>();
+      var rounds = projects
+         .GroupBy(project => project.AssemblyName, StringComparer.Ordinal)
+         .SelectMany(group => group.Select((project, index) => (project, index)))
+         .GroupBy(entry => entry.index, entry => entry.project);
+      var found = new List<T>();
+      foreach (var round in rounds)
+         found.AddRange(await search(ImmutableHashSet.CreateRange(round)));
+
+      return found;
+   }
+
+   /// <summary>
+   /// Returns the members that a call of <paramref name="called"/> can run on a value of any type: the member, its
+   /// implementations and their overrides, without those that are abstract.
+   /// </summary>
+   private static async Task<List<ISymbol>> FindRunnableMembersAsync(ISymbol called, Solution solution, CancellationToken cancellationToken)
+   {
+      var seen = new HashSet<ISymbol>(SymbolEqualityComparer.Default) { called };
+      List<ISymbol> direct = [called];
+      if (called.ContainingType is { TypeKind: TypeKind.Interface })
+         direct.AddRange((await SearchProjectsAsync(solution, called, projects => SymbolFinder.FindImplementationsAsync(called, solution, projects, cancellationToken), cancellationToken)).Select(implementation => implementation.OriginalDefinition).Where(seen.Add));
+
+      // FindOverridesAsync is transitive, so the overrides it returns need no search of their own.
+      var members = new List<ISymbol>(direct);
+      foreach (var member in direct.Where(member => member is { IsVirtual: true } or { IsAbstract: true } or { IsOverride: true }))
+         members.AddRange((await SearchProjectsAsync(solution, member, projects => SymbolFinder.FindOverridesAsync(member, solution, projects, cancellationToken), cancellationToken)).Select(found => found.OriginalDefinition).Where(seen.Add));
+
+      return [.. members.Where(member => !member.IsAbstract).Select(member => GetMemberTarget(member))];
    }
 
    /// <summary>
@@ -462,19 +644,51 @@ internal static class ReferenceSearch
    }
 
    /// <summary>
-   /// Returns whether <paramref name="type"/> meets the constraints of <paramref name="parameter"/>: its class or struct
-   /// constraint and each constraint type. A type parameter as type meets any constraints.
+   /// Returns whether <paramref name="type"/> meets the constraints of <paramref name="parameter"/>: its class, struct,
+   /// unmanaged and new() constraints, whether it allows a ref struct, and each constraint type. A type parameter as type
+   /// meets any constraints.
    /// </summary>
    private static bool MeetsConstraints(ITypeSymbol type, ITypeParameterSymbol parameter)
    {
       if (type is ITypeParameterSymbol)
          return true;
 
-      if ((parameter.HasReferenceTypeConstraint && !type.IsReferenceType) || (parameter.HasValueTypeConstraint && !type.IsValueType))
+      if ((parameter.HasReferenceTypeConstraint && !type.IsReferenceType)
+         || (parameter.HasValueTypeConstraint && !type.IsValueType)
+         || (parameter.HasUnmanagedTypeConstraint && !CanBeUnmanaged(type))
+         || (parameter.HasConstructorConstraint && !HasPublicParameterlessConstructor(type))
+         || (type.IsRefLikeType && !parameter.AllowsRefLikeType))
          return false;
 
       return parameter.ConstraintTypes.All(constraint => ContainsTypeParameter(constraint) || IsAssignableTo(type, constraint));
    }
+
+   // A struct with type parameters of its own or of a containing type can be unmanaged for some type arguments, so it passes.
+   private static bool CanBeUnmanaged(ITypeSymbol type) =>
+      type.IsUnmanagedType || (type.TypeKind == TypeKind.Struct && IsGenericDefinition(type));
+
+   private static bool IsGenericDefinition(ITypeSymbol type)
+   {
+      for (var current = type as INamedTypeSymbol; current is not null; current = current.ContainingType)
+      {
+         if (current.TypeArguments.Any(ContainsTypeParameter))
+            return true;
+      }
+
+      return false;
+   }
+
+   /// <summary>
+   /// Returns whether new() can create a value of the type: a struct, or a class that is not abstract with a public
+   /// parameterless constructor.
+   /// </summary>
+   private static bool HasPublicParameterlessConstructor(ITypeSymbol type) => type switch
+   {
+      { TypeKind: TypeKind.Struct or TypeKind.Enum } => true,
+      INamedTypeSymbol { TypeKind: TypeKind.Class, IsAbstract: false } named =>
+         named.InstanceConstructors.Any(constructor => constructor is { Parameters: [], DeclaredAccessibility: Accessibility.Public }),
+      _ => false,
+   };
 
    private static bool IsSameType(ITypeSymbol first, ITypeSymbol second) =>
       SymbolEqualityComparer.Default.Equals(first, second)
@@ -706,13 +920,14 @@ internal static class ReferenceSearch
    }
 
    /// <summary>
-   /// Compares symbols as declarations in source: the same symbol, or symbols of one kind and name declared at the same
-   /// span of one file path.
+   /// Compares symbols as declarations in source: the same symbol, or symbols of one kind, name and documentation ID
+   /// declared at the same span of one file path.
    /// </summary>
    /// <remarks>
    /// The copies of a declaration in each project that compiles its file match, whatever the projects' assembly names.
-   /// Documentation IDs do not decide, because local functions with one name in one type share an ID, and so do the
-   /// members of projects with one assembly name.
+   /// The ID keeps apart the members that the compiler declares at their type's location, as a record's two Equals. The
+   /// ID alone does not decide, because local functions with one name in one type share an ID, and so do the members
+   /// of projects with one assembly name.
    /// </remarks>
    internal sealed class DeclarationComparer : IEqualityComparer<ISymbol>
    {
@@ -723,7 +938,10 @@ internal static class ReferenceSearch
          || (first is not null
             && second is not null
             && (SymbolEqualityComparer.Default.Equals(first, second)
-               || (first.Kind == second.Kind && first.Name == second.Name && HaveSameDeclaration(first, second))));
+               || (first.Kind == second.Kind
+                  && first.Name == second.Name
+                  && first.GetDocumentationCommentId() == second.GetDocumentationCommentId()
+                  && HaveSameDeclaration(first, second))));
 
       public int GetHashCode(ISymbol symbol) => HashCode.Combine(symbol.Kind, symbol.Name);
    }
@@ -753,7 +971,7 @@ internal static class ReferenceSearch
    /// Paths compare ignoring letter case, as in <see cref="HaveSameDeclaration"/>. A location in a document without a
    /// path matches only locations in the same syntax tree.
    /// </remarks>
-   private sealed class SiteComparer : IEqualityComparer<Location>
+   internal sealed class SiteComparer : IEqualityComparer<Location>
    {
       public static readonly SiteComparer Instance = new();
 
@@ -893,7 +1111,7 @@ internal static class ReferenceSearch
    /// Paths compare ignoring letter case, as <see cref="Solution.GetDocumentIdsWithFilePath"/> links documents; see
    /// <see href="https://github.com/dotnet/roslyn/blob/1324e1d34a0490454837a22370e75bbaeecffb87/src/Workspaces/Core/Portable/Workspace/Solution/SolutionState.CachingFilePathComparer.cs#L32">CachingFilePathComparer</see>.
    /// </remarks>
-   private static bool HaveSameDeclaration(ISymbol first, ISymbol second) =>
+   internal static bool HaveSameDeclaration(ISymbol first, ISymbol second) =>
       first.Locations.Any(location =>
          location.SourceTree is { FilePath.Length: > 0 } tree
          && second.Locations.Any(other =>

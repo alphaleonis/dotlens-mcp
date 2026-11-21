@@ -259,10 +259,10 @@ public class Test
 
    #endregion
 
-   #region GetOutgoingCallsForMethodAsync Tests
+   #region OutgoingCalls.FindAsync Tests
 
    [Fact]
-   public async Task GetOutgoingCallsForMethodAsync_WithMethodCalls_ReturnsCalls()
+   public async Task OutgoingCallsFindAsync_WithMethodCalls_ListsEachCallByName()
    {
       var code = @"
 using System;
@@ -283,17 +283,15 @@ public class Test
          var semanticModel = await document.GetSemanticModelAsync();
          Assert.NotNull(semanticModel);
 
-         var compilation = semanticModel!.Compilation;
-         var testType = compilation.GetTypeByMetadataName("Test");
+         var testType = semanticModel.Compilation.GetTypeByMetadataName("Test");
          Assert.NotNull(testType);
+         var callerMethod = Assert.Single(testType.GetMembers("Caller").OfType<IMethodSymbol>());
 
-         var callerMethod = testType!.GetMembers("Caller").OfType<IMethodSymbol>().FirstOrDefault();
-         Assert.NotNull(callerMethod);
+         var calls = await OutgoingCalls.FindAsync(callerMethod, workspace.CurrentSolution, CancellationToken.None);
 
-         var calls = await IntelligenceHelpers.GetOutgoingCallsForMethodAsync(
-            callerMethod!, workspace.CurrentSolution, 50, CancellationToken.None);
-
-         Assert.NotEmpty(calls);
+         Assert.Equal(
+            [("WriteLine", 8, 17, OutgoingCallKind.Explicit), ("Helper", 9, 9, OutgoingCallKind.Explicit)],
+            calls.Select(c => (c.Callee.Name, c.Location.GetLineSpan().StartLinePosition.Line + 1, c.Location.GetLineSpan().StartLinePosition.Character + 1, c.Kind)));
       }
       finally
       {
@@ -302,7 +300,7 @@ public class Test
    }
 
    [Fact]
-   public async Task GetOutgoingCallsForMethodAsync_WithNoSyntaxReference_ReturnsEmpty()
+   public async Task OutgoingCallsFindAsync_WithNoSyntaxReference_ReturnsEmpty()
    {
       var code = "public class Test { }";
       var (workspace, document) = TestHelpers.CreateWorkspaceWithCode(code);
@@ -311,14 +309,11 @@ public class Test
          var semanticModel = await document.GetSemanticModelAsync();
          Assert.NotNull(semanticModel);
 
-         var compilation = semanticModel!.Compilation;
-         // Get a method without syntax reference (like from metadata)
-         var objectType = compilation.GetSpecialType(SpecialType.System_Object);
-         var toStringMethod = objectType.GetMembers("ToString").OfType<IMethodSymbol>().FirstOrDefault();
-         Assert.NotNull(toStringMethod);
+         // A method from metadata has no declaration to walk.
+         var objectType = semanticModel.Compilation.GetSpecialType(SpecialType.System_Object);
+         var toStringMethod = Assert.Single(objectType.GetMembers("ToString").OfType<IMethodSymbol>());
 
-         var calls = await IntelligenceHelpers.GetOutgoingCallsForMethodAsync(
-            toStringMethod!, workspace.CurrentSolution, 50, CancellationToken.None);
+         var calls = await OutgoingCalls.FindAsync(toStringMethod, workspace.CurrentSolution, CancellationToken.None);
 
          Assert.Empty(calls);
       }
@@ -329,7 +324,7 @@ public class Test
    }
 
    [Fact]
-   public async Task GetOutgoingCallsForMethodAsync_RespectsMaxCalls()
+   public async Task OutgoingCallsFindAsync_RepeatedCall_ListsEachSite()
    {
       var code = @"
 using System;
@@ -341,8 +336,6 @@ public class Test
         Console.WriteLine(""1"");
         Console.WriteLine(""2"");
         Console.WriteLine(""3"");
-        Console.WriteLine(""4"");
-        Console.WriteLine(""5"");
     }
 }";
       var (workspace, document) = TestHelpers.CreateWorkspaceWithCode(code);
@@ -351,16 +344,14 @@ public class Test
          var semanticModel = await document.GetSemanticModelAsync();
          Assert.NotNull(semanticModel);
 
-         var compilation = semanticModel!.Compilation;
-         var testType = compilation.GetTypeByMetadataName("Test");
-         var method = testType!.GetMembers("ManyCallsMethod").OfType<IMethodSymbol>().FirstOrDefault();
-         Assert.NotNull(method);
+         var testType = semanticModel.Compilation.GetTypeByMetadataName("Test");
+         Assert.NotNull(testType);
+         var method = Assert.Single(testType.GetMembers("ManyCallsMethod").OfType<IMethodSymbol>());
 
-         var calls = await IntelligenceHelpers.GetOutgoingCallsForMethodAsync(
-            method!, workspace.CurrentSolution, 2, CancellationToken.None);
+         var calls = await OutgoingCalls.FindAsync(method, workspace.CurrentSolution, CancellationToken.None);
 
-         // Should respect max (but deduplication may reduce it further)
-         Assert.True(calls.Count <= 2);
+         Assert.Equal([8, 9, 10], calls.Select(c => c.Location.GetLineSpan().StartLinePosition.Line + 1));
+         Assert.All(calls, c => Assert.Equal(("WriteLine", OutgoingCallKind.Explicit), (c.Callee.Name, c.Kind)));
       }
       finally
       {

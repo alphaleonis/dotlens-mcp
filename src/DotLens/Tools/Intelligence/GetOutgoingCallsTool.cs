@@ -16,8 +16,20 @@ public record OutgoingCallsResponse
    public required string MethodName { get; init; }
    public string? ContainingType { get; init; }
    public required int OutgoingCallCount { get; init; }
-   /// <summary>List of outgoing calls as SymbolResponse. Null when verbosity is Summary.</summary>
-   public IReadOnlyList<SymbolResponse>? OutgoingCalls { get; init; }
+   /// <summary>The distinct callees, in the order of their first call. Null when verbosity is Summary.</summary>
+   public IReadOnlyList<OutgoingCalleeInfo>? OutgoingCalls { get; init; }
+}
+
+/// <summary>
+/// A member that a method calls, with the kinds of its calls.
+/// </summary>
+public record OutgoingCalleeInfo
+{
+   [Description("The member being called (method, property, constructor, etc.).")]
+   public required SymbolResponse Symbol { get; init; }
+
+   [Description("The distinct ways the method calls the member.")]
+   public required IReadOnlyList<OutgoingCallKind> CallKinds { get; init; }
 }
 
 #endregion
@@ -37,8 +49,10 @@ public class GetOutgoingCallsTool
 
    [McpServerTool(Name = "get_outgoing_calls", ReadOnly = true, Idempotent = true, OpenWorld = false)]
    [Description("""
-      Get the methods, constructors, properties, events and indexers that a method calls explicitly: invocations, object creations, and qualified member and element accesses.
-      Not listed: property reads without a qualifier or through ?., constructor initializers, and calls the compiler inserts, such as foreach, using, await, deconstruction, operators, conversions and spreads.
+      Get the members that a method calls, its lambdas and local functions included, each with the kinds of its calls.
+      A call that names its callee (invocation, object creation, member or element access, constructor initializer) is listed whatever declares the callee, as the member it binds to, not its overrides or implementations.
+      A call made without naming the callee (operator, conversion, delegate invocation without Invoke, foreach, using, await, deconstruction, pattern, collection expression or initializer, spread, query, interpolated string handler, async method builder and the like) is listed under each member declared in the solution that it can run: the implementation or override to which each type that its receiver's value can have dispatches it.
+      Not listed: nameof operands, method groups, attributes, and for a constructor, field initializers and the implicit base constructor call.
       """)]
    public async Task<ToolResult<OutgoingCallsResponse>> GetOutgoingCallsAsync(
       [Description("Method to analyze.")] SymbolLookup target,
@@ -66,17 +80,21 @@ public class GetOutgoingCallsTool
       var methodSymbol = lookupResult.Symbol;
       var solution = _workspace.EnsureSolutionLoaded();
 
-      // Delegate to shared helper for outgoing call collection
-      // Pass int.MaxValue to get all calls, we'll apply maxResults after
-      var distinctSymbols = await IntelligenceHelpers.GetOutgoingCallsForMethodAsync(
-         methodSymbol, solution, int.MaxValue, cancellationToken);
+      var callees = (await OutgoingCalls.FindAsync(methodSymbol, solution, cancellationToken))
+         .GroupBy(call => call.Callee, ReferenceSearch.DeclarationComparer.Instance)
+         .ToList();
 
-      var totalCount = distinctSymbols.Count;
+      var totalCount = callees.Count;
 
-      // Apply maxResults limit and convert to SymbolResponse
-      var distinctCalls = new List<SymbolResponse>();
-      foreach (var s in distinctSymbols.Take(maxResults))
-         distinctCalls.Add(await RoslynHelpers.CreateSymbolResponseAsync(s, verbosity, solution, _workspace.SolutionPath, _workspace.UseAbsolutePaths, cancellationToken));
+      var distinctCalls = new List<OutgoingCalleeInfo>();
+      foreach (var callee in callees.Take(maxResults))
+      {
+         distinctCalls.Add(new OutgoingCalleeInfo
+         {
+            Symbol = await RoslynHelpers.CreateSymbolResponseAsync(callee.Key, verbosity, solution, _workspace.SolutionPath, _workspace.UseAbsolutePaths, cancellationToken),
+            CallKinds = [.. callee.Select(call => call.Kind).Distinct().Order()],
+         });
+      }
 
       // Build context-aware suggestions
       var suggestions = new List<string>
