@@ -66,6 +66,12 @@ internal static class ReferenceSearch
       foreach (var searched in WithExtensionBlockMember(filter.Symbol))
          referencedSymbols.AddRange(await SymbolFinder.FindReferencesAsync(searched, solution, cancellationToken));
 
+      foreach (var (copy, documents) in await filter.FindTargetBaseCopiesAsync(cancellationToken))
+      {
+         referencedSymbols.AddRange((await SymbolFinder.FindReferencesAsync(copy, solution, documents, cancellationToken))
+            .Where(referenced => IsSameSymbol(referenced.Definition, copy)));
+      }
+
       var references = new List<SourceReference>();
       var indexers = new List<IPropertySymbol>();
       foreach (var referenced in referencedSymbols)
@@ -311,8 +317,8 @@ internal static class ReferenceSearch
                types.AddRange(await FindValueTypesAsync(constraint, compilation, solution, cancellationToken, visited));
             break;
          case INamedTypeSymbol { TypeKind: TypeKind.Interface } contract:
-            types.AddRange(await SearchProjectsAsync(solution, contract.OriginalDefinition, projects =>
-               SymbolFinder.FindImplementationsAsync(contract.OriginalDefinition, solution, transitive: true, projects, cancellationToken), cancellationToken));
+            types.AddRange(await SearchProjectsAsync(solution, contract.OriginalDefinition, (searched, projects) =>
+               SymbolFinder.FindImplementationsAsync((INamedTypeSymbol)searched, solution, transitive: true, projects, cancellationToken), cancellationToken));
             break;
          case INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Struct } type:
             types.Add(type);
@@ -322,8 +328,8 @@ internal static class ReferenceSearch
       }
 
       foreach (var baseClass in types.Where(type => type is { TypeKind: TypeKind.Class, IsSealed: false }).Distinct<INamedTypeSymbol>(SymbolEqualityComparer.Default).ToList())
-         types.AddRange(await SearchProjectsAsync(solution, baseClass.OriginalDefinition, projects =>
-            SymbolFinder.FindDerivedClassesAsync(baseClass.OriginalDefinition, solution, transitive: true, projects, cancellationToken), cancellationToken));
+         types.AddRange(await SearchProjectsAsync(solution, baseClass.OriginalDefinition, (searched, projects) =>
+            SymbolFinder.FindDerivedClassesAsync((INamedTypeSymbol)searched, solution, transitive: true, projects, cancellationToken), cancellationToken));
 
       // The searches return a class once for each of its bases in the list; each is checked and dispatched once.
       return
@@ -335,28 +341,101 @@ internal static class ReferenceSearch
    }
 
    /// <summary>
-   /// Returns what <paramref name="search"/> finds in the projects that can refer to <paramref name="symbol"/>: those
-   /// that declare it and those that depend on them, or every project for a symbol from metadata, see
-   /// <see cref="GetSearchScope"/>.
+   /// Returns what <paramref name="search"/> finds for <paramref name="symbol"/> in the projects that can refer to it:
+   /// those that declare it and those that depend on them, or every project for a symbol from metadata, see
+   /// <see cref="GetSearchScope"/>. For a symbol from metadata, it also returns what the search finds for each copy of
+   /// <see cref="FindMetadataCopiesAsync"/> in the projects that see that copy.
    /// </summary>
    /// <remarks>
    /// A search of several projects with one assembly name returns only one of the types they declare with one name, so
    /// each such project is searched apart from the others.
    /// </remarks>
    private static async Task<List<T>> SearchProjectsAsync<T>(
-      Solution solution, ISymbol symbol, Func<IImmutableSet<Project>, Task<IEnumerable<T>>> search, CancellationToken cancellationToken)
+      Solution solution, ISymbol symbol, Func<ISymbol, IImmutableSet<Project>, Task<IEnumerable<T>>> search, CancellationToken cancellationToken)
    {
       var scope = GetSearchScope(solution, [symbol], cancellationToken);
-      var projects = scope is null ? solution.Projects : scope.Select(solution.GetProject).OfType<Project>();
-      var rounds = projects
-         .GroupBy(project => project.AssemblyName, StringComparer.Ordinal)
-         .SelectMany(group => group.Select((project, index) => (project, index)))
-         .GroupBy(entry => entry.index, entry => entry.project);
+      List<(ISymbol Searched, IEnumerable<Project> Projects)> searches =
+         [(symbol, scope is null ? solution.Projects : scope.Select(solution.GetProject).OfType<Project>())];
+      foreach (var (copy, documents) in await FindMetadataCopiesAsync(symbol, solution, cancellationToken))
+         searches.Add((copy, documents.Select(document => document.Project).Distinct()));
+
       var found = new List<T>();
-      foreach (var round in rounds)
-         found.AddRange(await search(ImmutableHashSet.CreateRange(round)));
+      foreach (var (searched, projects) in searches)
+      {
+         var rounds = projects
+            .GroupBy(project => project.AssemblyName, StringComparer.Ordinal)
+            .SelectMany(group => group.Select((project, index) => (project, index)))
+            .GroupBy(entry => entry.index, entry => entry.project);
+         foreach (var round in rounds)
+            found.AddRange(await search(searched, ImmutableHashSet.CreateRange(round)));
+      }
 
       return found;
+   }
+
+   /// <summary>
+   /// Returns the copies of a symbol from metadata that the other reference assemblies of the solution declare, each
+   /// with the documents of the projects that see the symbol through that copy.
+   /// </summary>
+   /// <remarks>
+   /// A project sees a framework symbol through the reference assemblies of its target framework, as a netstandard2.0
+   /// project sees IDisposable in netstandard and a net10.0 project in System.Runtime. SymbolFinder does not match such
+   /// copies to each other when it searches for implementations or for the uses that the compiler inserts, so each copy
+   /// is searched on its own. Only a symbol of the .NET platform has copies, see <see cref="IsPlatformSymbol"/>, and only
+   /// in a solution of <see cref="TakesObjectFromSeveralAssembliesAsync"/>.
+   /// </remarks>
+   private static async Task<List<(ISymbol Copy, IImmutableSet<Document> Documents)>> FindMetadataCopiesAsync(
+      ISymbol symbol, Solution solution, CancellationToken cancellationToken)
+   {
+      var definition = symbol.OriginalDefinition;
+      if (!IsPlatformSymbol(definition)
+         || definition.GetDocumentationCommentId() is not { } id
+         || !await TakesObjectFromSeveralAssembliesAsync(solution, cancellationToken))
+         return [];
+
+      var copies = new List<(ISymbol Copy, List<Document> Documents)>();
+      foreach (var project in solution.Projects.Where(project => project.SupportsCompilation))
+      {
+         if (await project.GetCompilationAsync(cancellationToken) is not { } compilation
+            || DocumentationCommentId.GetFirstSymbolForDeclarationId(id, compilation) is not { } copy
+            || copy.ContainingAssembly?.Identity.Name == definition.ContainingAssembly?.Identity.Name
+            || !IsSameSymbol(copy, definition))
+            continue;
+
+         IEnumerable<Document> documents = [.. project.Documents, .. await project.GetSourceGeneratedDocumentsAsync(cancellationToken)];
+         var known = copies.FindIndex(entry => entry.Copy.ContainingAssembly?.Identity.Name == copy.ContainingAssembly?.Identity.Name);
+         if (known < 0)
+            copies.Add((copy, [.. documents]));
+         else
+            copies[known].Documents.AddRange(documents);
+      }
+
+      return [.. copies.Select(entry => (entry.Copy, (IImmutableSet<Document>)ImmutableHashSet.CreateRange(entry.Documents)))];
+   }
+
+   /// <summary>The result of <see cref="TakesObjectFromSeveralAssembliesAsync"/> for each solution snapshot.</summary>
+   private static readonly ConditionalWeakTable<Solution, StrongBox<bool>> ObjectAssemblyMixes = new();
+
+   /// <summary>
+   /// Returns whether the projects of the solution take object from differently named assemblies, as projects of
+   /// netstandard2.0 and of .NET do. Copies of <see cref="FindMetadataCopiesAsync"/> are searched only in such a solution.
+   /// </summary>
+   private static async Task<bool> TakesObjectFromSeveralAssembliesAsync(Solution solution, CancellationToken cancellationToken)
+   {
+      if (ObjectAssemblyMixes.TryGetValue(solution, out var known))
+         return known.Value;
+
+      var names = new HashSet<string>(StringComparer.Ordinal);
+      foreach (var project in solution.Projects.Where(project => project.SupportsCompilation))
+      {
+         if (await project.GetCompilationAsync(cancellationToken) is { } compilation
+            && compilation.GetSpecialType(SpecialType.System_Object).ContainingAssembly?.Identity.Name is { } name)
+            names.Add(name);
+      }
+
+      var mixed = names.Count > 1;
+      ObjectAssemblyMixes.AddOrUpdate(solution, new StrongBox<bool>(mixed));
+      return mixed;
    }
 
    /// <summary>
@@ -374,42 +453,31 @@ internal static class ReferenceSearch
       var seen = new HashSet<ISymbol>(SymbolEqualityComparer.Default) { called };
       List<ISymbol> direct = [called];
       if (called.ContainingType is { TypeKind: TypeKind.Interface })
-         direct.AddRange((await SearchProjectsAsync(solution, called, projects => SymbolFinder.FindImplementationsAsync(called, solution, projects, cancellationToken), cancellationToken)).Select(implementation => implementation.OriginalDefinition).Where(seen.Add));
+         direct.AddRange((await SearchProjectsAsync(solution, called, (searched, projects) => SymbolFinder.FindImplementationsAsync(searched, solution, projects, cancellationToken), cancellationToken)).Select(implementation => implementation.OriginalDefinition).Where(seen.Add));
 
       // FindOverridesAsync is transitive, so the overrides it returns need no search of their own. When nothing
       // overrides the member, it also returns the members that hide it with new and their overrides.
       var members = new List<ISymbol>(direct);
       foreach (var member in direct.Where(member => member is { IsVirtual: true } or { IsAbstract: true } or { IsOverride: true }))
-         members.AddRange((await SearchProjectsAsync(solution, member, projects => SymbolFinder.FindOverridesAsync(member, solution, projects, cancellationToken), cancellationToken)).Select(found => found.OriginalDefinition).Where(found => OverridesMember(found, member)).Where(seen.Add));
+         members.AddRange((await SearchProjectsAsync(solution, member, (searched, projects) => SymbolFinder.FindOverridesAsync(searched, solution, projects, cancellationToken), cancellationToken)).Select(found => found.OriginalDefinition).Where(found => OverridesMember(found, member)).Where(seen.Add));
 
       return [.. members.Select(member => GetMemberTarget(member))];
    }
 
    /// <summary>
    /// Returns whether <paramref name="member"/> overrides <paramref name="baseMember"/>, directly or through the members
-   /// it overrides in turn, see <see cref="IsSameMember"/>.
+   /// it overrides in turn, see <see cref="IsSameSymbol"/>.
    /// </summary>
    private static bool OverridesMember(ISymbol member, ISymbol baseMember)
    {
       for (var current = GetOverriddenMember(member); current is not null; current = GetOverriddenMember(current))
       {
-         if (IsSameMember(current, baseMember))
+         if (IsSameSymbol(current, baseMember))
             return true;
       }
 
       return false;
    }
-
-   /// <summary>
-   /// Returns whether two symbols are the same declaration, see <see cref="IsSameSymbol"/>, or one framework member that
-   /// two reference assemblies declare, as netstandard and System.Runtime both declare object.
-   /// </summary>
-   private static bool IsSameMember(ISymbol first, ISymbol second) =>
-      IsSameSymbol(first, second)
-      || (!first.Locations.Any(location => location.IsInSource)
-         && !second.Locations.Any(location => location.IsInSource)
-         && first.OriginalDefinition.GetDocumentationCommentId() is { } id
-         && id == second.OriginalDefinition.GetDocumentationCommentId());
 
    /// <summary>
    /// Returns whether a value of <paramref name="receiver"/> can be a <paramref name="type"/>, as far as ref structs
@@ -488,6 +556,7 @@ internal static class ReferenceSearch
       private readonly Dictionary<ISymbol, bool> _hidingOnly = new(SymbolEqualityComparer.Default);
       private List<INamedTypeSymbol>? _dispatchTypes;
       private bool _hasDispatchTypes;
+      private List<(ISymbol Copy, IImmutableSet<Document> Documents)>? _baseCopies;
 
       public ISymbol Symbol => symbol;
 
@@ -499,6 +568,32 @@ internal static class ReferenceSearch
 
       public Task<List<ISymbol>> GetTargetBasesAsync(CancellationToken cancellationToken) =>
          GetBaseMembersAsync(Target, _baseMembers, solution, cancellationToken);
+
+      /// <summary>
+      /// Returns the copies of the members from metadata that the searched member overrides or implements, see
+      /// <see cref="FindMetadataCopiesAsync"/>. The cascade of find-references to those members misses the uses that the
+      /// compiler inserts through a copy, such as a using or foreach in a project of another target framework.
+      /// </summary>
+      public async Task<List<(ISymbol Copy, IImmutableSet<Document> Documents)>> FindTargetBaseCopiesAsync(CancellationToken cancellationToken)
+      {
+         if (_baseCopies is not null)
+            return _baseCopies;
+
+         if (!await TakesObjectFromSeveralAssembliesAsync(solution, cancellationToken))
+            return _baseCopies = [];
+
+         var copies = new List<(ISymbol Copy, IImmutableSet<Document> Documents)>();
+         foreach (var baseMember in await GetTargetBasesAsync(cancellationToken))
+         {
+            foreach (var copy in await FindMetadataCopiesAsync(baseMember, solution, cancellationToken))
+            {
+               if (!copies.Any(known => SymbolEqualityComparer.Default.Equals(known.Copy, copy.Copy)))
+                  copies.Add(copy);
+            }
+         }
+
+         return _baseCopies = copies;
+      }
 
       /// <summary>
       /// Returns whether the reference of find-references to <paramref name="definition"/> reaches the searched member.
@@ -594,7 +689,7 @@ internal static class ReferenceSearch
       {
          if (member.ContainingType is not { TypeKind: TypeKind.Class } memberType
             || member.Kind != target.Kind
-            || IsSameMember(member, target)
+            || IsSameSymbol(member, target)
             || OverridesMember(member, target)
             || OverridesMember(target, member))
             return false;
@@ -605,7 +700,7 @@ internal static class ReferenceSearch
          if (target.ContainingType is not { TypeKind: TypeKind.Interface } || !HidesBaseMember(member, memberType))
             return false;
 
-         var overrides = (await SearchProjectsAsync(solution, member, projects => SymbolFinder.FindOverridesAsync(member, solution, projects, cancellationToken), cancellationToken))
+         var overrides = (await SearchProjectsAsync(solution, member, (searched, projects) => SymbolFinder.FindOverridesAsync(searched, solution, projects, cancellationToken), cancellationToken))
             .Where(found => OverridesMember(found, member));
          var related = new List<ISymbol>();
          for (ISymbol? current = member; current is not null; current = GetOverriddenMember(current))
@@ -613,7 +708,7 @@ internal static class ReferenceSearch
 
          foreach (var candidate in related.Concat(overrides))
          {
-            if ((await GetBaseMembersAsync(candidate, _baseMembers, solution, cancellationToken)).Any(baseMember => IsSameMember(baseMember, target)))
+            if ((await GetBaseMembersAsync(candidate, _baseMembers, solution, cancellationToken)).Any(baseMember => IsSameSymbol(baseMember, target)))
                return false;
          }
 
@@ -623,7 +718,7 @@ internal static class ReferenceSearch
          {
             for (var current = type.BaseType; current is not null; current = current.BaseType)
             {
-               if (IsSameMember(current, baseType))
+               if (IsSameSymbol(current, baseType))
                   return true;
             }
 
@@ -2587,7 +2682,14 @@ internal static class ReferenceSearch
          callerInfos.AddRange(await SymbolFinder.FindCallersAsync(searched, solution, cancellationToken));
 
       var filter = new DispatchFilter(symbol, solution, DispatchRule.Implicit, UseScope.Calls);
-      var implicitReferences = await FindImplicitReferencesAsync(filter, callerInfos, solution, cancellationToken);
+      var copies = await filter.FindTargetBaseCopiesAsync(cancellationToken);
+      foreach (var (copy, documents) in copies)
+      {
+         callerInfos.AddRange((await SymbolFinder.FindCallersAsync(copy, solution, documents, cancellationToken))
+            .Where(callerInfo => IsSameSymbol(callerInfo.CalledSymbol, copy)));
+      }
+
+      var implicitReferences = await FindImplicitReferencesAsync(filter, callerInfos, copies, solution, cancellationToken);
       var callers = new CallerList();
       var sites = new HashSet<Location>(SiteComparer.Instance);
       foreach (var callerInfo in callerInfos)
@@ -2716,7 +2818,8 @@ internal static class ReferenceSearch
 
    /// <summary>
    /// Returns the implicit references among the uses that <paramref name="callerInfos"/> list through a member other
-   /// than the searched one, by site, as find-references reports them.
+   /// than the searched one, by site, as find-references reports them for the searched member and for
+   /// <paramref name="copies"/>, see <see cref="DispatchFilter.FindTargetBaseCopiesAsync"/>.
    /// </summary>
    /// <remarks>
    /// Find-callers does not tell an implicit use from an explicit one, so find-references decides, in the documents
@@ -2724,7 +2827,11 @@ internal static class ReferenceSearch
    /// their receivers only as <see cref="DispatchRule.Implicit"/> says.
    /// </remarks>
    private static async Task<Dictionary<Location, ReferenceLocation>> FindImplicitReferencesAsync(
-      DispatchFilter filter, IReadOnlyList<SymbolCallerInfo> callerInfos, Solution solution, CancellationToken cancellationToken)
+      DispatchFilter filter,
+      IReadOnlyList<SymbolCallerInfo> callerInfos,
+      IReadOnlyList<(ISymbol Copy, IImmutableSet<Document> Documents)> copies,
+      Solution solution,
+      CancellationToken cancellationToken)
    {
       var references = new Dictionary<Location, ReferenceLocation>(SiteComparer.Instance);
       var documents = new HashSet<Document>();
@@ -2748,6 +2855,19 @@ internal static class ReferenceSearch
          foreach (var referenced in await SymbolFinder.FindReferencesAsync(searched, solution, ImmutableHashSet.CreateRange(documents), cancellationToken))
          {
             foreach (var reference in referenced.Locations.Where(reference => reference.IsImplicit))
+               references.TryAdd(reference.Location, reference);
+         }
+      }
+
+      foreach (var (copy, copyDocuments) in copies)
+      {
+         var searchedDocuments = copyDocuments.Intersect(documents);
+         if (searchedDocuments.Count == 0)
+            continue;
+
+         foreach (var referenced in await SymbolFinder.FindReferencesAsync(copy, solution, searchedDocuments, cancellationToken))
+         {
+            foreach (var reference in referenced.Locations.Where(reference => reference.IsImplicit && IsSameSymbol(referenced.Definition, copy)))
                references.TryAdd(reference.Location, reference);
          }
       }
@@ -2975,7 +3095,10 @@ internal static class ReferenceSearch
    /// </summary>
    /// <remarks>
    /// Two compilations can each hold their own instance of one symbol, so the documentation IDs decide, within one
-   /// assembly or within one declaration in a file that several projects compile.
+   /// assembly, within one declaration in a file that several projects compile, or between two symbols of the .NET
+   /// platform, see <see cref="IsPlatformSymbol"/>. Two reference assemblies can declare one framework symbol, as
+   /// netstandard and System.Runtime both declare IDisposable, and a project of each target framework sees the symbol
+   /// through its own.
    /// </remarks>
    private static bool IsSameSymbol(ISymbol first, ISymbol second)
    {
@@ -2985,7 +3108,41 @@ internal static class ReferenceSearch
          || (firstDefinition.GetDocumentationCommentId() is { } id
             && id == secondDefinition.GetDocumentationCommentId()
             && (firstDefinition.ContainingAssembly?.Identity.Name == secondDefinition.ContainingAssembly?.Identity.Name
-               || HaveSameDeclaration(firstDefinition, secondDefinition)));
+               || HaveSameDeclaration(firstDefinition, secondDefinition)
+               || (IsPlatformSymbol(firstDefinition) && IsPlatformSymbol(secondDefinition))));
+   }
+
+   /// <summary>
+   /// The public key tokens that sign the assemblies of the .NET platform: ECMA for mscorlib, Microsoft for the
+   /// reference assemblies of .NET, the open-source key for netstandard and packages such as Microsoft.Bcl.AsyncInterfaces,
+   /// and System.Private.CoreLib's own.
+   /// </summary>
+   private static readonly ImmutableHashSet<string> PlatformKeyTokens =
+      ["b77a5c561934e089", "b03f5f7f11d50a3a", "cc7b13ffcd2ddd51", "7cec85d7bea7798e"];
+
+   /// <summary>
+   /// Returns whether an assembly of the .NET platform declares the symbol from metadata, in a type that code outside the
+   /// assembly can name.
+   /// </summary>
+   /// <remarks>
+   /// The platform declares each public type name once, and each other platform assembly that declares the name forwards
+   /// it there at run time, as the netstandard facade of .NET forwards IDisposable to System.Runtime. Assemblies of other
+   /// publishers can declare different types with one name, as System.Interactive.Async 3 declared IAsyncEnumerator.
+   /// </remarks>
+   private static bool IsPlatformSymbol(ISymbol definition)
+   {
+      if (definition.Locations.Any(location => location.IsInSource)
+         || definition.ContainingAssembly?.Identity.PublicKeyToken is not { IsDefaultOrEmpty: false } token
+         || !PlatformKeyTokens.Contains(Convert.ToHexStringLower(token.AsSpan())))
+         return false;
+
+      for (var type = definition as INamedTypeSymbol ?? definition.ContainingType; type is not null; type = type.ContainingType)
+      {
+         if (type.DeclaredAccessibility != Accessibility.Public)
+            return false;
+      }
+
+      return true;
    }
 
    /// <summary>

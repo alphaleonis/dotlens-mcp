@@ -1,16 +1,18 @@
 using DotLens.Infrastructure;
+using DotLens.Infrastructure.SymbolLookup;
 using DotLens.Tools.Analysis;
 using DotLens.Tools.Intelligence;
 using DotLens.Tools.Shared;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Xunit;
 
 namespace DotLens.Tests.Integration;
 
 /// <summary>
-/// Covers the dispatch entries of get_outgoing_calls, and find_unused_code, for a net10.0 project and a netstandard2.0
-/// library whose calls reach each other's overrides and implementations, as each declares object through another
-/// reference assembly.
+/// Covers get_outgoing_calls, find_callers and find_unused_code for a net10.0 project and a netstandard2.0 library whose
+/// calls reach each other's overrides and implementations, as each sees object and the framework interfaces through
+/// other reference assemblies.
 /// </summary>
 public class CrossFrameworkFixtureTests : IClassFixture<CrossFrameworkFixtureWorkspace>
 {
@@ -45,7 +47,54 @@ public class CrossFrameworkFixtureTests : IClassFixture<CrossFrameworkFixtureWor
       ],
    };
 
+   /// <summary>
+   /// The calls of each method of CrossInterfaceUses, and of LibraryInterfaceCalls.Read, that reach implementations of
+   /// framework interfaces in the project of the other target framework.
+   /// </summary>
+   private static readonly Dictionary<string, (string Callee, int Line, int Column, OutgoingCallKind Kind)[]> ExpectedInterfaceCalls = new()
+   {
+      ["Use"] =
+      [
+         ("CrossFrameworkLibrary.ReflectedCursor.Dispose()", 7, 7, OutgoingCallKind.Using),
+         ("CrossFrameworkLibrary.ReflectedExplicitResource.System.IDisposable.Dispose()", 7, 7, OutgoingCallKind.Using),
+         ("CrossFrameworkLibrary.ReflectedResource.Dispose()", 7, 7, OutgoingCallKind.Using),
+      ],
+      ["UseAsync"] =
+      [
+         ("CrossFrameworkLibrary.ReflectedAsyncResource.DisposeAsync()", 14, 7, OutgoingCallKind.Using),
+      ],
+      ["Loop"] =
+      [
+         ("CrossFrameworkLibrary.ReflectedCursor.Current", 21, 7, OutgoingCallKind.ForEach),
+         ("CrossFrameworkLibrary.ReflectedCursor.Dispose()", 21, 7, OutgoingCallKind.ForEach),
+         ("CrossFrameworkLibrary.ReflectedCursor.MoveNext()", 21, 7, OutgoingCallKind.ForEach),
+         ("CrossFrameworkLibrary.ReflectedSequence.GetEnumerator()", 21, 7, OutgoingCallKind.ForEach),
+      ],
+      ["Find"] =
+      [
+         ("System.IServiceProvider.GetService(System.Type)", 26, 70, OutgoingCallKind.Explicit),
+         ("CrossFrameworkLibrary.ReflectedExplicitProvider.System.IServiceProvider.GetService(System.Type)", 26, 70, OutgoingCallKind.Dispatch),
+         ("CrossFrameworkLibrary.ReflectedProvider.GetService(System.Type)", 26, 70, OutgoingCallKind.Dispatch),
+      ],
+      ["Same"] =
+      [
+         ("System.IEquatable<T>.Equals(T?)", 28, 83, OutgoingCallKind.Explicit),
+         ("CrossFrameworkLibrary.ReflectedOrderKey.Equals(CrossFrameworkLibrary.ReflectedOrderKey?)", 28, 83, OutgoingCallKind.Dispatch),
+      ],
+      ["Order"] =
+      [
+         ("System.IComparable<T>.CompareTo(T?)", 30, 84, OutgoingCallKind.Explicit),
+         ("CrossFrameworkLibrary.ReflectedOrderKey.CompareTo(CrossFrameworkLibrary.ReflectedOrderKey?)", 30, 84, OutgoingCallKind.Dispatch),
+      ],
+      ["Read"] =
+      [
+         ("CrossFrameworkTestProject.LocalWords.GetEnumerator()", 9, 7, OutgoingCallKind.ForEach),
+      ],
+   };
+
    public static TheoryData<string> Methods => [.. ExpectedCalls.Keys];
+
+   public static TheoryData<string> InterfaceMethods => [.. ExpectedInterfaceCalls.Keys];
 
    [Theory]
    [MemberData(nameof(Methods))]
@@ -60,6 +109,41 @@ public class CrossFrameworkFixtureTests : IClassFixture<CrossFrameworkFixtureWor
    }
 
    /// <summary>
+   /// The using, await using and foreach calls bind to the net10.0 interface members, which the netstandard2.0 library
+   /// implements through its own reference assemblies, and the other way round for LibraryInterfaceCalls.Read.
+   /// </summary>
+   [Theory]
+   [MemberData(nameof(InterfaceMethods))]
+   public async Task OutgoingCalls_CallOnAFrameworkInterfaceMember_ListsTheImplementationsOfTheOtherProject(string method)
+   {
+      var solution = _fixture.Workspace.EnsureSolutionLoaded();
+      var uses = await GetInterfaceUsesAsync(solution);
+
+      var calls = await OutgoingCalls.FindAsync(Assert.Single(uses.SelectMany(type => type.GetMembers(method)).OfType<IMethodSymbol>()), solution, CT);
+
+      Assert.Equal(ExpectedInterfaceCalls[method], calls.Select(call => (call.Callee.ToDisplayString(), Line(call.Location), Column(call.Location), call.Kind)));
+   }
+
+   [Fact]
+   public async Task AnalyzeMethod_ForEachOnAFrameworkInterface_ListsTheImplementationsOfTheOtherProject()
+   {
+      var tool = new AnalyzeMethodTool(_fixture.Workspace, new SymbolLookupService(_fixture.Workspace));
+
+      var result = await tool.AnalyzeMethodAsync(new LookupByName { Name = "CrossInterfaceUses.Loop" }, IncludeCalls.Outgoing, cancellationToken: CT);
+
+      var calls = result.Data.OutgoingCalls ?? throw new InvalidOperationException("Compact verbosity lists outgoing calls");
+      Assert.Equal(
+         [
+            ("CrossFrameworkLibrary.ReflectedCursor", "Current", 21, 7, OutgoingCallKind.ForEach),
+            ("CrossFrameworkLibrary.ReflectedCursor", "Dispose", 21, 7, OutgoingCallKind.ForEach),
+            ("CrossFrameworkLibrary.ReflectedCursor", "MoveNext", 21, 7, OutgoingCallKind.ForEach),
+            ("CrossFrameworkLibrary.ReflectedSequence", "GetEnumerator", 21, 7, OutgoingCallKind.ForEach),
+         ],
+         calls.Select(call => (call.Symbol.ContainingType, call.Symbol.Name, call.CallSite.Line, call.CallSite.Column, call.Kind)));
+      Assert.Equal(4, result.Data.OutgoingCallCount);
+   }
+
+   /// <summary>
    /// Each member of both projects that the calls reach, by binding or by dispatch, lists exactly the sites under
    /// find_callers that get_outgoing_calls lists it at.
    /// </summary>
@@ -68,13 +152,149 @@ public class CrossFrameworkFixtureTests : IClassFixture<CrossFrameworkFixtureWor
    {
       var solution = _fixture.Workspace.EnsureSolutionLoaded();
       var uses = await GetUsesAsync(solution);
-      var methods = uses.GetMembers().OfType<IMethodSymbol>().Where(method => method.MethodKind == MethodKind.Ordinary).ToList();
+
+      await AssertOutgoingCallsMatchFindCallersAsync(solution, [uses], expectedCallees: 9);
+   }
+
+   /// <summary>
+   /// See <see cref="OutgoingCallsAndFindCallers_CallsAcrossTargetFrameworks_ListEachOtherInBothDirections"/>, for the calls
+   /// that reach implementations of framework interfaces.
+   /// </summary>
+   [Fact]
+   public async Task OutgoingCallsAndFindCallers_InterfaceCallsAcrossTargetFrameworks_ListEachOtherInBothDirections()
+   {
+      var solution = _fixture.Workspace.EnsureSolutionLoaded();
+
+      await AssertOutgoingCallsMatchFindCallersAsync(solution, await GetInterfaceUsesAsync(solution), expectedCallees: 15);
+   }
+
+   /// <summary>
+   /// Each use reaches the member across target frameworks: a using, foreach or call through object in the project of
+   /// the other framework, or the member's own explicit interface implementation. HashAny also binds to object's
+   /// GetHashCode through netstandard, and is listed once.
+   /// </summary>
+   [Theory]
+   [InlineData("CrossFrameworkLibrary", "CrossFrameworkLibrary.ReflectedResource", "Dispose", new[] { "CrossInterfaceUses.cs:7:7" })]
+   [InlineData("CrossFrameworkLibrary", "CrossFrameworkLibrary.ReflectedExplicitResource", "System.IDisposable.Dispose", new[] { "CrossInterfaceUses.cs:7:7" })]
+   [InlineData("CrossFrameworkLibrary", "CrossFrameworkLibrary.ReflectedAsyncResource", "DisposeAsync", new[] { "CrossInterfaceUses.cs:14:7" })]
+   [InlineData("CrossFrameworkLibrary", "CrossFrameworkLibrary.ReflectedCursor", "Dispose", new[] { "CrossInterfaceUses.cs:21:7", "CrossInterfaceUses.cs:7:7" })]
+   [InlineData("CrossFrameworkLibrary", "CrossFrameworkLibrary.ReflectedCursor", "Current", new[] { "CrossInterfaceUses.cs:21:7", "ReflectedInterfaces.cs:47:34" })]
+   [InlineData("CrossFrameworkLibrary", "CrossFrameworkLibrary.ReflectedSequence", "GetEnumerator", new[] { "CrossInterfaceUses.cs:21:7", "ReflectedInterfaces.cs:38:47" })]
+   [InlineData("CrossFrameworkTestProject", "CrossFrameworkTestProject.LocalWords", "GetEnumerator", new[] { "LibraryInterfaceCalls.cs:9:7", "LocalWords.cs:10:47" })]
+   [InlineData("CrossFrameworkTestProject", "CrossFrameworkTestProject.LocalNote", "GetHashCode", new[] { "LibraryCalls.cs:5:53" })]
+   public async Task FindReferences_ImplementationUsedAcrossTargetFrameworks_ListsEachUseOnce(string projectName, string typeName, string memberName, string[] expected)
+   {
+      var solution = _fixture.Workspace.EnsureSolutionLoaded();
+      var compilation = await solution.Projects.Single(project => project.Name == projectName).GetCompilationAsync(CT)
+         ?? throw new InvalidOperationException("The fixture project compiles");
+      var type = compilation.GetTypeByMetadataName(typeName) ?? throw new InvalidOperationException($"The fixture declares {typeName}");
+
+      var references = await ReferenceSearch.FindReferencesAsync(Assert.Single(type.GetMembers(memberName)), solution, CT);
+
+      Assert.Equal(expected, references.Select(reference => $"{Path.GetFileName(reference.Location.SourceTree?.FilePath)}:{Line(reference.Location)}:{Column(reference.Location)}").Order(StringComparer.Ordinal));
+   }
+
+   /// <summary>
+   /// Two unsigned assemblies with different names each declare SideBySide.IThing, one for the library and one for the
+   /// net10.0 project, so the interfaces share a documentation ID but are different types at run time.
+   /// </summary>
+   [Fact]
+   public async Task CallersAndUses_SameTypeNameInTwoUnrelatedAssemblies_StayApart()
+   {
+      var (solution, library, app) = await AddSideBySideContractsAsync(_fixture.Workspace.EnsureSolutionLoaded());
+      var libraryThing = GetMember(library, "CrossFrameworkLibrary.LibraryThing", "Run");
+      var appThing = GetMember(app, "CrossFrameworkTestProject.AppThing", "Run");
+      var call = (IMethodSymbol)GetMember(app, "CrossFrameworkTestProject.ThingCalls", "Call");
+
+      var libraryCallers = await ReferenceSearch.FindCallersAsync(libraryThing, solution, CT);
+      var appCallers = await ReferenceSearch.FindCallersAsync(appThing, solution, CT);
+      var libraryReferences = await ReferenceSearch.FindReferencesAsync(libraryThing, solution, CT);
+      var calls = await OutgoingCalls.FindAsync(call, solution, CT);
+      var usage = new UsageAnalysis(solution, new FrameworkEntryPoints(null));
+
+      Assert.Empty(libraryCallers);
+      Assert.Equal(["Call"], appCallers.Select(caller => caller.CallingSymbol?.Name));
+      Assert.Empty(libraryReferences);
+      Assert.Equal(
+         [("SideBySide.IThing.Run()", OutgoingCallKind.Explicit), ("CrossFrameworkTestProject.AppThing.Run()", OutgoingCallKind.Dispatch)],
+         calls.Select(outgoing => (outgoing.Callee.ToDisplayString(), outgoing.Kind)));
+      Assert.False(await usage.IsUsedAsync(GetMember(library, "CrossFrameworkLibrary.LibraryThing", "RunLibrary"), CT));
+      Assert.True(await usage.IsUsedAsync(GetMember(app, "CrossFrameworkTestProject.AppThing", "RunApp"), CT));
+   }
+
+   /// <summary>
+   /// Returns the fixture solution with SideBySide.IThing from an assembly of its own in each project, and a class that
+   /// implements it in each, nothing in source creating either class.
+   /// </summary>
+   private static async Task<(Solution Solution, Compilation Library, Compilation App)> AddSideBySideContractsAsync(Solution solution)
+   {
+      const string Contract = "namespace SideBySide { public interface IThing { void Run(); } }";
+      var libraryProject = solution.Projects.Single(project => project.Name == "CrossFrameworkLibrary");
+      var appProject = solution.Projects.Single(project => project.Name == "CrossFrameworkTestProject");
+      solution = solution
+         .AddMetadataReference(libraryProject.Id, await EmitAsync("SideBySideLibraryContracts", Contract, libraryProject))
+         .AddMetadataReference(appProject.Id, await EmitAsync("SideBySideAppContracts", Contract, appProject))
+         .AddDocument(DocumentId.CreateNewId(libraryProject.Id), "LibraryThing.cs", """
+            namespace CrossFrameworkLibrary;
+
+            internal sealed class LibraryThing : SideBySide.IThing
+            {
+               public void Run() => RunLibrary();
+
+               private static void RunLibrary()
+               {
+               }
+            }
+            """, filePath: Path.Combine(Path.GetTempPath(), "SideBySide", "LibraryThing.cs"))
+         .AddDocument(DocumentId.CreateNewId(appProject.Id), "AppThing.cs", """
+            namespace CrossFrameworkTestProject;
+
+            internal sealed class AppThing : SideBySide.IThing
+            {
+               public void Run() => RunApp();
+
+               private static void RunApp()
+               {
+               }
+            }
+
+            public static class ThingCalls
+            {
+               public static void Call(SideBySide.IThing thing) => thing.Run();
+            }
+            """, filePath: Path.Combine(Path.GetTempPath(), "SideBySide", "AppThing.cs"));
+
+      var library = await (solution.GetProject(libraryProject.Id)?.GetCompilationAsync(CT) ?? Task.FromResult<Compilation?>(null))
+         ?? throw new InvalidOperationException("The library compiles");
+      var app = await (solution.GetProject(appProject.Id)?.GetCompilationAsync(CT) ?? Task.FromResult<Compilation?>(null))
+         ?? throw new InvalidOperationException("The project compiles");
+      Assert.Empty(library.GetDiagnostics(CT).Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error));
+      Assert.Empty(app.GetDiagnostics(CT).Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error));
+      return (solution, library, app);
+
+      static async Task<MetadataReference> EmitAsync(string assemblyName, string code, Project project)
+      {
+         var references = (await project.GetCompilationAsync(CT) ?? throw new InvalidOperationException("The fixture project compiles")).References;
+         var compilation = CSharpCompilation.Create(assemblyName, [CSharpSyntaxTree.ParseText(code, cancellationToken: CT)], references, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+         using var stream = new MemoryStream();
+         var result = compilation.Emit(stream, cancellationToken: CT);
+         Assert.True(result.Success, string.Join(Environment.NewLine, result.Diagnostics));
+         return MetadataReference.CreateFromImage(stream.ToArray());
+      }
+   }
+
+   private static ISymbol GetMember(Compilation compilation, string typeName, string memberName) =>
+      Assert.Single((compilation.GetTypeByMetadataName(typeName) ?? throw new InvalidOperationException($"The solution declares {typeName}")).GetMembers(memberName));
+
+   private static async Task AssertOutgoingCallsMatchFindCallersAsync(Solution solution, IReadOnlyList<INamedTypeSymbol> types, int expectedCallees)
+   {
+      var methods = types.SelectMany(type => type.GetMembers()).OfType<IMethodSymbol>().Where(method => method.MethodKind == MethodKind.Ordinary).ToList();
       var calls = new List<(IMethodSymbol Method, OutgoingCall Call)>();
       foreach (var method in methods)
          calls.AddRange((await OutgoingCalls.FindAsync(method, solution, CT)).Select(call => (method, call)));
 
       var callees = calls.Select(entry => entry.Call.Callee).Distinct(ReferenceSearch.DeclarationComparer.Instance).ToList();
-      Assert.Equal(9, callees.Count);
+      Assert.Equal(expectedCallees, callees.Count);
       foreach (var callee in callees)
       {
          var listed = calls
@@ -93,11 +313,13 @@ public class CrossFrameworkFixtureTests : IClassFixture<CrossFrameworkFixtureWor
    }
 
    /// <summary>
-   /// Nothing in source creates ReflectedNote or LocalNote. So only calls through object from the project of the other
-   /// target framework run the private helpers of their overrides. The public members that nothing calls are reported.
+   /// Nothing in source creates the internal types of ReflectedNote.cs, LocalNote.cs, ReflectedInterfaces.cs and
+   /// LocalWords.cs. So only calls through object or a framework interface from the project of the other target framework
+   /// run the private helpers of their overrides and implementations. The public members that nothing calls are reported,
+   /// such as the implementations of the non-generic IEnumerable and IEnumerator.
    /// </summary>
    [Fact]
-   public async Task FindUnusedCode_OverridesCalledThroughObjectAcrossTargetFrameworks_CountsTheirHelpersAsUsed()
+   public async Task FindUnusedCode_CallsAcrossTargetFrameworks_CountTheHelpersOfTheOverridesAndImplementationsTheyReachAsUsed()
    {
       var tool = new FindUnusedCodeTool(_fixture.Workspace);
 
@@ -108,13 +330,26 @@ public class CrossFrameworkFixtureTests : IClassFixture<CrossFrameworkFixtureWor
          {
             (typeof(ClassSymbolResponse), "LibraryCalls", "LibraryCalls.cs", 3),
             (typeof(MethodSymbolResponse), "HashAny", "LibraryCalls.cs", 5),
+            (typeof(ClassSymbolResponse), "LibraryInterfaceCalls", "LibraryInterfaceCalls.cs", 5),
+            (typeof(MethodSymbolResponse), "Read", "LibraryInterfaceCalls.cs", 7),
+            (typeof(MethodSymbolResponse), "System.Collections.IEnumerable.GetEnumerator", "ReflectedInterfaces.cs", 38),
+            (typeof(PropertySymbolResponse), "System.Collections.IEnumerator.Current", "ReflectedInterfaces.cs", 47),
+            (typeof(MethodSymbolResponse), "Reset", "ReflectedInterfaces.cs", 51),
             (typeof(ClassSymbolResponse), "SharedNote", "SharedTypes.cs", 3),
             (typeof(ClassSymbolResponse), "LibraryTask", "SharedTypes.cs", 17),
+            (typeof(ClassSymbolResponse), "CrossInterfaceUses", "CrossInterfaceUses.cs", 3),
+            (typeof(MethodSymbolResponse), "Use", "CrossInterfaceUses.cs", 5),
+            (typeof(MethodSymbolResponse), "UseAsync", "CrossInterfaceUses.cs", 12),
+            (typeof(MethodSymbolResponse), "Loop", "CrossInterfaceUses.cs", 19),
+            (typeof(MethodSymbolResponse), "Find", "CrossInterfaceUses.cs", 26),
+            (typeof(MethodSymbolResponse), "Same", "CrossInterfaceUses.cs", 28),
+            (typeof(MethodSymbolResponse), "Order", "CrossInterfaceUses.cs", 30),
             (typeof(ClassSymbolResponse), "LocalTask", "CrossUses.cs", 5),
             (typeof(ClassSymbolResponse), "CrossUses", "CrossUses.cs", 12),
             (typeof(MethodSymbolResponse), "Describe", "CrossUses.cs", 14),
             (typeof(MethodSymbolResponse), "Compare", "CrossUses.cs", 16),
             (typeof(MethodSymbolResponse), "Start", "CrossUses.cs", 18),
+            (typeof(MethodSymbolResponse), "System.Collections.IEnumerable.GetEnumerator", "LocalWords.cs", 10),
          },
          result.Data.UnusedSymbols.Select(s => (s.GetType(), s.Name, Path.GetFileName(s.Location?.FilePath), s.Location?.Line ?? 0)),
          strict: true);
@@ -125,6 +360,19 @@ public class CrossFrameworkFixtureTests : IClassFixture<CrossFrameworkFixtureWor
       var project = solution.Projects.Single(project => project.Name == "CrossFrameworkTestProject");
       var compilation = await project.GetCompilationAsync(CT) ?? throw new InvalidOperationException("The fixture project compiles");
       return compilation.GetTypeByMetadataName("CrossFrameworkTestProject.CrossUses") ?? throw new InvalidOperationException("The fixture declares CrossUses");
+   }
+
+   private static async Task<IReadOnlyList<INamedTypeSymbol>> GetInterfaceUsesAsync(Solution solution)
+   {
+      var types = new List<INamedTypeSymbol>();
+      foreach (var (projectName, typeName) in new[] { ("CrossFrameworkTestProject", "CrossFrameworkTestProject.CrossInterfaceUses"), ("CrossFrameworkLibrary", "CrossFrameworkLibrary.LibraryInterfaceCalls") })
+      {
+         var compilation = await solution.Projects.Single(project => project.Name == projectName).GetCompilationAsync(CT)
+            ?? throw new InvalidOperationException("The fixture project compiles");
+         types.Add(compilation.GetTypeByMetadataName(typeName) ?? throw new InvalidOperationException($"The fixture declares {typeName}"));
+      }
+
+      return types;
    }
 
    private static int Line(Location location) => location.GetLineSpan().StartLinePosition.Line + 1;
