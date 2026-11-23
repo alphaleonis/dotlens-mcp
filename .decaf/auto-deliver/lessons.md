@@ -203,3 +203,7 @@
 - The differential check against main over a generated corpus caught nothing the review did not, but it held the fixes to "0 drops, 0 order dependence" across two rounds where hand-picked tables had failed every round. Ask for it up front on any change to a shared decision procedure, and have the implementer keep the generator in the scratchpad for the follow-ups.
 - A search with a budget needs a canonical order, or the budget brings back order dependence; brief both together.
 - A cancellation test with a pre-cancelled token through the tool can pass without reaching the code under test; test cancellation at the lowest entry point and confirm with a mutation.
+
+## 9q1v, m7tm, chjd (2026-11-23)
+- Generated corpora reported 0 drops twice while the reviewer found drops in shapes the generator never produced (receiver declared inside the implementing generic type, tuple names). A differential check is only as good as its shape space; brief the generator's axes from the code's symbol-identity assumptions (same-symbol type parameters, tuple names, nullability annotations), not only from type-system features.
+- Implementer contexts passed 500k tokens across three fix rounds on this solver; for the next group in the same area, a fresh implementer with the scratchpad tooling is cheaper than resuming.
