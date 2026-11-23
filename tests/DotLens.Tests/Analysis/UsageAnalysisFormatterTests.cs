@@ -403,6 +403,121 @@ public class UsageAnalysisFormatterTests
       Assert.Equal(expected, printed);
    }
 
+   // A live MakeRef call uses DeadRef, which alone counts its ToString override as used.
+   private const string RefStructFormatters = """
+      using System;
+
+      public interface IHandle { }
+      public interface IUnrelated { }
+
+      internal ref struct DeadRef : IHandle
+      {
+         public override string ToString() => RefPrinted();
+         private string RefPrinted() => "dead";
+      }
+
+      internal ref struct DeadRefFormattable : IFormattable
+      {
+         public string ToString(string? format, IFormatProvider? provider) => RefFormatted();
+         private string RefFormatted() => "dead";
+      }
+
+      public static class Live
+      {
+         {{run}}
+         private static DeadRef MakeRef() => default;
+      }
+      """;
+
+   /// <summary>
+   /// Live.Run formats, calls or hands to string.Create one value. Only a value of DeadRef's own type or of a type
+   /// parameter that allows ref structs holds DeadRef, see UsageAnalysis.GetRefStructKeys.
+   /// </summary>
+   [Theory]
+   [InlineData("public static string Run() => MakeRef().ToString();", "DeadRef", "ToString", new string[] { "Live.Run()" })]
+   [InlineData("public static string Run() => string.Create(1, MakeRef(), static (span, state) => { });", "DeadRef", "ToString", new string[] { "Live.Run()" })]
+   [InlineData("public static string Run() => Hand(MakeRef()); private static string Hand<T>(T value) where T : allows ref struct => string.Create(1, value, static (span, state) => { });", "DeadRef", "ToString", new string[] { "Live.Hand<T>(T)" })]
+   [InlineData("public static string Run() => Hand(5); private static string Hand<T>(T value) where T : allows ref struct => string.Create(1, value, static (span, state) => { });", "DeadRef", "ToString", new string[] {  })]
+   [InlineData("public static string Run<T>(T value) where T : allows ref struct => string.Create(1, value, static (span, state) => { });", "DeadRef", "ToString", new string[] { "Live.Run<T>(T)" })]
+   [InlineData("public static string Run<T>(T value) where T : IHandle, allows ref struct => string.Create(1, value, static (span, state) => { });", "DeadRef", "ToString", new string[] { "Live.Run<T>(T)" })]
+   [InlineData("public static string Run<T>(T value) where T : unmanaged, allows ref struct => string.Create(1, value, static (span, state) => { });", "DeadRef", "ToString", new string[] { "Live.Run<T>(T)" })]
+   [InlineData("public static string Run<T>(T value) where T : IUnrelated, allows ref struct => string.Create(1, value, static (span, state) => { });", "DeadRef", "ToString", new string[] {  })]
+   [InlineData("public static string Run<T>(T value) => string.Create(1, value, static (span, state) => { });", "DeadRef", "ToString", new string[] {  })]
+   [InlineData("public static string Run(object o) => $\"{o}\";", "DeadRef", "ToString", new string[] {  })]
+   [InlineData("public static string? Run(IHandle h) => h.ToString();", "DeadRef", "ToString", new string[] {  })]
+   [InlineData("public static string Run<T>(T value) where T : unmanaged => $\"{value}\";", "DeadRef", "ToString", new string[] {  })]
+   [InlineData("public static string Run<T>(T value) where T : IFormattable, allows ref struct => string.Create(1, value, static (span, state) => { });", "DeadRefFormattable", "ToString", new string[] { "Live.Run<T>(T)" })]
+   [InlineData("public static string Run(IFormattable f) => $\"{f}\";", "DeadRefFormattable", "ToString", new string[] {  })]
+   public async Task GetFormatterReferrers_FormatterOfRefStruct_ListsOnlyFormatsOfATypeThatCanHoldARefStruct(
+      string run, string typeName, string memberName, string[] expected)
+   {
+      var referrers = await UsageAnalysisSource.GetFormatterReferrersAsync(RefStructFormatters.Replace("{{run}}", run), typeName, memberName);
+
+      Assert.Equal(expected, referrers);
+   }
+
+   /// <summary>
+   /// Acceptance checks of find_unused_code for the ref struct formatters. The rows that call MakeRef count through the
+   /// use of DeadRef as well as through the formats.
+   /// </summary>
+   [Theory]
+   [InlineData("public static string Run(object o) => $\"{o}\";", "DeadRef", "RefPrinted", false)]
+   [InlineData("public static string? Run(object o) => o.ToString();", "DeadRef", "RefPrinted", false)]
+   [InlineData("public static string Run(IHandle h) => $\"{h}\";", "DeadRef", "RefPrinted", false)]
+   [InlineData("public static string? Run(IHandle h) => h.ToString();", "DeadRef", "RefPrinted", false)]
+   [InlineData("public static string Run(ValueType v) => $\"{v}\";", "DeadRef", "RefPrinted", false)]
+   [InlineData("public static string Run(dynamic d) => $\"{d}\";", "DeadRef", "RefPrinted", false)]
+   [InlineData("public static void Run(object o) => Console.WriteLine(o);", "DeadRef", "RefPrinted", false)]
+   [InlineData("public static string Run<T>(T value) => $\"{value}\";", "DeadRef", "RefPrinted", false)]
+   [InlineData("public static string Run<T>(T value) where T : IHandle => $\"{value}\";", "DeadRef", "RefPrinted", false)]
+   [InlineData("public static string Run<T>(T value) where T : unmanaged => $\"{value}\";", "DeadRef", "RefPrinted", false)]
+   [InlineData("public static string Run<T>(T value) => string.Create(1, value, static (span, state) => { });", "DeadRef", "RefPrinted", false)]
+   [InlineData("public static string Run<T>(T value) where T : IUnrelated, allows ref struct => string.Create(1, value, static (span, state) => { });", "DeadRef", "RefPrinted", false)]
+   [InlineData("public static string Run() => Hand(5); private static string Hand<T>(T value) where T : allows ref struct => string.Create(1, value, static (span, state) => { });", "DeadRef", "RefPrinted", false)]
+   [InlineData("public static string Run() => MakeRef().ToString();", "DeadRef", "RefPrinted", true)]
+   [InlineData("public static string Run<T>(T value) where T : allows ref struct => string.Create(1, value, static (span, state) => { });", "DeadRef", "RefPrinted", true)]
+   [InlineData("public static string Run<T>(T value) where T : IHandle, allows ref struct => string.Create(1, value, static (span, state) => { });", "DeadRef", "RefPrinted", true)]
+   [InlineData("public static string Run<T>(T value) where T : unmanaged, allows ref struct => string.Create(1, value, static (span, state) => { });", "DeadRef", "RefPrinted", true)]
+   [InlineData("public static string Run() => Hand(MakeRef()); private static string Hand<T>(T value) where T : allows ref struct => string.Create(1, value, static (span, state) => { });", "DeadRef", "RefPrinted", true)]
+   [InlineData("public static string Run() => string.Create(1, MakeRef(), static (span, state) => { });", "DeadRef", "RefPrinted", true)]
+   [InlineData("public static string Run(object o) => $\"{o}\";", "DeadRefFormattable", "RefFormatted", false)]
+   [InlineData("public static string Run(IFormattable f) => $\"{f}\";", "DeadRefFormattable", "RefFormatted", false)]
+   [InlineData("public static string Run(IFormattable f) => f.ToString(null, null);", "DeadRefFormattable", "RefFormatted", false)]
+   [InlineData("public static string Run<T>(T value) where T : IFormattable => value.ToString(null, null);", "DeadRefFormattable", "RefFormatted", false)]
+   [InlineData("public static string Run<T>(T value) where T : IFormattable, allows ref struct => value.ToString(null, null);", "DeadRefFormattable", "RefFormatted", true)]
+   [InlineData("public static string Run<T>(T value) where T : IFormattable, allows ref struct => string.Create(1, value, static (span, state) => { });", "DeadRefFormattable", "RefFormatted", true)]
+   public async Task IsUsed_FormatterOfRefStruct_CountsOnlyThroughATypeThatCanHoldARefStruct(
+      string run, string typeName, string memberName, bool expected)
+   {
+      var used = await UsageAnalysisSource.IsUsedAsync(RefStructFormatters.Replace("{{run}}", run), typeName, memberName);
+
+      Assert.Equal(expected, used);
+   }
+
+   /// <summary>
+   /// Live formats only object values, which never hold a ref struct.
+   /// </summary>
+   [Fact]
+   public async Task FindUnused_FormatThroughObject_ReportsRefStructFormatters()
+   {
+      var unused = await UsageAnalysisSource.FindUnusedAsync(
+         RefStructFormatters.Replace("{{run}}", "public static string Run(object o) => $\"{o}\";"),
+         "DeadRef",
+         "DeadRefFormattable");
+
+      Assert.Equivalent(
+         new[]
+         {
+            "DeadRef",
+            "DeadRef.RefPrinted",
+            "DeadRefFormattable",
+            "DeadRefFormattable.ToString",
+            "DeadRefFormattable.RefFormatted",
+         },
+         unused,
+         strict: true);
+   }
+
    /// <summary>
    /// Live formats only values typed as HandleBase, so of the types that nothing names only Dead's formatter runs.
    /// </summary>

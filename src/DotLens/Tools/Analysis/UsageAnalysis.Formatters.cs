@@ -12,6 +12,12 @@ internal sealed partial class UsageAnalysis
    private const string TypeParameterKeyPrefix = "TP:";
 
    /// <summary>
+   /// The prefix of the keys through which a type parameter that allows ref structs holds a ref struct, see
+   /// <see cref="GetRefStructKeys"/>.
+   /// </summary>
+   private const string RefStructKeyPrefix = "ref:";
+
+   /// <summary>
    /// The key of a value of a type parameter that must be unmanaged, which every struct has. A class has no such key,
    /// because an unmanaged value holds no reference.
    /// </summary>
@@ -63,13 +69,13 @@ internal sealed partial class UsageAnalysis
    /// A format of a value runs the formatter of the value's runtime type, which can run this formatter when the value's
    /// type can hold the formatter's type or a type that inherits the formatter, see
    /// <see cref="GetFormatterKeysAsync(IMethodSymbol, CancellationToken)"/>. Reflection or a deserializer can create
-   /// the type without a conversion in source, so every such site counts. A value of type object can hold any instance,
-   /// so a format of an object counts for every hand-written formatter. The sites are those of
-   /// <see cref="GetFormattedTypes"/>, and for a ToString override also the ToString calls of
+   /// the type without a conversion in source, so every such site counts. A value of type object can hold any instance
+   /// but a ref struct, so a format of an object counts for every hand-written formatter of another type. The sites are
+   /// those of <see cref="GetFormattedTypes"/>, and for a ToString override also the ToString calls of
    /// <see cref="RunsToStringOfSourceType"/>. A site on a type parameter counts for the types that code supplies for it,
    /// see <see cref="FormatKeys"/>.
    /// </remarks>
-   private async Task<IReadOnlyList<ISymbol?>> GetFormatterReferrersAsync(ISymbol symbol, CancellationToken cancellationToken)
+   internal async Task<IReadOnlyList<ISymbol?>> GetFormatterReferrersAsync(ISymbol symbol, CancellationToken cancellationToken)
    {
       if (!IsHandWrittenFormatter(symbol) || symbol is not IMethodSymbol formatter)
          return [];
@@ -190,22 +196,42 @@ internal sealed partial class UsageAnalysis
       for (INamedTypeSymbol? current = type; current is not null; current = current.BaseType)
          holders = holders.Prepend(current);
 
-      foreach (var holder in holders)
+      foreach (var key in holders.SelectMany(GetHolderKeys))
+         yield return key;
+   }
+
+   /// <summary>
+   /// Returns the keys of <see cref="GetFormatterTypeKeys"/> that one of the type's holders gives.
+   /// </summary>
+   private static IEnumerable<string> GetHolderKeys(INamedTypeSymbol holder)
+   {
+      var key = FormatKey(holder);
+      if (key is not null)
+         yield return key;
+
+      if (!holder.OriginalDefinition.Locations.Any(location => location.IsInSource)
+         && holder.OriginalDefinition.GetDocumentationCommentId() is { } definition
+         && definition != key)
       {
-         var key = FormatKey(holder);
-         if (key is not null)
-            yield return key;
-
-         if (!holder.OriginalDefinition.Locations.Any(location => location.IsInSource)
-            && holder.OriginalDefinition.GetDocumentationCommentId() is { } definition
-            && definition != key)
-         {
-            yield return definition;
-         }
-
-         if (!IsClosed(holder) && AnyConstructionKey(holder) is { } anyConstruction)
-            yield return anyConstruction;
+         yield return definition;
       }
+
+      if (!IsClosed(holder) && AnyConstructionKey(holder) is { } anyConstruction)
+         yield return anyConstruction;
+   }
+
+   /// <summary>
+   /// Returns the keys of the types whose formatted values can be an instance of the ref struct: the keys of the ref
+   /// struct itself, and its other keys of <see cref="GetFormatterTypeKeys"/> with <see cref="RefStructKeyPrefix"/>.
+   /// </summary>
+   /// <remarks>
+   /// A ref struct converts to no other type, so only a value of its own type or of a type parameter that allows ref
+   /// structs holds one. Such a type parameter has the prefixed keys, see <see cref="GetRefStructHolderKeys"/>.
+   /// </remarks>
+   private static IEnumerable<string> GetRefStructKeys(INamedTypeSymbol type)
+   {
+      var own = GetHolderKeys(type).ToHashSet(StringComparer.Ordinal);
+      return own.Concat(GetFormatterTypeKeys(type).Where(key => !own.Contains(key)).Select(key => RefStructKeyPrefix + key));
    }
 
    /// <summary>
@@ -229,7 +255,7 @@ internal sealed partial class UsageAnalysis
    /// <summary>
    /// Returns the keys of the types whose values can run the hand-written formatter: the keys of
    /// <see cref="GetTypeKeysWithLibraryHolders"/> for the formatter's type and for each type derived from it that inherits
-   /// the formatter, see <see cref="RunsFormatter"/>.
+   /// the formatter, see <see cref="RunsFormatter"/>, or the keys of <see cref="GetRefStructKeys"/> for a ref struct.
    /// </summary>
    private async Task<HashSet<string>> GetFormatterKeysAsync(IMethodSymbol formatter, CancellationToken cancellationToken)
    {
@@ -243,7 +269,7 @@ internal sealed partial class UsageAnalysis
             ? [type, .. await SymbolFinder.FindDerivedClassesAsync(type.OriginalDefinition, _solution, transitive: true, cancellationToken: cancellationToken)]
             : [type];
          foreach (var runtime in runtimes.Where(runtime => RunsFormatter(runtime, formatter)))
-            keys.UnionWith(GetTypeKeysWithLibraryHolders(runtime));
+            keys.UnionWith(runtime.IsRefLikeType ? GetRefStructKeys(runtime) : GetTypeKeysWithLibraryHolders(runtime));
       }
 
       _formatterKeys[formatter] = keys;
@@ -599,7 +625,8 @@ internal sealed partial class UsageAnalysis
    /// <see cref="CanBeSelfConstrainedHolder"/> also counts as ValueType, or as <see cref="UnmanagedKey"/> when it must be
    /// unmanaged. A format counts a type parameter with constraint types only as those types. A holder can satisfy a
    /// constraint of <see cref="LibraryHolderKeys"/> or <see cref="CanBeSelfConstrainedHolder"/> only where code outside
-   /// the analysis supplies the type, so elsewhere such a constraint counts by the types that code supplies.
+   /// the analysis supplies the type, so elsewhere such a constraint counts by the types that code supplies. A type
+   /// parameter that allows ref structs also has the keys of <see cref="GetRefStructHolderKeys"/>.
    /// </para>
    /// </remarks>
    private IEnumerable<string> HeldValueKeys(ITypeSymbol type, ValueReach reach)
@@ -634,6 +661,12 @@ internal sealed partial class UsageAnalysis
                if (keyedBySupplies && !takesAnyType)
                   break;
 
+               if (parameter.AllowsRefLikeType)
+               {
+                  foreach (var key in GetRefStructHolderKeys(parameter))
+                     yield return key;
+               }
+
                if (parameter.ConstraintTypes.IsEmpty)
                   yield return parameter.HasUnmanagedTypeConstraint ? UnmanagedKey : ObjectKey;
                else if (CanBeSelfConstrainedHolder(parameter))
@@ -657,12 +690,8 @@ internal sealed partial class UsageAnalysis
                   pending.Push(array.ElementType);
                break;
             case INamedTypeSymbol named:
-               if (FormatKey(named) is { } key)
-               {
+               foreach (var key in GetNamedTypeKeys(named))
                   yield return key;
-                  if (AnyConstructionKey(named) is { } anyConstruction && key != named.OriginalDefinition.GetDocumentationCommentId())
-                     yield return anyConstruction;
-               }
 
                var comparer = reach == ValueReach.EqualsCall ? FindHeldValueComparer(named) : named;
                for (var holder = comparer; holder is not null; holder = holder.ContainingType)
@@ -686,6 +715,33 @@ internal sealed partial class UsageAnalysis
                break;
          }
       }
+   }
+
+   /// <summary>
+   /// Returns the keys that a value of the named type gives itself, without the values it holds, see
+   /// <see cref="HeldValueKeys"/>.
+   /// </summary>
+   private static IEnumerable<string> GetNamedTypeKeys(INamedTypeSymbol type)
+   {
+      if (FormatKey(type) is not { } key)
+         yield break;
+
+      yield return key;
+      if (AnyConstructionKey(type) is { } anyConstruction && key != type.OriginalDefinition.GetDocumentationCommentId())
+         yield return anyConstruction;
+   }
+
+   /// <summary>
+   /// Returns the keys of <see cref="GetRefStructKeys"/> through which a value of the type parameter, which allows ref
+   /// structs, can hold a ref struct: those of its constraint types, or of object or <see cref="UnmanagedKey"/> without
+   /// them.
+   /// </summary>
+   private static IEnumerable<string> GetRefStructHolderKeys(ITypeParameterSymbol parameter)
+   {
+      IEnumerable<string> keys = parameter.ConstraintTypes.IsEmpty
+         ? [parameter.HasUnmanagedTypeConstraint ? UnmanagedKey : ObjectKey]
+         : parameter.ConstraintTypes.OfType<INamedTypeSymbol>().SelectMany(GetNamedTypeKeys);
+      return keys.Select(key => RefStructKeyPrefix + key);
    }
 
    /// <summary>

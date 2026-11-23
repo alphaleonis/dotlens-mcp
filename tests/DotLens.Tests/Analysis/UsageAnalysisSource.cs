@@ -28,6 +28,20 @@ internal static class UsageAnalysisSource
    }
 
    /// <summary>
+   /// Returns the referrers that formats give the only member of the type that has the name, see
+   /// UsageAnalysis.GetFormatterReferrersAsync, each as its display string.
+   /// </summary>
+   public static async Task<List<string>> GetFormatterReferrersAsync(string source, string typeName, string memberName)
+   {
+      var (solution, compilation) = await CompileAsync(source);
+      var type = compilation.GetTypeByMetadataName(typeName) ?? throw new InvalidOperationException($"{typeName} resolves");
+
+      var usage = new UsageAnalysis(solution, new FrameworkEntryPoints(null));
+      var referrers = await usage.GetFormatterReferrersAsync(type.GetMembers(memberName).Single(), CT);
+      return [.. referrers.Select(referrer => referrer?.ToDisplayString() ?? "(no symbol)")];
+   }
+
+   /// <summary>
    /// Returns the named types and those of their members that the analysis counts as unused, each type as its name and
    /// each member as its type's name and its own name joined by a dot.
    /// </summary>
