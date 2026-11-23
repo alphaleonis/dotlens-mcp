@@ -125,7 +125,7 @@ internal static class ReferenceSearch
       foreach (var call in await FindImplicitCallsAsync(solution, [filter.Target, .. await filter.GetTargetBasesAsync(cancellationToken)], shapes, cancellationToken))
       {
          var receivers = call.Receiver is null ? [] : new[] { call.Receiver };
-         if (await filter.FindReachedAsync(call.Member, receivers, cancellationToken) is { } bound && sites.Add(call.Location))
+         if (await filter.FindReachedAsync(call.Member, receivers, call.HasExactReceiver, cancellationToken) is { } bound && sites.Add(call.Location))
             calls.Add((call, bound));
       }
 
@@ -143,8 +143,8 @@ internal static class ReferenceSearch
    /// <param name="exactReceivers">Whether each value has exactly a receiver type, as a handler that the compiler creates.</param>
    /// <remarks>
    /// A value's type is a class or struct that is not abstract: the receiver type itself, or a type that derives from it
-   /// or implements it in a project that can refer to it, and for a type parameter, a type of its constraints that meets
-   /// all of them, see <see cref="MeetsConstraints"/>. An interface member dispatches through the type's implementation
+   /// or implements it in a project that can refer to it, and for a type parameter, a type of its constraints that the
+   /// parameter can hold, see <see cref="CanHold"/>. An interface member dispatches through the type's implementation
    /// for each construction of the interface that converts to the receiver's, and a virtual or abstract class member
    /// through the type's nearest override. A call with no known receiver type can run every such member. Find-callers
    /// also lists such a call under each member that one of these members overrides or implements.
@@ -235,8 +235,8 @@ internal static class ReferenceSearch
    /// <summary>
    /// Returns the classes and structs that are not abstract and whose values a value of <paramref name="receiver"/>
    /// can be: the type itself, the types that derive from it or implement it in the projects that can refer to it, see
-   /// <see cref="SearchProjectsAsync{T}"/>, and for a type parameter, the types of its constraints that meet all of the
-   /// constraints.
+   /// <see cref="SearchProjectsAsync{T}"/>, and for a type parameter, the types of its constraints that the parameter can
+   /// hold, see <see cref="CanHold"/>.
    /// </summary>
    private static async Task<List<INamedTypeSymbol>> FindValueTypesAsync(
       ITypeSymbol receiver, Solution solution, CancellationToken cancellationToken, HashSet<ITypeParameterSymbol>? visited = null)
@@ -378,7 +378,7 @@ internal static class ReferenceSearch
             && await reference.Document.GetSyntaxRootAsync(cancellationToken) is { } root)
             receivers = ImplicitCalls.GetReceiverTypes(model, root, reference.Location.SourceSpan, cancellationToken);
 
-         return await FindReachedAsync(definition, receivers, cancellationToken) is not null;
+         return await FindReachedAsync(definition, receivers, exactReceivers: false, cancellationToken) is not null;
       }
 
       /// <summary>
@@ -407,17 +407,22 @@ internal static class ReferenceSearch
             return false;
 
          IReadOnlyList<ITypeSymbol> receivers = instance?.Type is { TypeKind: not TypeKind.Error } receiver ? [receiver] : [];
-         return await FindReachedAsync(member, receivers, cancellationToken) is not null;
+         return await FindReachedAsync(member, receivers, exactReceivers: false, cancellationToken) is not null;
       }
 
       /// <summary>
       /// Returns the member of the searched member's hierarchy that a use of <paramref name="member"/> on a value of
       /// one of <paramref name="receivers"/> reaches, or null when it reaches none.
       /// </summary>
+      /// <param name="member">The member that the use binds to.</param>
+      /// <param name="receivers">The static types of the values that the use can be made on.</param>
+      /// <param name="exactReceivers">Whether each value has exactly a receiver type, see <see cref="FindInsertedCallTargetsAsync"/>.</param>
+      /// <param name="cancellationToken">The token to cancel the search.</param>
       /// <remarks>
       /// A use with no known receiver type is decided by the hierarchy alone.
       /// </remarks>
-      public async Task<ISymbol?> FindReachedAsync(ISymbol member, IReadOnlyList<ITypeSymbol> receivers, CancellationToken cancellationToken)
+      public async Task<ISymbol?> FindReachedAsync(
+         ISymbol member, IReadOnlyList<ITypeSymbol> receivers, bool exactReceivers, CancellationToken cancellationToken)
       {
          var called = GetMemberTarget(member);
          var bound = await FindCalledMemberAsync([called], Target, _baseMembers, solution, cancellationToken);
@@ -426,14 +431,14 @@ internal static class ReferenceSearch
 
          foreach (var receiver in receivers)
          {
-            if (await CanDispatchAsync(called, receiver, cancellationToken))
+            if (await CanDispatchAsync(called, receiver, exactReceivers, cancellationToken))
                return bound;
          }
 
          return null;
       }
 
-      private async Task<bool> CanDispatchAsync(ISymbol called, ITypeSymbol receiver, CancellationToken cancellationToken)
+      private async Task<bool> CanDispatchAsync(ISymbol called, ITypeSymbol receiver, bool exactReceiver, CancellationToken cancellationToken)
       {
          if (IsSameSymbol(called, Target))
             return true;
@@ -443,7 +448,8 @@ internal static class ReferenceSearch
 
          foreach (var type in types)
          {
-            if (!IsAssignableTo(type, receiver))
+            // The dispatch types are definitions, and an exact receiver can be a construction of one.
+            if (exactReceiver ? !IsSameSymbol(type, receiver) : !IsAssignableTo(type, receiver))
                continue;
 
             IEnumerable<ISymbol?> implementations = called.ContainingType is { TypeKind: TypeKind.Interface } contract
@@ -574,14 +580,14 @@ internal static class ReferenceSearch
    /// reference or boxing conversion, variance included.
    /// </summary>
    /// <remarks>
-   /// A type parameter on either side matches any type that meets its constraints, as generic code can run with any
+   /// A type parameter destination holds each value that <see cref="CanHold"/> allows, as generic code can run with any
    /// such type argument. A dynamic destination holds any value, as object does. The types can come from different
    /// compilations, so their declarations and display names compare.
    /// </remarks>
    private static bool IsAssignableTo(ITypeSymbol source, ITypeSymbol destination)
    {
       if (destination is ITypeParameterSymbol parameter)
-         return MeetsConstraints(source, parameter);
+         return CanHold(source, parameter);
 
       if (destination is { SpecialType: SpecialType.System_Object } or { TypeKind: TypeKind.Dynamic }
          || IsSameType(source, destination))
@@ -601,7 +607,9 @@ internal static class ReferenceSearch
 
    private static bool IsConstructedAs(INamedTypeSymbol source, INamedTypeSymbol destination)
    {
-      if (!IsSameSymbol(source, destination) || source.TypeArguments.Length != destination.TypeArguments.Length)
+      if (!IsSameSymbol(source, destination)
+         || source.TypeArguments.Length != destination.TypeArguments.Length
+         || !ContainersMatch(source, destination))
          return false;
 
       var parameters = source.OriginalDefinition.TypeParameters;
@@ -622,12 +630,15 @@ internal static class ReferenceSearch
    /// Returns whether a type argument of a source type matches the one of a destination type without variance: the
    /// same type, or a type parameter on either side that the other meets, at any depth.
    /// </summary>
+   /// <remarks>
+   /// A construction over a type parameter, such as Outer&lt;X&gt;.Inner, matches only a construction of the same type.
+   /// </remarks>
    private static bool MatchesArgument(ITypeSymbol argument, ITypeSymbol expected)
    {
       if (expected is ITypeParameterSymbol parameter)
          return MeetsConstraints(argument, parameter);
 
-      if (ContainsTypeParameter(argument) || IsSameType(argument, expected))
+      if (argument is ITypeParameterSymbol || IsSameType(argument, expected))
          return true;
 
       return (argument, expected) switch
@@ -635,12 +646,27 @@ internal static class ReferenceSearch
          (INamedTypeSymbol named, INamedTypeSymbol target) =>
             IsSameSymbol(named, target)
             && named.TypeArguments.Length == target.TypeArguments.Length
-            && named.TypeArguments.Zip(target.TypeArguments).All(pair => MatchesArgument(pair.First, pair.Second)),
+            && named.TypeArguments.Zip(target.TypeArguments).All(pair => MatchesArgument(pair.First, pair.Second))
+            && ContainersMatch(named, target),
          (IArrayTypeSymbol array, IArrayTypeSymbol target) => array.Rank == target.Rank && MatchesArgument(array.ElementType, target.ElementType),
          (IPointerTypeSymbol pointer, IPointerTypeSymbol target) => MatchesArgument(pointer.PointedAtType, target.PointedAtType),
          _ => false,
       };
    }
+
+   /// <summary>
+   /// Returns whether the types that contain two constructions of one nested type match, see <see cref="MatchesArgument"/>.
+   /// </summary>
+   /// <remarks>
+   /// A containing type has no variance, so Outer&lt;int&gt;.IInner converts to no Outer&lt;string&gt;.IInner.
+   /// </remarks>
+   private static bool ContainersMatch(INamedTypeSymbol source, INamedTypeSymbol destination) =>
+      (source.ContainingType, destination.ContainingType) switch
+      {
+         (null, null) => true,
+         ({ } sourceContainer, { } destinationContainer) => MatchesArgument(sourceContainer, destinationContainer),
+         _ => false,
+      };
 
    /// <summary>
    /// Returns whether <paramref name="type"/> meets the constraints of <paramref name="parameter"/>: its class, struct,
@@ -652,8 +678,8 @@ internal static class ReferenceSearch
    /// <param name="path">The type parameters whose constraints led to <paramref name="parameter"/>.</param>
    /// <remarks>
    /// A constraint that is a type parameter Y needs one type argument for Y that the type matches and that meets every
-   /// constraint of Y, see <see cref="GetMatchedTypes"/>. A constraint type that only contains a type parameter, such
-   /// as IComparable&lt;T&gt;, passes.
+   /// constraint of Y, see <see cref="HasMatchedArgument"/>. Each other constraint type is checked by
+   /// <see cref="MeetsConstraintType"/>.
    /// </remarks>
    private static bool MeetsConstraints(ITypeSymbol type, ITypeParameterSymbol parameter, HashSet<ITypeParameterSymbol>? path = null)
    {
@@ -674,11 +700,126 @@ internal static class ReferenceSearch
          return true;
 
       var meets = parameter.ConstraintTypes.All(constraint => constraint is ITypeParameterSymbol bound
-         ? GetMatchedTypes(type).Any(argument => MeetsConstraints(argument, bound, path))
-            || (!type.IsRefLikeType && ObjectMeetsConstraints(bound, path))
-         : ContainsTypeParameter(constraint) || IsAssignableTo(type, constraint));
+         ? HasMatchedArgument(type, bound, path)
+         : MeetsConstraintType(type, constraint, parameter));
       path.Remove(parameter);
       return meets;
+   }
+
+   /// <summary>
+   /// Returns whether a value of <paramref name="type"/> can be held as <paramref name="parameter"/>.
+   /// </summary>
+   /// <remarks>
+   /// The value converts to a type argument for the parameter that meets every constraint, see
+   /// <see cref="HasMatchedArgument"/>. So a class without a public parameterless constructor is held through a base
+   /// class that has one, and a struct is held under a class constraint through an interface that it boxes to. A ref
+   /// struct converts to no other type.
+   /// </remarks>
+   private static bool CanHold(ITypeSymbol type, ITypeParameterSymbol parameter) =>
+      type.IsRefLikeType
+         ? MeetsConstraints(type, parameter)
+         : HasMatchedArgument(type, parameter, new HashSet<ITypeParameterSymbol>(SymbolEqualityComparer.Default));
+
+   /// <summary>
+   /// Returns whether a type argument for <paramref name="parameter"/> that <paramref name="type"/> matches meets every
+   /// constraint of the parameter: one of <see cref="GetMatchedTypes"/>, or object when the type is no ref struct.
+   /// </summary>
+   /// <param name="path">The type parameters whose constraints led to <paramref name="parameter"/>.</param>
+   private static bool HasMatchedArgument(ITypeSymbol type, ITypeParameterSymbol parameter, HashSet<ITypeParameterSymbol> path) =>
+      GetMatchedTypes(type).Any(argument => MeetsConstraints(argument, parameter, path))
+      || (!type.IsRefLikeType && ObjectMeetsConstraints(parameter, path));
+
+   /// <summary>
+   /// Returns whether <paramref name="type"/>, as the type argument of <paramref name="parameter"/>, meets
+   /// <paramref name="constraint"/>, a constraint type of the parameter that is no type parameter.
+   /// </summary>
+   /// <remarks>
+   /// The type takes the place of the parameter in the constraint, so IComparable&lt;T&gt; asks for an IComparable of the
+   /// type. A constraint that <see cref="Substitute"/> cannot build is compared by its shape, see
+   /// <see cref="MatchesSubstituted"/>, so an enum, which implements only the interfaces of Enum, meets no
+   /// IEquatable&lt;U&gt;.
+   /// </remarks>
+   private static bool MeetsConstraintType(ITypeSymbol type, ITypeSymbol constraint, ITypeParameterSymbol parameter) =>
+      Substitute(constraint, parameter, type) is { } substituted
+         ? IsAssignableTo(type, substituted)
+         : GetMatchedTypes(type).Any(matched => MatchesSubstituted(matched, constraint, parameter, type));
+
+   /// <summary>
+   /// Returns whether <paramref name="actual"/> can be <paramref name="expected"/> with <paramref name="argument"/> in the
+   /// place of <paramref name="parameter"/>.
+   /// </summary>
+   /// <remarks>
+   /// A type parameter on either side, other than <paramref name="parameter"/>, matches any type. A type argument in a
+   /// variant position matches any type too, as a variant conversion can change it. So the check only rejects a type
+   /// that differs from the constraint in an invariant position.
+   /// </remarks>
+   private static bool MatchesSubstituted(ITypeSymbol actual, ITypeSymbol expected, ITypeParameterSymbol parameter, ITypeSymbol argument)
+   {
+      if (actual is ITypeParameterSymbol)
+         return true;
+
+      return expected switch
+      {
+         ITypeParameterSymbol other => !SymbolEqualityComparer.Default.Equals(other, parameter) || IsSameType(actual, argument),
+         IArrayTypeSymbol array => actual is IArrayTypeSymbol actualArray
+            && actualArray.Rank == array.Rank
+            && MatchesSubstituted(actualArray.ElementType, array.ElementType, parameter, argument),
+         IPointerTypeSymbol pointer => actual is IPointerTypeSymbol actualPointer
+            && MatchesSubstituted(actualPointer.PointedAtType, pointer.PointedAtType, parameter, argument),
+         INamedTypeSymbol named => actual is INamedTypeSymbol actualNamed
+            && IsSameSymbol(actualNamed, named)
+            && actualNamed.TypeArguments.Length == named.TypeArguments.Length
+            && Enumerable.Range(0, named.TypeArguments.Length).All(index =>
+               named.OriginalDefinition.TypeParameters[index].Variance != VarianceKind.None
+               || MatchesSubstituted(actualNamed.TypeArguments[index], named.TypeArguments[index], parameter, argument))
+            && (actualNamed.ContainingType, named.ContainingType) switch
+            {
+               (null, null) => true,
+               ({ } actualContainer, { } container) => MatchesSubstituted(actualContainer, container, parameter, argument),
+               _ => false,
+            },
+         _ => IsSameType(actual, expected),
+      };
+   }
+
+   /// <summary>
+   /// Returns <paramref name="type"/> with <paramref name="argument"/> in the place of <paramref name="parameter"/>.
+   /// </summary>
+   /// <returns>
+   /// The type, or null when it holds another type parameter, or holds the parameter in an array or a pointer.
+   /// </returns>
+   private static ITypeSymbol? Substitute(ITypeSymbol type, ITypeParameterSymbol parameter, ITypeSymbol argument)
+   {
+      if (!ContainsTypeParameter(type))
+         return type;
+
+      if (type is ITypeParameterSymbol)
+         return SymbolEqualityComparer.Default.Equals(type, parameter) ? argument : null;
+
+      if (type is not INamedTypeSymbol named)
+         return null;
+
+      var arguments = new ITypeSymbol[named.TypeArguments.Length];
+      for (var index = 0; index < arguments.Length; index++)
+      {
+         if (Substitute(named.TypeArguments[index], parameter, argument) is not { } substituted)
+            return null;
+
+         arguments[index] = substituted;
+      }
+
+      // Construct only takes a nested type's own type arguments, so the containing type is substituted first.
+      var definition = named.ConstructedFrom;
+      if (named.ContainingType is { } container && ContainsTypeParameter(container))
+      {
+         if (Substitute(container, parameter, argument) is not INamedTypeSymbol substitutedContainer
+            || substitutedContainer.GetTypeMembers(named.Name, named.Arity).FirstOrDefault(member => IsSameSymbol(member, named)) is not { } member)
+            return null;
+
+         definition = member;
+      }
+
+      return arguments.Length == 0 ? definition : definition.Construct(arguments);
    }
 
    /// <summary>
@@ -720,7 +861,7 @@ internal static class ReferenceSearch
 
       var meets = parameter.ConstraintTypes.All(constraint => constraint is ITypeParameterSymbol bound
          ? ObjectMeetsConstraints(bound, path)
-         : ContainsTypeParameter(constraint) || constraint is { SpecialType: SpecialType.System_Object } or { TypeKind: TypeKind.Dynamic });
+         : constraint is { SpecialType: SpecialType.System_Object } or { TypeKind: TypeKind.Dynamic });
       path.Remove(parameter);
       return meets;
    }
@@ -870,7 +1011,7 @@ internal static class ReferenceSearch
    private static bool ContainsTypeParameter(ITypeSymbol type) => type switch
    {
       ITypeParameterSymbol => true,
-      INamedTypeSymbol named => named.TypeArguments.Any(ContainsTypeParameter),
+      INamedTypeSymbol named => named.TypeArguments.Any(ContainsTypeParameter) || (named.ContainingType is { } container && ContainsTypeParameter(container)),
       IArrayTypeSymbol array => ContainsTypeParameter(array.ElementType),
       IPointerTypeSymbol pointer => ContainsTypeParameter(pointer.PointedAtType),
       _ => false,
@@ -897,7 +1038,12 @@ internal static class ReferenceSearch
    /// </summary>
    private static ISymbol GetCallTarget(ISymbol symbol) => symbol is IMethodSymbol method ? GetImplementation(method) : symbol;
 
-   private sealed record ImplicitCall(Document Document, SemanticModel Model, Location Location, ISymbol Member, ITypeSymbol? Receiver);
+   /// <summary>
+   /// A call that the compiler inserts, with the document and the semantic model that hold it.
+   /// </summary>
+   /// <param name="HasExactReceiver">Whether the value that the call is made on has exactly the receiver type.</param>
+   private sealed record ImplicitCall(
+      Document Document, SemanticModel Model, Location Location, ISymbol Member, ITypeSymbol? Receiver, bool HasExactReceiver);
 
    /// <summary>
    /// Returns the calls of the given shapes that the compiler inserts, in the projects whose code can refer to
@@ -922,7 +1068,11 @@ internal static class ReferenceSearch
                continue;
 
             foreach (var site in ImplicitCalls.Find(model, root, candidates, shapes, cancellationToken))
-               calls.Add(new ImplicitCall(document, model, site.Location, site.Member, site.Receiver));
+            {
+               // The compiler creates a handler of exactly the type that its parameter names.
+               var exact = site.Shape == ImplicitCallShapes.InterpolatedStringHandler;
+               calls.Add(new ImplicitCall(document, model, site.Location, site.Member, site.Receiver, exact));
+            }
          }
       }
 

@@ -1414,6 +1414,537 @@ public static class Uses
    }
 
    /// <summary>
+   /// A type parameter can hold a value whose own type fails a constraint, through a type argument that the value
+   /// converts to and that meets every constraint. DerivedNoCtor and CompDerived have no parameterless constructor,
+   /// the structs box to an interface, RD converts to IRes&lt;BaseNew&gt; by variance, and EqDerived is no
+   /// IEquatable&lt;EqDerived&gt;. SOther boxes only to interfaces that are no IComparable of themselves, and IRes&lt;S&gt;
+   /// has no variant conversion, so neither reaches Self or VarClass.
+   /// </summary>
+   [Fact]
+   public async Task OutgoingCallsAndFindCallers_NewOrClassConstraint_ReachTheTypesThatConvertToATypeArgumentMeetingEveryConstraint()
+   {
+      var code = @"using System;
+
+public interface IRes<out X> : IDisposable { }
+public interface ISelf : IComparable<ISelf>, IDisposable { }
+public interface IOther : IComparable<int>, IDisposable { }
+public class BaseNew : IDisposable { public BaseNew() { } public void Dispose() { } }
+public sealed class DerivedNoCtor : BaseNew, IDisposable { public DerivedNoCtor(int value) { } public new void Dispose() { } }
+public class BaseNoCtor : IDisposable { public BaseNoCtor(int value) { } public void Dispose() { } }
+public sealed class DerivedNoCtor2 : BaseNoCtor, IDisposable { public DerivedNoCtor2(int value) : base(value) { } public new void Dispose() { } }
+public class CompBase : IComparable<CompBase>, IDisposable { public int CompareTo(CompBase other) => 0; public void Dispose() { } }
+public sealed class CompDerived : CompBase, IDisposable { public CompDerived(int value) { } public new void Dispose() { } }
+public struct S : IDisposable { public void Dispose() { } }
+public struct SSelf : ISelf { public int CompareTo(ISelf other) => 0; public void Dispose() { } }
+public struct SOther : IOther { public int CompareTo(int other) => 0; public void Dispose() { } }
+public struct SComp : IComparable<SComp>, IDisposable { public int CompareTo(SComp other) => 0; public void Dispose() { } }
+public ref struct R : IDisposable { public void Dispose() { } }
+public sealed class RD : IRes<DerivedNoCtor> { public void Dispose() { } }
+public sealed class RS : IRes<S> { public void Dispose() { } }
+public class EqBase : IEquatable<EqBase>, IDisposable { public bool Equals(EqBase other) => true; public void Dispose() { } }
+public sealed class EqDerived : EqBase, IDisposable { public new void Dispose() { } }
+
+public static class Uses
+{
+    public static void New<T>(T value) where T : IDisposable, new() { using (value) { } }
+    public static void Class<T>(T value) where T : class, IDisposable { using (value) { } }
+    public static void ClassNew<T>(T value) where T : class, IDisposable, new() { using (value) { } }
+    public static void Self<T>(T value) where T : class, IComparable<T>, IDisposable { using (value) { } }
+    public static void VarNew<T>(IRes<T> value) where T : new() { using (value) { } }
+    public static void VarClass<T>(IRes<T> value) where T : class { using (value) { } }
+    public static void Equatable<T>(T value) where T : IEquatable<T>, IDisposable { using (value) { } }
+}";
+      var (workspace, document) = TestHelpers.CreateWorkspaceWithCode(code);
+      try
+      {
+         var solution = workspace.CurrentSolution;
+         string[] methods = ["New", "Class", "ClassNew", "Self", "VarNew", "VarClass", "Equatable"];
+         var listed = await ListInsertedCallsAsync(solution, document.Project, [.. methods.Select(method => ("Uses", method))]);
+         var (callers, references) = await FindDisposeCallersAndReferencesAsync(solution, document.Project,
+            ["BaseNew", "DerivedNoCtor", "BaseNoCtor", "DerivedNoCtor2", "CompBase", "CompDerived", "S", "SSelf", "SOther", "SComp", "R", "RD", "RS", "EqBase", "EqDerived"]);
+
+         var reached = new (string Method, int Line, string[] Types)[]
+         {
+            ("New", 24, ["BaseNew", "DerivedNoCtor", "CompBase", "CompDerived", "S", "SSelf", "SOther", "SComp", "RD", "RS", "EqBase", "EqDerived"]),
+            ("Class", 25, ["BaseNew", "DerivedNoCtor", "BaseNoCtor", "DerivedNoCtor2", "CompBase", "CompDerived", "S", "SSelf", "SOther", "SComp", "RD", "RS", "EqBase", "EqDerived"]),
+            ("ClassNew", 26, ["BaseNew", "DerivedNoCtor", "CompBase", "CompDerived", "RD", "RS", "EqBase", "EqDerived"]),
+            ("Self", 27, ["CompBase", "CompDerived", "SSelf"]),
+            ("VarNew", 28, ["RD", "RS"]),
+            ("VarClass", 29, ["RD"]),
+            ("Equatable", 30, ["EqBase", "EqDerived"]),
+         };
+         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (method.Method, $"{type}.Dispose()", method.Line))), listed, strict: true);
+         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (type, method.Method))), callers, strict: true);
+         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (type, method.Line, true))), references, strict: true);
+      }
+      finally
+      {
+         workspace.Dispose();
+      }
+   }
+
+   /// <summary>
+   /// An enum implements only the interfaces of System.Enum, none of them generic, so no enum meets IEquatable or
+   /// IComparable of a type argument, and System.Enum meets neither. A ref struct meets IEnumerable&lt;object&gt;
+   /// through its IEnumerable&lt;string&gt;, as the compiler accepts the variant conversion for a constraint.
+   /// </summary>
+   [Fact]
+   public async Task OutgoingCallsAndFindCallers_ConstraintTypesOverATypeParameter_ReachOnlyTheTypesWhoseConstructionsCompile()
+   {
+      var code = @"using System;
+using System.Collections;
+using System.Collections.Generic;
+
+public struct SEq : IEquatable<SEq> { public bool Equals(SEq other) => true; }
+public ref struct RVar : IEnumerable<string>, IDisposable { public IEnumerator<string> GetEnumerator() => null; IEnumerator IEnumerable.GetEnumerator() => null; public void Dispose() { } }
+public ref struct RSame : IEnumerable<object>, IDisposable { public IEnumerator<object> GetEnumerator() => null; IEnumerator IEnumerable.GetEnumerator() => null; public void Dispose() { } }
+public struct QEq<X> : IDisposable where X : Enum, IEquatable<X> { private X _value; public void Dispose() { } }
+public struct QComparableOf<X> : IDisposable where X : Enum, IComparable<X> { private X _value; public void Dispose() { } }
+public struct QStructEq<X> : IDisposable where X : struct, Enum, IEquatable<X> { private X _value; public void Dispose() { } }
+public struct QBoundEq<X, Y> : IDisposable where X : Y where Y : Enum, IEquatable<X> { private X _value; public void Dispose() { } }
+public struct QBoundEnumSelf<X, Y> : IDisposable where X : Y where Y : Enum, IEquatable<Y> { private X _value; public void Dispose() { } }
+public struct QComparable<X> : IDisposable where X : Enum, IComparable { private X _value; public void Dispose() { } }
+public struct QConvertible<X> : IDisposable where X : Enum, IConvertible { private X _value; public void Dispose() { } }
+public struct QSpan<X> : IDisposable where X : Enum, ISpanFormattable { private X _value; public void Dispose() { } }
+public struct QEqOnly<X> : IDisposable where X : IEquatable<X> { private X _value; public void Dispose() { } }
+public struct QBoundSelf<X, Y> : IDisposable where X : Y where Y : IEquatable<Y> { private X _value; public void Dispose() { } }
+public struct QBoundComparable<X, Y> : IDisposable where X : Y where Y : IComparable { private X _value; public void Dispose() { } }
+
+public static class Uses
+{
+    public static void Unmanaged<T>(T value) where T : unmanaged, IDisposable { using (value) { } }
+    public static void Variant<T>(T value) where T : IEnumerable<object>, IDisposable, allows ref struct { using (value) { } }
+}";
+      var (workspace, document) = TestHelpers.CreateWorkspaceWithCode(code);
+      try
+      {
+         var solution = workspace.CurrentSolution;
+         var listed = await ListInsertedCallsAsync(solution, document.Project, [("Uses", "Unmanaged"), ("Uses", "Variant")]);
+         var (callers, references) = await FindDisposeCallersAndReferencesAsync(solution, document.Project,
+         [
+            "RVar",
+            "RSame",
+            "QEq`1",
+            "QComparableOf`1",
+            "QStructEq`1",
+            "QBoundEq`2",
+            "QBoundEnumSelf`2",
+            "QComparable`1",
+            "QConvertible`1",
+            "QSpan`1",
+            "QEqOnly`1",
+            "QBoundSelf`2",
+            "QBoundComparable`2",
+         ]);
+
+         (string Method, int Line, string Type, string Display)[] reached =
+         [
+            ("Unmanaged", 22, "QComparable`1", "QComparable<X>"),
+            ("Unmanaged", 22, "QConvertible`1", "QConvertible<X>"),
+            ("Unmanaged", 22, "QSpan`1", "QSpan<X>"),
+            ("Unmanaged", 22, "QEqOnly`1", "QEqOnly<X>"),
+            ("Unmanaged", 22, "QBoundSelf`2", "QBoundSelf<X, Y>"),
+            ("Unmanaged", 22, "QBoundComparable`2", "QBoundComparable<X, Y>"),
+            ("Variant", 23, "RVar", "RVar"),
+            ("Variant", 23, "RSame", "RSame"),
+         ];
+         Assert.Equivalent(reached.Select(type => (type.Method, $"{type.Display}.Dispose()", type.Line)), listed, strict: true);
+         Assert.Equivalent(reached.Select(type => (type.Type, type.Method)), callers, strict: true);
+         Assert.Equivalent(reached.Select(type => (type.Type, type.Line, true)), references, strict: true);
+      }
+      finally
+      {
+         workspace.Dispose();
+      }
+   }
+
+   /// <summary>
+   /// The compiler creates the handler of Write as exactly OpenHandler, so the interpolation runs OpenHandler's members
+   /// and never the overrides of DerivedHandler.
+   /// </summary>
+   [Fact]
+   public async Task FindCallers_DerivedInterpolatedStringHandler_ListsNoInterpolationWhoseHandlerIsTheBase()
+   {
+      var code = """
+using System.Runtime.CompilerServices;
+
+[InterpolatedStringHandler]
+public class OpenHandler
+{
+    public OpenHandler(int literalLength, int formattedCount) { }
+    public virtual void AppendLiteral(string text) { }
+    public virtual void AppendFormatted<T>(T value) { }
+}
+
+public sealed class DerivedHandler : OpenHandler
+{
+    public DerivedHandler(int literalLength, int formattedCount) : base(literalLength, formattedCount) { }
+    public override void AppendLiteral(string text) { }
+    public override void AppendFormatted<T>(T value) { }
+}
+
+public static class Log
+{
+    public static void Write(OpenHandler handler) { }
+}
+
+public static class Uses
+{
+    public static void Interpolate(int value) => Log.Write($"value {value}");
+}
+""";
+      var (workspace, document) = TestHelpers.CreateWorkspaceWithCode(code);
+      try
+      {
+         var solution = workspace.CurrentSolution;
+         var compilation = await document.Project.GetCompilationAsync(CT) ?? throw new InvalidOperationException("The project compiles");
+         var listed = await ListInsertedCallsAsync(solution, document.Project, [("Uses", "Interpolate")]);
+         var found = new List<(string Member, string Caller, int Line, bool IsImplicit)>();
+         foreach (var type in new[] { "OpenHandler", "DerivedHandler" })
+         {
+            foreach (var name in new[] { "AppendLiteral", "AppendFormatted" })
+            {
+               var member = Assert.Single(compilation.GetTypeByMetadataName(type)?.GetMembers(name) ?? []);
+               foreach (var caller in await ReferenceSearch.FindCallersAsync(member, solution, CT))
+                  found.AddRange(caller.Locations.Select(location => ($"{type}.{name}", caller.CallingSymbol?.Name ?? "", Line(location), false)));
+               foreach (var reference in await ReferenceSearch.FindReferencesAsync(member, solution, CT))
+                  found.Add(($"{type}.{name}", "", Line(reference.Location), reference.IsImplicit));
+            }
+         }
+
+         Assert.Equivalent(
+            new[]
+            {
+               ("Interpolate", "OpenHandler.OpenHandler(int, int)", 25),
+               ("Interpolate", "OpenHandler.AppendLiteral(string)", 25),
+               ("Interpolate", "OpenHandler.AppendFormatted<T>(T)", 25),
+            },
+            listed,
+            strict: true);
+         Assert.Equivalent(
+            new[]
+            {
+               ("OpenHandler.AppendLiteral", "Interpolate", 25, false),
+               ("OpenHandler.AppendLiteral", "", 25, true),
+               ("OpenHandler.AppendFormatted", "Interpolate", 25, false),
+               ("OpenHandler.AppendFormatted", "", 25, true),
+            },
+            found,
+            strict: true);
+      }
+      finally
+      {
+         workspace.Dispose();
+      }
+   }
+
+   /// <summary>
+   /// Each method passes an interpolation to a handler parameter of one shape: a generic base, a generic derived
+   /// handler over it, a non-generic handler over a construction of it, a handler nested in a generic type, a handler
+   /// constructed with the method's type parameter, a struct and a ref struct. The handler runs the members of exactly
+   /// the parameter's handler type, and find_callers lists the site under them and the members they override.
+   /// </summary>
+   [Fact]
+   public async Task FindCallers_GenericInterpolatedStringHandlers_ListEachSiteUnderTheMembersThatItsHandlerTypeRuns()
+   {
+      var code = """
+using System.Runtime.CompilerServices;
+
+[InterpolatedStringHandler]
+public class GHandler<T>
+{
+    public GHandler(int literalLength, int formattedCount) { }
+    public virtual void AppendLiteral(string text) { }
+    public virtual void AppendFormatted<X>(X value) { }
+}
+
+[InterpolatedStringHandler]
+public class GDerived<T> : GHandler<T>
+{
+    public GDerived(int literalLength, int formattedCount) : base(literalLength, formattedCount) { }
+    public override void AppendLiteral(string text) { }
+    public override void AppendFormatted<X>(X value) { }
+}
+
+[InterpolatedStringHandler]
+public sealed class Leaf : GDerived<int>
+{
+    public Leaf(int literalLength, int formattedCount) : base(literalLength, formattedCount) { }
+    public override void AppendLiteral(string text) { }
+    public override void AppendFormatted<X>(X value) { }
+}
+
+public class Outer<T>
+{
+    [InterpolatedStringHandler]
+    public sealed class Nested : GHandler<T>
+    {
+        public Nested(int literalLength, int formattedCount) : base(literalLength, formattedCount) { }
+        public override void AppendLiteral(string text) { }
+        public override void AppendFormatted<X>(X value) { }
+    }
+}
+
+[InterpolatedStringHandler]
+public struct SHandler<T>
+{
+    public SHandler(int literalLength, int formattedCount) { }
+    public void AppendLiteral(string text) { }
+    public void AppendFormatted<X>(X value) { }
+}
+
+[InterpolatedStringHandler]
+public ref struct RHandler<T>
+{
+    public RHandler(int literalLength, int formattedCount) { }
+    public void AppendLiteral(string text) { }
+    public void AppendFormatted<X>(X value) { }
+}
+
+public static class Log
+{
+    public static void Base(GHandler<int> handler) { }
+    public static void Derived(GDerived<int> handler) { }
+    public static void OfLeaf(Leaf handler) { }
+    public static void OfNested(Outer<int>.Nested handler) { }
+    public static void OfMethod<U>(GDerived<U> handler) { }
+    public static void OfStruct(SHandler<int> handler) { }
+    public static void OfRefStruct(RHandler<int> handler) { }
+}
+
+public static class Uses
+{
+    public static void ToBase(int value) => Log.Base($"value {value}");
+    public static void ToDerived(int value) => Log.Derived($"value {value}");
+    public static void ToLeaf(int value) => Log.OfLeaf($"value {value}");
+    public static void ToNested(int value) => Log.OfNested($"value {value}");
+    public static void ToMethod<U>(U value) => Log.OfMethod<U>($"value {value}");
+    public static void ToStruct(int value) => Log.OfStruct($"value {value}");
+    public static void ToRefStruct(int value) => Log.OfRefStruct($"value {value}");
+}
+""";
+      var (workspace, document) = TestHelpers.CreateWorkspaceWithCode(code);
+      try
+      {
+         var solution = workspace.CurrentSolution;
+         var compilation = await document.Project.GetCompilationAsync(CT) ?? throw new InvalidOperationException("The project compiles");
+         string[] methods = ["ToBase", "ToDerived", "ToLeaf", "ToNested", "ToMethod", "ToStruct", "ToRefStruct"];
+         var listed = await ListInsertedCallsAsync(solution, document.Project, [.. methods.Select(method => ("Uses", method))]);
+         var callers = new List<(string Type, string Member, string Caller)>();
+         var references = new List<(string Type, string Member, int Line, bool IsImplicit)>();
+         foreach (var type in new[] { "GHandler`1", "GDerived`1", "Leaf", "Outer`1+Nested", "SHandler`1", "RHandler`1" })
+         {
+            foreach (var name in new[] { "AppendLiteral", "AppendFormatted" })
+            {
+               var member = Assert.Single(compilation.GetTypeByMetadataName(type)?.GetMembers(name) ?? []);
+               foreach (var caller in await ReferenceSearch.FindCallersAsync(member, solution, CT))
+                  callers.Add((type, name, caller.CallingSymbol?.Name ?? ""));
+               foreach (var reference in await ReferenceSearch.FindReferencesAsync(member, solution, CT))
+                  references.Add((type, name, Line(reference.Location), reference.IsImplicit));
+            }
+         }
+
+         Assert.Equivalent(
+            new[]
+            {
+               ("ToBase", "GHandler<T>.GHandler(int, int)", 67),
+               ("ToBase", "GHandler<T>.AppendLiteral(string)", 67),
+               ("ToBase", "GHandler<T>.AppendFormatted<X>(X)", 67),
+               ("ToDerived", "GDerived<T>.GDerived(int, int)", 68),
+               ("ToDerived", "GDerived<T>.AppendLiteral(string)", 68),
+               ("ToDerived", "GDerived<T>.AppendFormatted<X>(X)", 68),
+               ("ToLeaf", "Leaf.Leaf(int, int)", 69),
+               ("ToLeaf", "Leaf.AppendLiteral(string)", 69),
+               ("ToLeaf", "Leaf.AppendFormatted<X>(X)", 69),
+               ("ToNested", "Outer<T>.Nested.Nested(int, int)", 70),
+               ("ToNested", "Outer<T>.Nested.AppendLiteral(string)", 70),
+               ("ToNested", "Outer<T>.Nested.AppendFormatted<X>(X)", 70),
+               ("ToMethod", "GDerived<T>.GDerived(int, int)", 71),
+               ("ToMethod", "GDerived<T>.AppendLiteral(string)", 71),
+               ("ToMethod", "GDerived<T>.AppendFormatted<X>(X)", 71),
+               ("ToStruct", "SHandler<T>.SHandler(int, int)", 72),
+               ("ToStruct", "SHandler<T>.AppendLiteral(string)", 72),
+               ("ToStruct", "SHandler<T>.AppendFormatted<X>(X)", 72),
+               ("ToRefStruct", "RHandler<T>.RHandler(int, int)", 73),
+               ("ToRefStruct", "RHandler<T>.AppendLiteral(string)", 73),
+               ("ToRefStruct", "RHandler<T>.AppendFormatted<X>(X)", 73),
+            },
+            listed,
+            strict: true);
+         var reached = new (string Method, int Line, string[] Types)[]
+         {
+            ("ToBase", 67, ["GHandler`1"]),
+            ("ToDerived", 68, ["GDerived`1", "GHandler`1"]),
+            ("ToLeaf", 69, ["Leaf", "GDerived`1", "GHandler`1"]),
+            ("ToNested", 70, ["Outer`1+Nested", "GHandler`1"]),
+            ("ToMethod", 71, ["GDerived`1", "GHandler`1"]),
+            ("ToStruct", 72, ["SHandler`1"]),
+            ("ToRefStruct", 73, ["RHandler`1"]),
+         };
+         string[] members = ["AppendLiteral", "AppendFormatted"];
+         Assert.Equivalent(
+            reached.SelectMany(site => site.Types.SelectMany(type => members.Select(member => (type, member, site.Method)))),
+            callers,
+            strict: true);
+         Assert.Equivalent(
+            reached.SelectMany(site => site.Types.SelectMany(type => members.Select(member => (type, member, site.Line, true)))),
+            references,
+            strict: true);
+      }
+      finally
+      {
+         workspace.Dispose();
+      }
+   }
+
+   /// <summary>
+   /// The constraint types are interfaces nested in generic types, with the type parameter in an outer type, in both
+   /// types, two levels out, in an array, or nowhere. Each class implements one construction of them.
+   /// </summary>
+   [Fact]
+   public async Task OutgoingCallsAndFindCallers_ConstraintTypeNestedInAGenericType_ReachOnlyTheTypesOfItsConstruction()
+   {
+      var code = @"using System;
+
+public class Outer<X>
+{
+    public interface IInner : IDisposable { }
+    public interface IPair<Y> : IDisposable { }
+    public class Mid<Y> { public interface IDeep : IDisposable { } }
+}
+
+public sealed class A : Outer<A>.IInner { public void Dispose() { } }
+public sealed class A2 : Outer<int>.IInner { public void Dispose() { } }
+public sealed class A3 : Outer<string>.IInner { public void Dispose() { } }
+public sealed class B : Outer<B>.IPair<B> { public void Dispose() { } }
+public sealed class B2 : Outer<B2>.IPair<int> { public void Dispose() { } }
+public sealed class B3 : Outer<int>.IPair<B3> { public void Dispose() { } }
+public sealed class C : Outer<int>.Mid<C>.IDeep { public void Dispose() { } }
+public sealed class C2 : Outer<int>.Mid<int>.IDeep { public void Dispose() { } }
+public sealed class C3 : Outer<string>.Mid<C3>.IDeep { public void Dispose() { } }
+public sealed class D : Outer<D>.Mid<int>.IDeep { public void Dispose() { } }
+public sealed class E : Outer<E[]>.IInner { public void Dispose() { } }
+public sealed class E2 : Outer<int[]>.IInner { public void Dispose() { } }
+
+public static class Uses
+{
+    public static void OuterOnly<T>(T value) where T : Outer<T>.IInner { using (value) { } }
+    public static void Both<T>(T value) where T : Outer<T>.IPair<T> { using (value) { } }
+    public static void Middle<T>(T value) where T : Outer<int>.Mid<T>.IDeep { using (value) { } }
+    public static void Top<T>(T value) where T : Outer<T>.Mid<int>.IDeep { using (value) { } }
+    public static void Array<T>(T value) where T : Outer<T[]>.IInner { using (value) { } }
+    public static void Fixed<T>(T value) where T : Outer<int>.IInner { using (value) { } }
+}";
+      var (workspace, document) = TestHelpers.CreateWorkspaceWithCode(code);
+      try
+      {
+         var solution = workspace.CurrentSolution;
+         string[] methods = ["OuterOnly", "Both", "Middle", "Top", "Array", "Fixed"];
+         var listed = await ListInsertedCallsAsync(solution, document.Project, [.. methods.Select(method => ("Uses", method))]);
+         var (callers, references) = await FindDisposeCallersAndReferencesAsync(solution, document.Project,
+            ["A", "A2", "A3", "B", "B2", "B3", "C", "C2", "C3", "D", "E", "E2"]);
+
+         var reached = new (string Method, int Line, string[] Types)[]
+         {
+            ("OuterOnly", 25, ["A"]),
+            ("Both", 26, ["B"]),
+            ("Middle", 27, ["C"]),
+            ("Top", 28, ["D"]),
+            ("Array", 29, ["E"]),
+            ("Fixed", 30, ["A2"]),
+         };
+         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (method.Method, $"{type}.Dispose()", method.Line))), listed, strict: true);
+         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (type, method.Method))), callers, strict: true);
+         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (type, method.Line, true))), references, strict: true);
+      }
+      finally
+      {
+         workspace.Dispose();
+      }
+   }
+
+   /// <summary>
+   /// Each class implements an interface over a construction of its own type parameter X: a type nested in a generic
+   /// over X, a List of X, an array of X, a type two levels into a generic over X, or itself. A construction over X
+   /// matches only a receiver or a constraint of the same shape, so no X makes Outer&lt;X&gt;.Inner a Bar or an
+   /// Outer&lt;int&gt;.Other. IVar is covariant, so VarImpl also converts to IVar&lt;IEnumerable&lt;int&gt;&gt; and IVar&lt;object&gt;.
+   /// </summary>
+   [Fact]
+   public async Task OutgoingCallsAndFindCallers_TypeArgumentOverATypeParameter_ReachOnlyTheReceiversOfItsShape()
+   {
+      var code = @"using System;
+using System.Collections.Generic;
+
+public interface IFoo<X> : IDisposable { }
+public interface IVar<out X> : IDisposable { }
+public class Outer<X> { public class Inner { } public class Other { } public class Mid<Y> { public class Deep { } } }
+public sealed class Bar { }
+public sealed class NestedImpl<X> : IFoo<Outer<X>.Inner> { public void Dispose() { } }
+public sealed class ListImpl<X> : IFoo<List<X>> { public void Dispose() { } }
+public sealed class ArrayImpl<X> : IFoo<X[]> { public void Dispose() { } }
+public sealed class DeepImpl<X> : IFoo<Outer<X>.Mid<int>.Deep> { public void Dispose() { } }
+public sealed class VarImpl<X> : IVar<List<X>> { public void Dispose() { } }
+
+public interface IPair<X, Y> : IDisposable { }
+public sealed class PairNested<X> : IPair<Outer<X>.Inner, int> { public void Dispose() { } }
+public sealed class PairSelf<X> : IPair<PairSelf<X>, int> { public void Dispose() { } }
+public sealed class PairArray<X> : IPair<PairArray<X>[], int> { public void Dispose() { } }
+public sealed class PairWrong<X> : IPair<Bar, int> { public void Dispose() { } }
+
+public static class Uses
+{
+    public static void ToBar(IFoo<Bar> value) { using (value) { } }
+    public static void ToInner(IFoo<Outer<int>.Inner> value) { using (value) { } }
+    public static void ToOther(IFoo<Outer<int>.Other> value) { using (value) { } }
+    public static void ToList(IFoo<List<int>> value) { using (value) { } }
+    public static void ToListArray(IFoo<List<string[]>> value) { using (value) { } }
+    public static void ToArray(IFoo<int[]> value) { using (value) { } }
+    public static void ToInt(IFoo<int> value) { using (value) { } }
+    public static void ToDeep(IFoo<Outer<string>.Mid<int>.Deep> value) { using (value) { } }
+    public static void ToDeepOther(IFoo<Outer<string>.Mid<string>.Deep> value) { using (value) { } }
+    public static void ToVarEnumerable(IVar<IEnumerable<int>> value) { using (value) { } }
+    public static void ToVarObject(IVar<object> value) { using (value) { } }
+    public static void ToVarBar(IVar<Bar> value) { using (value) { } }
+    public static void Pair<T, Z>(T value) where T : IPair<T, Z> { using (value) { } }
+    public static void PairOfArray<T, Z>(T value) where T : IPair<T[], Z> { using (value) { } }
+}";
+      var (workspace, document) = TestHelpers.CreateWorkspaceWithCode(code);
+      try
+      {
+         var solution = workspace.CurrentSolution;
+         string[] methods = ["ToBar", "ToInner", "ToOther", "ToList", "ToListArray", "ToArray", "ToInt", "ToDeep", "ToDeepOther", "ToVarEnumerable", "ToVarObject", "ToVarBar", "Pair", "PairOfArray"];
+         var listed = await ListInsertedCallsAsync(solution, document.Project, [.. methods.Select(method => ("Uses", method))]);
+         var (callers, references) = await FindDisposeCallersAndReferencesAsync(solution, document.Project,
+            ["NestedImpl`1", "ListImpl`1", "ArrayImpl`1", "DeepImpl`1", "VarImpl`1", "PairNested`1", "PairSelf`1", "PairArray`1", "PairWrong`1"]);
+
+         var reached = new (string Method, int Line, string[] Types)[]
+         {
+            ("ToBar", 22, []),
+            ("ToInner", 23, ["NestedImpl"]),
+            ("ToOther", 24, []),
+            ("ToList", 25, ["ListImpl"]),
+            ("ToListArray", 26, ["ListImpl"]),
+            ("ToArray", 27, ["ArrayImpl"]),
+            ("ToInt", 28, []),
+            ("ToDeep", 29, ["DeepImpl"]),
+            ("ToDeepOther", 30, []),
+            ("ToVarEnumerable", 31, ["VarImpl"]),
+            ("ToVarObject", 32, ["VarImpl"]),
+            ("ToVarBar", 33, []),
+            ("Pair", 34, ["PairSelf"]),
+            ("PairOfArray", 35, ["PairArray"]),
+         };
+         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (method.Method, $"{type}<X>.Dispose()", method.Line))), listed, strict: true);
+         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => ($"{type}`1", method.Method))), callers, strict: true);
+         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => ($"{type}`1", method.Line, true))), references, strict: true);
+      }
+      finally
+      {
+         workspace.Dispose();
+      }
+   }
+
+   /// <summary>
    /// The loops, usings and awaits have receivers of interface, class, sealed class and type parameter types. The method
    /// Explicit calls MoveNext in a foreach collection, a using resource and a collection initializer, at sites whose
    /// own inserted calls cannot run on an En.
