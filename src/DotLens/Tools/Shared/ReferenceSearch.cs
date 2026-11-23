@@ -2421,6 +2421,12 @@ internal static class ReferenceSearch
          }
       }
 
+      foreach (var (model, location) in await FindPrimaryConstructorBaseCallsAsync(symbol, solution, cancellationToken))
+      {
+         if (sites.Add(location) && GetCallingSymbol(model, location.SourceSpan.Start, cancellationToken) is { } callingSymbol)
+            callers.Add(callingSymbol, [location]);
+      }
+
       foreach (var (call, _) in await FindImplicitCallsInHierarchyAsync(filter, solution, cancellationToken))
       {
          if (sites.Add(call.Location) && GetCallingSymbol(call.Model, call.Location.SourceSpan.Start, cancellationToken) is { } callingSymbol)
@@ -2429,6 +2435,55 @@ internal static class ReferenceSearch
 
       return callers.ToSourceOrderedList();
    }
+
+   /// <summary>
+   /// Returns the base calls of primary constructors that bind to <paramref name="symbol"/>.
+   /// </summary>
+   /// <returns>
+   /// Each call at the name of its base type, with the semantic model that holds it, or an empty list when the symbol is
+   /// no constructor of a class.
+   /// </returns>
+   /// <remarks>
+   /// SymbolFinder.FindCallersAsync lists none of these calls. Only a class that derives directly from the constructor's
+   /// type can call it from its base list. A call that does not resolve counts for its candidates, as in
+   /// <see cref="FindIndexerBindingsAsync"/>.
+   /// </remarks>
+   private static async Task<List<(SemanticModel Model, Location Location)>> FindPrimaryConstructorBaseCallsAsync(
+      ISymbol symbol, Solution solution, CancellationToken cancellationToken)
+   {
+      if (symbol is not IMethodSymbol { MethodKind: MethodKind.Constructor, ContainingType: { TypeKind: TypeKind.Class } type })
+         return [];
+
+      var calls = new List<(SemanticModel Model, Location Location)>();
+      foreach (var derived in await SymbolFinder.FindDerivedClassesAsync(type.OriginalDefinition, solution, transitive: false, cancellationToken: cancellationToken))
+      {
+         if (solution.GetProject(derived.ContainingAssembly, cancellationToken) is not { } project
+            || await project.GetCompilationAsync(cancellationToken) is not { } compilation)
+            continue;
+
+         foreach (var reference in derived.DeclaringSyntaxReferences)
+         {
+            if (await reference.GetSyntaxAsync(cancellationToken) is not TypeDeclarationSyntax { BaseList.Types: [PrimaryConstructorBaseTypeSyntax baseType, ..] }
+               || !compilation.ContainsSyntaxTree(reference.SyntaxTree))
+               continue;
+
+            var model = compilation.GetSemanticModel(reference.SyntaxTree);
+            var symbolInfo = model.GetSymbolInfo(baseType, cancellationToken);
+            if ((symbolInfo.Symbol is { } resolved ? [resolved] : symbolInfo.CandidateSymbols).Any(bound => IsSameSymbol(bound, symbol)))
+               calls.Add((model, GetNameLocation(baseType.Type)));
+         }
+      }
+
+      return calls;
+   }
+
+   private static Location GetNameLocation(TypeSyntax type) => type switch
+   {
+      QualifiedNameSyntax name => name.Right.Identifier.GetLocation(),
+      AliasQualifiedNameSyntax name => name.Name.Identifier.GetLocation(),
+      SimpleNameSyntax name => name.Identifier.GetLocation(),
+      _ => type.GetLocation(),
+   };
 
    /// <summary>
    /// Returns the implicit references among the uses that <paramref name="callerInfos"/> list through a member other
@@ -2820,7 +2875,8 @@ internal static class ReferenceSearch
    /// An accessor counts as its property or event, and a lambda as the member that holds it. The modifier of a method or
    /// a local function, such as the async keyword where the builder calls sit, counts as that function. The name of a
    /// constructor counts as the constructor, and the name of a type as its primary or implicitly declared constructor,
-   /// where the base call that the compiler inserts sits.
+   /// where the base call that the compiler inserts sits. The name of a primary constructor's base type counts as that
+   /// constructor.
    /// </remarks>
    private static ISymbol? GetCallingSymbol(SemanticModel model, int position, CancellationToken cancellationToken)
    {
@@ -2835,9 +2891,14 @@ internal static class ReferenceSearch
       if (function is not null)
          return model.GetDeclaredSymbol(function, cancellationToken);
 
-      if (token.Parent is TypeDeclarationSyntax declaration
-         && declaration.Identifier == token
-         && model.GetDeclaredSymbol(declaration, cancellationToken) is INamedTypeSymbol type)
+      var declaration = token.Parent switch
+      {
+         TypeDeclarationSyntax named when named.Identifier == token => named,
+         _ => token.Parent?.FirstAncestorOrSelf<PrimaryConstructorBaseTypeSyntax>() is { } baseType && baseType.Type.Span.Contains(token.Span)
+            ? baseType.Parent?.Parent as TypeDeclarationSyntax
+            : null,
+      };
+      if (declaration is not null && model.GetDeclaredSymbol(declaration, cancellationToken) is INamedTypeSymbol type)
       {
          return declaration.ParameterList is not null
             ? type.InstanceConstructors.FirstOrDefault(constructor => constructor.DeclaringSyntaxReferences.Any(reference => reference.GetSyntax(cancellationToken) == declaration))

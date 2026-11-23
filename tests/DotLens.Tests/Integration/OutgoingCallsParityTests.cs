@@ -3,10 +3,12 @@ using DotLens.Infrastructure;
 using DotLens.Infrastructure.Results;
 using DotLens.Infrastructure.SymbolLookup;
 using DotLens.Tools.Intelligence;
+using DotLens.Tools.Navigation;
 using DotLens.Tools.Shared;
 using FakeItEasy;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Text;
 using Xunit;
 
@@ -3994,6 +3996,319 @@ namespace N2
          strict: true);
       Assert.Equal(2, callees.Data.OutgoingCallCount);
    }
+
+   /// <summary>
+   /// Primary constructors of each kind of type, with and without base arguments. Base arguments bind to an overload,
+   /// fill an optional parameter, fill a params array or params collection, convert an argument, or name the base type
+   /// through a type argument, a qualified name, an alias or a library type. A partial type declares its parameter list on
+   /// one part, and only ChainPc has explicit constructors besides its primary one.
+   /// </summary>
+   private const string PrimaryConstructorShapes = """
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using AliasBase = Shapes.Base;
+
+namespace Shapes;
+
+public class Base { public Base(int value) { } public Base(string text) { } }
+public class BaseG<T> { public BaseG(T value) { } }
+public class BaseOpt { public BaseOpt(int value, int extra = 5) { } }
+public class BaseParams { public BaseParams(params int[] values) { } }
+public sealed class Bag : IEnumerable<int> { public void Add(int item) { } public IEnumerator<int> GetEnumerator() => throw new InvalidOperationException(); IEnumerator IEnumerable.GetEnumerator() => GetEnumerator(); }
+public class BaseBag { public BaseBag(params Bag items) { } }
+public class BaseOv { public BaseOv(int value) { } public BaseOv(long value) { } }
+public struct Conv { public static implicit operator Conv(int value) => default; }
+public class BaseConv { public BaseConv(Conv value) { } }
+public class BaseNone { }
+public record RBase(int V);
+public static class Helper { public static int Twice(int value) => value * 2; }
+public class PlainPc(int y) { public int Y => Helper.Twice(y); }
+public class ClassPc(int y) : Base(Helper.Twice(y)) { }
+public struct StructPc(int y) { public int Y = Helper.Twice(y); }
+public record RecordPc(int Y) : RBase(Helper.Twice(Y));
+public record struct RecordStructPc(int Y) { public int Z = Helper.Twice(Y); }
+public class GenericPc<T>(T y) : BaseG<T>(y) { }
+public class GenericClosedPc<T>(T y) : BaseG<int>(1) { }
+public struct GenericStructPc<T>(T y) { public T Value => y; }
+public class Outer<T>
+{
+   public class Inner(T y) : BaseG<T>(y) { }
+   public struct InnerStruct(T y) { public T Value => y; }
+   public record InnerRecord(T Y) : RBase(1);
+}
+public class OptionalPc(int y) : BaseOpt(y) { }
+public class ParamsPc(int y) : BaseParams(y, y) { }
+public class BagPc(int y) : BaseBag(y, y) { }
+public class OverloadPc(short y) : BaseOv(y) { }
+public class ConvertedPc(int y) : BaseConv(y) { }
+public class QualifiedPc(int y) : Shapes.Base(y) { }
+public class AliasedPc(int y) : AliasBase(y) { }
+public class ExceptionPc(string message) : Exception(message) { }
+public partial class PartialPc(int y) : Base(y) { }
+public partial class PartialPc { public int Z => 1; }
+public partial class SplitPc { public int Z => 1; }
+public partial class SplitPc(int y) : Base(y);
+public partial class SplitImplicitPc : BaseNone { }
+public partial class SplitImplicitPc(int y);
+public class ChainPc(int y) : Base(y)
+{
+   public ChainPc() : this(0) { }
+   public ChainPc(string text) : this(text.Length) { }
+}
+public static class Creations
+{
+   public static void Make()
+   {
+      _ = new StructPc(1); _ = new RecordStructPc(1); _ = new GenericStructPc<int>(1); _ = new Outer<int>.InnerStruct(1); _ = new GenericPc<int>(1);
+   }
+}
+""";
+
+   /// <summary>
+   /// The calls of each primary constructor in <see cref="PrimaryConstructorShapes"/>, each as the caller's type, the
+   /// callee, the site's line and column, and the kind. Field initializers count under their fields, and an implicit base
+   /// call is listed under no constructor.
+   /// </summary>
+   private static readonly (string Caller, string Callee, int Line, int Column, OutgoingCallKind Kind)[] PrimaryConstructorCalls =
+   [
+      ("ClassPc", "Shapes.Base.Base(int)", 21, 31, OutgoingCallKind.Explicit),
+      ("ClassPc", "Shapes.Helper.Twice(int)", 21, 43, OutgoingCallKind.Explicit),
+      ("RecordPc", "Shapes.RBase.RBase(int)", 23, 33, OutgoingCallKind.Explicit),
+      ("RecordPc", "Shapes.Helper.Twice(int)", 23, 46, OutgoingCallKind.Explicit),
+      ("GenericPc<T>", "Shapes.BaseG<T>.BaseG(T)", 25, 34, OutgoingCallKind.Explicit),
+      ("GenericClosedPc<T>", "Shapes.BaseG<T>.BaseG(T)", 26, 40, OutgoingCallKind.Explicit),
+      ("Outer<T>.Inner", "Shapes.BaseG<T>.BaseG(T)", 30, 30, OutgoingCallKind.Explicit),
+      ("Outer<T>.InnerRecord", "Shapes.RBase.RBase(int)", 32, 37, OutgoingCallKind.Explicit),
+      ("OptionalPc", "Shapes.BaseOpt.BaseOpt(int, int)", 34, 34, OutgoingCallKind.Explicit),
+      ("ParamsPc", "Shapes.BaseParams.BaseParams(params int[])", 35, 32, OutgoingCallKind.Explicit),
+      ("BagPc", "Shapes.BaseBag.BaseBag(params Shapes.Bag)", 36, 29, OutgoingCallKind.Explicit),
+      ("BagPc", "Shapes.Bag.Bag()", 36, 36, OutgoingCallKind.CollectionExpression),
+      ("BagPc", "Shapes.Bag.Add(int)", 36, 37, OutgoingCallKind.CollectionExpression),
+      ("BagPc", "Shapes.Bag.Add(int)", 36, 40, OutgoingCallKind.CollectionExpression),
+      ("OverloadPc", "Shapes.BaseOv.BaseOv(int)", 37, 36, OutgoingCallKind.Explicit),
+      ("ConvertedPc", "Shapes.BaseConv.BaseConv(Shapes.Conv)", 38, 35, OutgoingCallKind.Explicit),
+      ("ConvertedPc", "Shapes.Conv.implicit operator Shapes.Conv(int)", 38, 44, OutgoingCallKind.Conversion),
+      ("QualifiedPc", "Shapes.Base.Base(int)", 39, 42, OutgoingCallKind.Explicit),
+      ("AliasedPc", "Shapes.Base.Base(int)", 40, 33, OutgoingCallKind.Explicit),
+      ("ExceptionPc", "System.Exception.Exception(string?)", 41, 44, OutgoingCallKind.Explicit),
+      ("PartialPc", "Shapes.Base.Base(int)", 42, 41, OutgoingCallKind.Explicit),
+      ("SplitPc", "Shapes.Base.Base(int)", 45, 39, OutgoingCallKind.Explicit),
+      ("ChainPc", "Shapes.Base.Base(int)", 48, 31, OutgoingCallKind.Explicit),
+   ];
+
+   [Fact]
+   public async Task OutgoingCalls_PrimaryConstructors_ListExactlyTheCallsOfEachShape()
+   {
+      var (workspace, document) = TestHelpers.CreateWorkspaceWithCode(PrimaryConstructorShapes);
+      try
+      {
+         var solution = workspace.CurrentSolution;
+         var listed = new List<(string Caller, string Callee, int Line, int Column, OutgoingCallKind Kind)>();
+         var primaryConstructors = await GetPrimaryConstructorsAsync(document.Project);
+         Assert.Equal(24, primaryConstructors.Count);
+         foreach (var constructor in primaryConstructors)
+         {
+            listed.AddRange((await OutgoingCalls.FindAsync(constructor, solution, CT))
+               .Select(call => (CallerName(constructor), call.Callee.ToDisplayString(), Line(call.Location), Column(call.Location), call.Kind)));
+         }
+
+         Assert.Equivalent(PrimaryConstructorCalls, listed, strict: true);
+      }
+      finally
+      {
+         workspace.Dispose();
+      }
+   }
+
+   /// <summary>
+   /// Each searched member is a constructor that a primary constructor can call, or a member that its base arguments
+   /// call. ChainPc's explicit constructors call its primary constructor through this(...).
+   /// </summary>
+   [Fact]
+   public async Task FindCallers_PrimaryConstructors_ListEachCallOfEachShapeUnderItsPrimaryConstructor()
+   {
+      var (workspace, document) = TestHelpers.CreateWorkspaceWithCode(PrimaryConstructorShapes);
+      try
+      {
+         var solution = workspace.CurrentSolution;
+         var compilation = await document.Project.GetCompilationAsync(CT) ?? throw new InvalidOperationException("The project compiles");
+         INamedTypeSymbol Type(string name) => compilation.GetTypeByMetadataName(name) ?? throw new InvalidOperationException($"The project declares {name}");
+         var searched = new[] { "Base", "BaseG`1", "BaseOpt", "BaseParams", "BaseBag", "BaseOv", "BaseConv", "BaseNone", "RBase", "Bag" }
+            .SelectMany(name => Type($"Shapes.{name}").InstanceConstructors.Where(constructor => !constructor.IsImplicitlyDeclared || constructor.Parameters.IsEmpty))
+            .Concat<ISymbol>(Type("Shapes.Bag").GetMembers("Add"))
+            .Concat(Type("Shapes.Helper").GetMembers("Twice"))
+            .Concat(Type("Shapes.Conv").GetMembers().OfType<IMethodSymbol>().Where(method => method.MethodKind == MethodKind.Conversion))
+            .Concat(Type("System.Exception").InstanceConstructors.Where(constructor => constructor.Parameters is [{ Type.SpecialType: SpecialType.System_String }]))
+            .ToList();
+         Assert.Equal(16, searched.Count);
+
+         var reported = new List<(string Caller, string Callee, int Line, int Column)>();
+         foreach (var callee in searched)
+         {
+            foreach (var caller in await ReferenceSearch.FindCallersAsync(callee, solution, CT))
+            {
+               if (caller.CallingSymbol is IMethodSymbol constructor && IsPrimaryConstructor(constructor))
+                  reported.AddRange(caller.Locations.Select(location => (CallerName(constructor), callee.ToDisplayString(), Line(location), Column(location))));
+            }
+         }
+
+         Assert.Equivalent(PrimaryConstructorCalls.Select(call => (call.Caller, call.Callee, call.Line, call.Column)), reported, strict: true);
+
+         var chain = Assert.Single(Type("Shapes.ChainPc").InstanceConstructors, IsPrimaryConstructor);
+         Assert.Equivalent(
+            new[] { ("ChainPc.ChainPc()", 50, 23), ("ChainPc.ChainPc(string)", 51, 34) },
+            (await ReferenceSearch.FindCallersAsync(chain, solution, CT))
+               .SelectMany(caller => caller.Locations.Select(location => (caller.CallingSymbol?.ToDisplayString().Replace("Shapes.", "") ?? "", Line(location), Column(location)))),
+            strict: true);
+      }
+      finally
+      {
+         workspace.Dispose();
+      }
+   }
+
+   /// <summary>
+   /// The tools look up each struct's primary constructor and GenericPc's at the new of an object creation, and Base(int)
+   /// at the parenthesis of ClassPc's base arguments.
+   /// </summary>
+   [Fact]
+   public async Task AnalyzeMethodAndFindCallers_PrimaryConstructors_ListTheCallsThatOutgoingCallsAndFindCallersAgreeOn()
+   {
+      using var workspace = new AdhocWorkspace();
+      var (solution, projectId) = AddProject(workspace.CurrentSolution, "Shapes", "Shapes", [], [("Shapes.cs", PrimaryConstructorShapes)]);
+      var document = (solution.GetProject(projectId) ?? throw new InvalidOperationException("The solution holds the project")).Documents.Single();
+      var view = FakeWorkspace(solution, document);
+
+      var analyzed = new List<(string Method, string Callee, int Line, int Column, OutgoingCallKind Kind)>();
+      var types = new List<string>();
+      foreach (var column in new[] { 11, 32, 59, 92, 127 })
+      {
+         var analysis = await new AnalyzeMethodTool(view, new SymbolLookupService(view))
+            .AnalyzeMethodAsync(new LookupByPosition { FilePath = document.FilePath ?? "", Line = 57, Column = column }, IncludeCalls.Outgoing, cancellationToken: CT);
+         Assert.Equal(".ctor", analysis.Data.MethodName);
+         types.Add(analysis.Data.TypeName);
+         analyzed.AddRange((analysis.Data.OutgoingCalls ?? throw new InvalidOperationException("Compact verbosity lists outgoing calls"))
+            .Select(call => (analysis.Data.TypeName, $"{call.Symbol.ContainingType}.{call.Symbol.Name}", call.CallSite.Line, call.CallSite.Column, call.Kind)));
+      }
+
+      Assert.Equal(["Shapes.StructPc", "Shapes.RecordStructPc", "Shapes.GenericStructPc<int>", "Shapes.Outer<int>.InnerStruct", "Shapes.GenericPc<int>"], types);
+      Assert.Equivalent(new[] { ("Shapes.GenericPc<int>", "Shapes.BaseG<T>..ctor", 25, 34, OutgoingCallKind.Explicit) }, analyzed, strict: true);
+
+      var callers = await new FindCallersTool(view, new SymbolLookupService(view))
+         .FindCallersAsync(new LookupByPosition { FilePath = document.FilePath ?? "", Line = 21, Column = 35 }, cancellationToken: CT);
+      Assert.Equivalent(
+         new[] { ("Shapes.ClassPc", 21, 31), ("Shapes.QualifiedPc", 39, 42), ("Shapes.AliasedPc", 40, 33), ("Shapes.PartialPc", 42, 41), ("Shapes.SplitPc", 45, 39), ("Shapes.ChainPc", 48, 31) },
+         (callers.Data.Callers ?? throw new InvalidOperationException("Compact verbosity lists callers"))
+            .Select(caller => (caller.CallingSymbol?.ContainingType ?? "", caller.Location.Line, caller.Location.Column)),
+         strict: true);
+      Assert.Equal(6, callers.Data.TotalCallers);
+   }
+
+   /// <summary>
+   /// App derives from a class of Lib, and Linked compiles App's file a second time, so the base call has one site that
+   /// two projects compile.
+   /// </summary>
+   [Fact]
+   public async Task OutgoingCallsAndFindCallers_PrimaryConstructorBaseCallInAReferencingProject_ListTheSiteOnce()
+   {
+      var lib = """
+         namespace L;
+
+         public class LibBase { public LibBase(int value) { } }
+         """;
+      var app = """
+         namespace A;
+
+         public class Derived(int y) : L.LibBase(y) { }
+         """;
+      using var workspace = new AdhocWorkspace();
+      var (solution, libId) = AddProject(workspace.CurrentSolution, "Lib", "Lib", [], [("Lib.cs", lib)]);
+      (solution, var appId) = AddProject(solution, "App", "App", [], [("App.cs", app)], [libId]);
+      (solution, _) = AddProject(solution, "Linked", "Linked", [], [("App.cs", app)], [libId]);
+
+      var libCompilation = await (solution.GetProject(libId)?.GetCompilationAsync(CT) ?? throw new InvalidOperationException("The solution holds Lib"))
+         ?? throw new InvalidOperationException("Lib compiles");
+      var baseConstructor = Assert.Single(libCompilation.GetTypeByMetadataName("L.LibBase")?.InstanceConstructors ?? []);
+      var reported = (await ReferenceSearch.FindCallersAsync(baseConstructor, solution, CT))
+         .SelectMany(caller => caller.Locations.Select(location => (caller.CallingSymbol?.ToDisplayString() ?? "", Line(location), Column(location))));
+
+      var appCompilation = await (solution.GetProject(appId)?.GetCompilationAsync(CT) ?? throw new InvalidOperationException("The solution holds App"))
+         ?? throw new InvalidOperationException("App compiles");
+      var derived = Assert.Single(appCompilation.GetTypeByMetadataName("A.Derived")?.InstanceConstructors ?? []);
+      var listed = (await OutgoingCalls.FindAsync(derived, solution, CT))
+         .Select(call => (call.Callee.ToDisplayString(), Line(call.Location), Column(call.Location), call.Kind));
+
+      Assert.Equal([("A.Derived.Derived(int)", 3, 33)], reported);
+      Assert.Equal([("L.LibBase.LibBase(int)", 3, 33, OutgoingCallKind.Explicit)], listed);
+   }
+
+   /// <summary>
+   /// A local function in a lambda of the base arguments converts its return value and calls H.Twice, in a primary
+   /// constructor's base call and in an explicit constructor's base(...).
+   /// </summary>
+   [Fact]
+   public async Task FindCallers_LocalFunctionInPrimaryConstructorBaseArguments_ListsItsCallsUnderTheLocalFunction()
+   {
+      var code = """
+         namespace P;
+
+         public struct Conv { public static implicit operator Conv(int value) => default; }
+         public static class H { public static int Twice(int value) => value * 2; }
+         public class Base { public Base(System.Func<Conv> make) { } }
+         public class Primary(int y) : Base(() => { Conv Local() { H.Twice(y); return y; } return Local(); }) { }
+         public class Explicit : Base { public Explicit(int y) : base(() => { Conv Local() { H.Twice(y); return y; } return Local(); }) { } }
+         """;
+      var (workspace, document) = TestHelpers.CreateWorkspaceWithCode(code);
+      try
+      {
+         var solution = workspace.CurrentSolution;
+         var compilation = await document.Project.GetCompilationAsync(CT) ?? throw new InvalidOperationException("The project compiles");
+         Assert.Empty(compilation.GetDiagnostics(CT).Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error));
+         var conversion = Assert.Single(compilation.GetTypeByMetadataName("P.Conv")?.GetMembers("op_Implicit") ?? []);
+         var twice = Assert.Single(compilation.GetTypeByMetadataName("P.H")?.GetMembers("Twice") ?? []);
+
+         var reported = new List<(string Callee, string Caller, MethodKind Kind, int Line, int Column)>();
+         foreach (var callee in new[] { conversion, twice })
+         {
+            foreach (var caller in await ReferenceSearch.FindCallersAsync(callee, solution, CT))
+            {
+               var method = Assert.IsAssignableFrom<IMethodSymbol>(caller.CallingSymbol);
+               reported.AddRange(caller.Locations.Select(location => (callee.Name, method.Name, method.MethodKind, Line(location), Column(location))));
+            }
+         }
+
+         Assert.Equivalent(
+            new[]
+            {
+               ("op_Implicit", "Local", MethodKind.LocalFunction, 6, 78),
+               ("op_Implicit", "Local", MethodKind.LocalFunction, 7, 104),
+               ("Twice", "Local", MethodKind.LocalFunction, 6, 61),
+               ("Twice", "Local", MethodKind.LocalFunction, 7, 87),
+            },
+            reported,
+            strict: true);
+      }
+      finally
+      {
+         workspace.Dispose();
+      }
+   }
+
+   private static async Task<List<IMethodSymbol>> GetPrimaryConstructorsAsync(Project project)
+   {
+      var compilation = await project.GetCompilationAsync(CT) ?? throw new InvalidOperationException("The project compiles");
+      Assert.Empty(compilation.GetDiagnostics(CT).Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error));
+      return [.. compilation.GetSymbolsWithName(_ => true, SymbolFilter.Type, CT)
+         .OfType<INamedTypeSymbol>()
+         .SelectMany(type => type.InstanceConstructors)
+         .Where(IsPrimaryConstructor)];
+   }
+
+   private static bool IsPrimaryConstructor(IMethodSymbol constructor) =>
+      constructor.DeclaringSyntaxReferences.Any(reference => reference.GetSyntax(CT) is TypeDeclarationSyntax);
+
+   private static string CallerName(IMethodSymbol constructor) => constructor.ContainingType.ToDisplayString().Replace("Shapes.", "");
 
    private static IReadOnlyWorkspace FakeWorkspace(Solution solution, Document document)
    {

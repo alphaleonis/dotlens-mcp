@@ -572,7 +572,7 @@ internal static class ImplicitCalls
          case InitializerExpressionSyntax initializer:
             AddInitializerParamsCollections(model, initializer, add, cancellationToken);
             break;
-         case ConstructorDeclarationSyntax or ClassDeclarationSyntax or RecordDeclarationSyntax:
+         case ConstructorDeclarationSyntax or ClassDeclarationSyntax or StructDeclarationSyntax or RecordDeclarationSyntax:
             AddImplicitBaseCallParamsCollections(model, node, add, cancellationToken);
             break;
          case CollectionExpressionSyntax collection:
