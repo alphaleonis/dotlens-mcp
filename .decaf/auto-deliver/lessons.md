@@ -198,3 +198,8 @@
 - A rewrite of a shared predicate into a solver passed its own new tests but regressed in every review round (variance, arrays, order, overflow). Before letting an implementer replace a rule with a search, have it run a differential check against main over a generated corpus of shapes (old vs new answers, every disagreement checked against the compiler) — the lv16 technique — instead of hand-picked shape tables.
 - A capped review that still finds a regression against main leaves the integration branch ahead of main with a known regression; file it first in order so the next lap removes it, and record that the branch must not merge until it closes.
 - Dispatching inside a REPL expression whose result field is read wrongly (undefined agentId) led to a duplicate implementer; check ListAgents before retrying a dispatch.
+
+## zk42 cap findings — eg88, a5ee, nprv (2026-11-23)
+- The differential check against main over a generated corpus caught nothing the review did not, but it held the fixes to "0 drops, 0 order dependence" across two rounds where hand-picked tables had failed every round. Ask for it up front on any change to a shared decision procedure, and have the implementer keep the generator in the scratchpad for the follow-ups.
+- A search with a budget needs a canonical order, or the budget brings back order dependence; brief both together.
+- A cancellation test with a pre-cancelled token through the tool can pass without reaching the code under test; test cancellation at the lowest entry point and confirm with a mutation.

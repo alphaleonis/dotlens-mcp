@@ -2,11 +2,11 @@
   "plan": "dotlens-nh23",
   "tracker": "nibs",
   "integration_branch": "deliver/dotlens-nh23",
-  "current_phase": "dotlens-eg88",
+  "current_phase": "dotlens-9q1v",
   "step": "EXECUTE",
   "review_spec": "bugs",
-  "note": "Run 4 (2026-11-23). Done: y8oe+b2a5 e1e154e; awel+39sl+pflh 4e0dbbe; zk42+cyxr 2ff39ff. KNOWN REGRESSION vs main on this branch until dotlens-eg88 closes (do not merge before). Now: [eg88+a5ee+nprv] cap findings of zk42. Then 9q1v, m7tm, 7o4b, [bhjj+djym], lsix. Open decision in phases/dotlens-zk42/reflection.md on exactness.",
+  "note": "Run 4 (2026-11-23). Done: y8oe+b2a5 e1e154e; awel+39sl+pflh 4e0dbbe; zk42+cyxr 2ff39ff; eg88+a5ee+nprv c674a43 (regression vs main closed). Now: [9q1v+m7tm+chjd]. Then 7o4b, [bhjj+djym], lsix. Open decision in phases/dotlens-zk42/reflection.md on exactness.",
   "exit": "",
   "started_at": "2026-11-23T07:37:52.072Z",
-  "updated_at": "2026-11-23T11:10:32.001Z"
+  "updated_at": "2026-11-23T12:47:40.570Z"
 }
