@@ -175,7 +175,7 @@ internal static class ReferenceSearch
          foreach (var type in types)
          {
             IEnumerable<ISymbol?> slots = called.ContainingType is { TypeKind: TypeKind.Interface } contract
-               ? GetConstructions(receiver, contract).SelectMany(construction => FindImplementations(type, called, construction))
+               ? GetConstructions(receiver, contract).SelectMany(construction => FindImplementations(type, called, construction, cancellationToken))
                : [called];
 
             // An interface member fills its slot itself, and a class member runs as the type's override.
@@ -229,9 +229,9 @@ internal static class ReferenceSearch
    /// Returns the members of <paramref name="type"/> that implement <paramref name="interfaceMember"/> for each
    /// construction of its interface that converts to <paramref name="construction"/>.
    /// </summary>
-   private static IEnumerable<ISymbol?> FindImplementations(INamedTypeSymbol type, ISymbol interfaceMember, INamedTypeSymbol construction) =>
+   private static IEnumerable<ISymbol?> FindImplementations(INamedTypeSymbol type, ISymbol interfaceMember, INamedTypeSymbol construction, CancellationToken cancellationToken) =>
       type.AllInterfaces
-         .Where(implemented => IsSameSymbol(implemented, construction) && IsAssignableTo(implemented, construction))
+         .Where(implemented => IsSameSymbol(implemented, construction) && IsAssignableTo(implemented, construction, cancellationToken))
          .Select(implemented => implemented.GetMembers(interfaceMember.Name).FirstOrDefault(candidate => IsSameSymbol(candidate, interfaceMember)))
          .Select(implementedMember => implementedMember is null ? null : type.FindImplementationForInterfaceMember(implementedMember));
 
@@ -270,7 +270,7 @@ internal static class ReferenceSearch
          types.AddRange(await SearchProjectsAsync(solution, baseClass.OriginalDefinition, projects =>
             SymbolFinder.FindDerivedClassesAsync(baseClass.OriginalDefinition, solution, transitive: true, projects, cancellationToken), cancellationToken));
 
-      return [.. types.Where(type => type is { TypeKind: TypeKind.Class or TypeKind.Struct, IsAbstract: false } && IsAssignableTo(type, receiver))];
+      return [.. types.Where(type => type is { TypeKind: TypeKind.Class or TypeKind.Struct, IsAbstract: false } && IsAssignableTo(type, receiver, cancellationToken))];
    }
 
    /// <summary>
@@ -486,8 +486,8 @@ internal static class ReferenceSearch
             // The dispatch types are definitions, and an exact receiver can be a construction of one.
             var held = values switch
             {
-               ReceiverValues.Converted => IsAssignableTo(type, receiver),
-               ReceiverValues.Inserted => CanHoldRefStruct(receiver, type) && IsAssignableTo(type, receiver),
+               ReceiverValues.Converted => IsAssignableTo(type, receiver, cancellationToken),
+               ReceiverValues.Inserted => CanHoldRefStruct(receiver, type) && IsAssignableTo(type, receiver, cancellationToken),
                ReceiverValues.Exact => IsSameSymbol(type, receiver),
                _ => throw new InvalidOperationException($"Unexpected value: {values}"),
             };
@@ -495,7 +495,7 @@ internal static class ReferenceSearch
                continue;
 
             IEnumerable<ISymbol?> implementations = called.ContainingType is { TypeKind: TypeKind.Interface } contract
-               ? GetDispatchConstructions(type, receiver, contract).SelectMany(construction => FindImplementations(type, called, construction))
+               ? GetDispatchConstructions(type, receiver, contract).SelectMany(construction => FindImplementations(type, called, construction, cancellationToken))
                : [FindOverride(type, called)];
             foreach (var implementation in implementations.OfType<ISymbol>())
             {
@@ -618,6 +618,14 @@ internal static class ReferenceSearch
    }
 
    /// <summary>
+   /// Returns whether a value of <paramref name="source"/> converts to <paramref name="destination"/>, see
+   /// <see cref="IsAssignableTo(ITypeSymbol, ITypeSymbol, SearchContext)"/>, as one check with its own step budget.
+   /// </summary>
+   /// <exception cref="OperationCanceledException">The token is canceled.</exception>
+   internal static bool IsAssignableTo(ITypeSymbol source, ITypeSymbol destination, CancellationToken cancellationToken) =>
+      IsAssignableTo(source, destination, new SearchContext(cancellationToken));
+
+   /// <summary>
    /// Returns whether a value of <paramref name="source"/> converts to <paramref name="destination"/> by an identity,
    /// reference or boxing conversion, variance and array covariance included.
    /// </summary>
@@ -627,28 +635,28 @@ internal static class ReferenceSearch
    /// compilations, so their declarations and display names compare. An array converts as
    /// <see cref="IsArrayAssignableTo"/> says.
    /// </remarks>
-   private static bool IsAssignableTo(ITypeSymbol source, ITypeSymbol destination)
+   private static bool IsAssignableTo(ITypeSymbol source, ITypeSymbol destination, SearchContext context)
    {
       if (destination is ITypeParameterSymbol parameter)
-         return CanHold(source, parameter);
+         return CanHold(source, parameter, context);
 
       if (destination is { SpecialType: SpecialType.System_Object } or { TypeKind: TypeKind.Dynamic }
          || IsSameType(source, destination))
          return true;
 
       if (source is IArrayTypeSymbol array)
-         return IsArrayAssignableTo(array, destination);
+         return IsArrayAssignableTo(array, destination, context);
 
       if (source is not INamedTypeSymbol named || destination is not INamedTypeSymbol target)
          return false;
 
       for (var current = named; current is not null; current = current.BaseType)
       {
-         if (IsConstructedAs(current, target))
+         if (IsConstructedAs(current, target, context))
             return true;
       }
 
-      return named.AllInterfaces.Any(implemented => IsConstructedAs(implemented, target));
+      return named.AllInterfaces.Any(implemented => IsConstructedAs(implemented, target, context));
    }
 
    /// <summary>
@@ -660,7 +668,7 @@ internal static class ReferenceSearch
    /// and a one-dimensional array to IList&lt;T&gt; and the interfaces that IList extends, when its element type converts
    /// to the other element type by an identity or reference conversion.
    /// </remarks>
-   private static bool IsArrayAssignableTo(IArrayTypeSymbol source, ITypeSymbol destination)
+   private static bool IsArrayAssignableTo(IArrayTypeSymbol source, ITypeSymbol destination, SearchContext context)
    {
       if (destination is IArrayTypeSymbol targetArray)
          return source.Rank == targetArray.Rank && ElementConverts(source.ElementType, targetArray.ElementType);
@@ -670,34 +678,34 @@ internal static class ReferenceSearch
 
       for (var current = source.BaseType; current is not null; current = current.BaseType)
       {
-         if (IsConstructedAs(current, target))
+         if (IsConstructedAs(current, target, context))
             return true;
       }
 
-      return source.AllInterfaces.Any(implemented => IsConstructedAs(implemented, target)
+      return source.AllInterfaces.Any(implemented => IsConstructedAs(implemented, target, context)
          || (source.IsSZArray
             && IsSameSymbol(implemented, target)
             && implemented.TypeArguments is [var element] && IsSameType(element, source.ElementType)
             && target.TypeArguments is [var targetElement] && ElementConverts(source.ElementType, targetElement)));
 
-      static bool ElementConverts(ITypeSymbol element, ITypeSymbol targetElement) =>
-         MatchesArgument(element, targetElement) || (element.IsReferenceType && IsAssignableTo(element, targetElement));
+      bool ElementConverts(ITypeSymbol element, ITypeSymbol targetElement) =>
+         MatchesArgument(element, targetElement, context) || (element.IsReferenceType && IsAssignableTo(element, targetElement, context));
    }
 
-   private static bool IsConstructedAs(INamedTypeSymbol source, INamedTypeSymbol destination)
+   private static bool IsConstructedAs(INamedTypeSymbol source, INamedTypeSymbol destination, SearchContext context)
    {
       if (!IsSameSymbol(source, destination)
          || source.TypeArguments.Length != destination.TypeArguments.Length
-         || !ContainersMatch(source, destination))
+         || !ContainersMatch(source, destination, context))
          return false;
 
       var parameters = source.OriginalDefinition.TypeParameters;
       for (var index = 0; index < source.TypeArguments.Length; index++)
       {
          var (argument, expected) = (source.TypeArguments[index], destination.TypeArguments[index]);
-         var matches = MatchesArgument(argument, expected)
-            || (parameters[index].Variance == VarianceKind.Out && argument.IsReferenceType && IsAssignableTo(argument, expected))
-            || (parameters[index].Variance == VarianceKind.In && expected.IsReferenceType && IsAssignableTo(expected, argument));
+         var matches = MatchesArgument(argument, expected, context)
+            || (parameters[index].Variance == VarianceKind.Out && argument.IsReferenceType && IsAssignableTo(argument, expected, context))
+            || (parameters[index].Variance == VarianceKind.In && expected.IsReferenceType && IsAssignableTo(expected, argument, context));
          if (!matches)
             return false;
       }
@@ -712,10 +720,10 @@ internal static class ReferenceSearch
    /// <remarks>
    /// A construction over a type parameter, such as Outer&lt;X&gt;.Inner, matches only a construction of the same type.
    /// </remarks>
-   private static bool MatchesArgument(ITypeSymbol argument, ITypeSymbol expected)
+   private static bool MatchesArgument(ITypeSymbol argument, ITypeSymbol expected, SearchContext context)
    {
       if (expected is ITypeParameterSymbol parameter)
-         return MeetsConstraints(argument, parameter);
+         return MeetsConstraints(argument, parameter, context);
 
       if (argument is ITypeParameterSymbol || IsSameType(argument, expected))
          return true;
@@ -725,10 +733,10 @@ internal static class ReferenceSearch
          (INamedTypeSymbol named, INamedTypeSymbol target) =>
             IsSameSymbol(named, target)
             && named.TypeArguments.Length == target.TypeArguments.Length
-            && named.TypeArguments.Zip(target.TypeArguments).All(pair => MatchesArgument(pair.First, pair.Second))
-            && ContainersMatch(named, target),
-         (IArrayTypeSymbol array, IArrayTypeSymbol target) => array.Rank == target.Rank && MatchesArgument(array.ElementType, target.ElementType),
-         (IPointerTypeSymbol pointer, IPointerTypeSymbol target) => MatchesArgument(pointer.PointedAtType, target.PointedAtType),
+            && named.TypeArguments.Zip(target.TypeArguments).All(pair => MatchesArgument(pair.First, pair.Second, context))
+            && ContainersMatch(named, target, context),
+         (IArrayTypeSymbol array, IArrayTypeSymbol target) => array.Rank == target.Rank && MatchesArgument(array.ElementType, target.ElementType, context),
+         (IPointerTypeSymbol pointer, IPointerTypeSymbol target) => MatchesArgument(pointer.PointedAtType, target.PointedAtType, context),
          _ => false,
       };
    }
@@ -739,11 +747,11 @@ internal static class ReferenceSearch
    /// <remarks>
    /// A containing type has no variance, so Outer&lt;int&gt;.IInner converts to no Outer&lt;string&gt;.IInner.
    /// </remarks>
-   private static bool ContainersMatch(INamedTypeSymbol source, INamedTypeSymbol destination) =>
+   private static bool ContainersMatch(INamedTypeSymbol source, INamedTypeSymbol destination, SearchContext context) =>
       (source.ContainingType, destination.ContainingType) switch
       {
          (null, null) => true,
-         ({ } sourceContainer, { } destinationContainer) => MatchesArgument(sourceContainer, destinationContainer),
+         ({ } sourceContainer, { } destinationContainer) => MatchesArgument(sourceContainer, destinationContainer, context),
          _ => false,
       };
 
@@ -757,9 +765,10 @@ internal static class ReferenceSearch
    /// </summary>
    /// <param name="Bindings">The type arguments that type parameters have.</param>
    /// <param name="Conversions">The conversions that the type arguments still need, see <see cref="Resolve"/>.</param>
-   private sealed record ConstraintSearch(Bindings Bindings, ImmutableList<Conversion> Conversions)
+   /// <param name="Context">The check that the search is part of.</param>
+   private sealed record ConstraintSearch(Bindings Bindings, ImmutableList<Conversion> Conversions, SearchContext Context)
    {
-      public static ConstraintSearch Empty { get; } = new(NoBindings, []);
+      public static ConstraintSearch Start(SearchContext context) => new(NoBindings, [], context);
 
       public ConstraintSearch Bind(ITypeParameterSymbol parameter, ITypeSymbol argument) =>
          this with { Bindings = Bindings.Add(parameter, argument) };
@@ -768,20 +777,72 @@ internal static class ReferenceSearch
    }
 
    /// <summary>
+   /// The cancellation, the step budget and the cache of one top-level check that a type converts to another, which
+   /// every constraint search that the check starts shares.
+   /// </summary>
+   /// <param name="cancellationToken">The token to cancel the check.</param>
+   private sealed class SearchContext(CancellationToken cancellationToken)
+   {
+      private int _steps;
+
+      /// <summary>The results of <see cref="GetConvertedTypes"/> for each type and depth.</summary>
+      public Dictionary<(ITypeSymbol Type, int Depth), (List<ITypeSymbol> Types, List<ITypeSymbol> Unlisted)> ConvertedTypes { get; } =
+         new(TypeAndDepthComparer.Instance);
+
+      /// <summary>
+      /// Returns whether the check can take another step of <see cref="Resolve"/>, at most <see cref="MaxSearchSteps"/>.
+      /// </summary>
+      /// <exception cref="OperationCanceledException">The token is canceled.</exception>
+      public bool TryStep()
+      {
+         cancellationToken.ThrowIfCancellationRequested();
+         if (_steps >= MaxSearchSteps)
+            return false;
+
+         _steps++;
+         return true;
+      }
+   }
+
+   private sealed class TypeAndDepthComparer : IEqualityComparer<(ITypeSymbol Type, int Depth)>
+   {
+      public static TypeAndDepthComparer Instance { get; } = new();
+
+      public bool Equals((ITypeSymbol Type, int Depth) x, (ITypeSymbol Type, int Depth) y) =>
+         x.Depth == y.Depth && SymbolEqualityComparer.Default.Equals(x.Type, y.Type);
+
+      public int GetHashCode((ITypeSymbol Type, int Depth) obj) =>
+         HashCode.Combine(SymbolEqualityComparer.Default.GetHashCode(obj.Type), obj.Depth);
+   }
+
+   /// <summary>
+   /// The number of steps of <see cref="Resolve"/> after which a check holds, see <see cref="SearchContext.TryStep"/>.
+   /// </summary>
+   /// <remarks>
+   /// The three type parameter test of OutgoingCallsParityTests reaches it, and the permutation test there stays under it
+   /// in every constraint order, see <see cref="CanonicalOrder"/>.
+   /// </remarks>
+   private const int MaxSearchSteps = 20_000;
+
+   /// <summary>
    /// A conversion that a search needs: from <paramref name="Source"/> to <paramref name="Target"/> for
    /// <see cref="VarianceKind.Out"/>, and from the target to the source for <see cref="VarianceKind.In"/>.
    /// </summary>
    /// <param name="Source">A type without type parameters of the search.</param>
    /// <param name="Target">A type that can hold type parameters of the search.</param>
    /// <param name="Direction">The direction of the conversion.</param>
-   private readonly record struct Conversion(ITypeSymbol Source, ITypeSymbol Target, VarianceKind Direction);
+   /// <param name="Deferred">
+   /// Whether the search only checks the conversion once another conversion or a constraint gives the target every type
+   /// argument, as some types that the source converts to cannot be listed, see <see cref="Resolve"/>.
+   /// </param>
+   private readonly record struct Conversion(ITypeSymbol Source, ITypeSymbol Target, VarianceKind Direction, bool Deferred = false);
 
    /// <summary>
    /// Returns whether <paramref name="type"/> meets the constraints of <paramref name="parameter"/> for some type
    /// arguments of the other type parameters, see <see cref="Meet"/>.
    /// </summary>
-   private static bool MeetsConstraints(ITypeSymbol type, ITypeParameterSymbol parameter) =>
-      Meet(type, parameter, ConstraintSearch.Empty).SelectMany(Resolve).Any();
+   private static bool MeetsConstraints(ITypeSymbol type, ITypeParameterSymbol parameter, SearchContext context) =>
+      Meet(type, parameter, ConstraintSearch.Start(context)).SelectMany(Resolve).Any();
 
    /// <summary>
    /// Returns the searches in which <paramref name="type"/>, as the type argument of <paramref name="parameter"/>, meets
@@ -814,17 +875,18 @@ internal static class ReferenceSearch
       var isNullable = type.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T;
       if ((parameter.HasReferenceTypeConstraint && !type.IsReferenceType)
          || (parameter.HasValueTypeConstraint && (!type.IsValueType || isNullable))
-         || (parameter.HasUnmanagedTypeConstraint && (isNullable || !CanBeUnmanaged(type)))
+         || (parameter.HasUnmanagedTypeConstraint && (isNullable || !CanBeUnmanaged(type, search.Context)))
          || (parameter.HasConstructorConstraint && !HasPublicParameterlessConstructor(type))
          || (type.IsRefLikeType && !parameter.AllowsRefLikeType))
          return [];
 
+      var constraints = parameter.ConstraintTypes.Order(CanonicalOrder.Instance).ToList();
       var bound = search.Bind(parameter, type);
-      foreach (var constraint in parameter.ConstraintTypes.OfType<ITypeParameterSymbol>())
+      foreach (var constraint in constraints.OfType<ITypeParameterSymbol>())
          bound = bound.Need(new Conversion(type, constraint, VarianceKind.Out));
 
       IEnumerable<ConstraintSearch> met = [bound];
-      foreach (var constraint in parameter.ConstraintTypes.Where(constraint => constraint is not ITypeParameterSymbol))
+      foreach (var constraint in constraints.Where(constraint => constraint is not ITypeParameterSymbol))
          met = met.SelectMany(current => MeetConstraintType(type, constraint, current));
 
       return met;
@@ -835,21 +897,26 @@ internal static class ReferenceSearch
    /// </summary>
    /// <remarks>
    /// A conversion whose target has every type argument is checked, see <see cref="Converts"/>. When none has, an out
-   /// conversion gives its target each type that the source converts to, see <see cref="GetConvertedTypes"/>. When
-   /// none of them works but a type left out of the list can meet the target's constraints, see
-   /// <see cref="CanMeetConstraints"/>, the conversion holds. A target that no constraint can pin to a type that a
-   /// variant conversion reaches takes only the types of <see cref="GetHoldingTypes"/>, see <see cref="CanBePinned"/>. It first picks a target that the constraint types of no other target can bind, see
-   /// <see cref="PickExpansion"/>. An in conversion whose target never gets every type argument holds, as a type that
-   /// converts to its source can come from any code.
+   /// conversion gives its target each type that the source converts to, see <see cref="PickExpansion"/> for which
+   /// conversion. A type parameter target that <see cref="CanBePinned"/> accepts takes the types of
+   /// <see cref="GetConvertedTypes"/>, and any other target only the types of <see cref="GetHoldingTypes"/>. When a type
+   /// left out of that list can meet the target's constraints, see <see cref="CanMeetConstraints"/>, the search also
+   /// continues with the conversion deferred, see <see cref="Conversion"/>. An in conversion or a deferred conversion
+   /// whose target never gets every type argument holds, as a type that converts to its source can come from any code.
+   /// Once the check runs out of steps, each search holds as it is, so the check lists the type, see
+   /// <see cref="SearchContext.TryStep"/>.
    /// </remarks>
    private static IEnumerable<ConstraintSearch> Resolve(ConstraintSearch search)
    {
+      if (!search.Context.TryStep())
+         return [search];
+
       var conversions = search.Conversions;
       for (var index = 0; index < conversions.Count; index++)
       {
          if (Substitute(conversions[index].Target, search.Bindings) is { } target)
          {
-            return Converts(conversions[index], target)
+            return Converts(conversions[index], target, search.Context)
                ? Resolve(search with { Conversions = conversions.RemoveAt(index) })
                : [];
          }
@@ -859,19 +926,18 @@ internal static class ReferenceSearch
          return [search];
 
       var rest = search with { Conversions = conversions.Remove(expanded) };
-      if (expanded.Target is ITypeParameterSymbol free && !CanBePinned(free, rest))
+      if (expanded.Target is not ITypeParameterSymbol targetParameter || !CanBePinned(targetParameter, rest))
          return Expand(GetHoldingTypes(expanded.Source));
 
-      var (candidates, unlisted) = expanded.Target is ITypeParameterSymbol
-         ? GetConvertedTypes(expanded.Source, depth: 0)
-         : ([.. GetHoldingTypes(expanded.Source)], expanded.Source is IArrayTypeSymbol { ElementType.IsValueType: false } ? [expanded.Source] : []);
-      var complete = expanded.Target is ITypeParameterSymbol targetParameter
-         ? unlisted.All(family => !CanMeetConstraints(family, targetParameter))
-         : unlisted.Count == 0;
-      return complete ? Expand(candidates) : Expand(candidates).Concat(new[] { rest }.SelectMany(Resolve));
+      var (candidates, unlisted) = GetConvertedTypes(expanded.Source, depth: 0, search.Context);
+      if (unlisted.All(family => !CanMeetConstraints(family, targetParameter)))
+         return Expand(candidates);
+
+      var deferred = search with { Conversions = conversions.Replace(expanded, expanded with { Deferred = true }) };
+      return Expand(candidates).Concat(new[] { deferred }.SelectMany(Resolve));
 
       IEnumerable<ConstraintSearch> Expand(IEnumerable<ITypeSymbol> types) =>
-         types.SelectMany(type => Unify(type, expanded.Target, rest)).SelectMany(Resolve);
+         types.SelectMany(type => UnifyHeld(expanded.Source, type, expanded.Target, rest)).SelectMany(Resolve);
    }
 
    /// <summary>
@@ -937,20 +1003,20 @@ internal static class ReferenceSearch
    /// <paramref name="parameter"/> that its type arguments do not decide, see <see cref="GetConvertedTypes"/>.
    /// </summary>
    /// <remarks>
-   /// A construction is an interface or a delegate, as only those have variance, so it meets no struct, unmanaged or
-   /// new() constraint. It meets a constraint type only when its generic type implements, extends or is that type's
-   /// generic type. An array or a type parameter can meet any constraints.
+   /// A construction is an interface, a delegate or an array, the types with variant conversions, so it meets no struct,
+   /// unmanaged or new() constraint. It meets a constraint type only when the family, a base type or an interface of the
+   /// family has the constraint type's generic type. A type parameter can meet any constraints.
    /// </remarks>
    private static bool CanMeetConstraints(ITypeSymbol family, ITypeParameterSymbol parameter)
    {
-      if (family is not INamedTypeSymbol named)
+      if (family is ITypeParameterSymbol)
          return true;
 
       if (parameter.HasValueTypeConstraint || parameter.HasUnmanagedTypeConstraint || parameter.HasConstructorConstraint)
          return false;
 
-      List<INamedTypeSymbol> supertypes = [named, .. named.AllInterfaces];
-      for (var current = named.BaseType; current is not null; current = current.BaseType)
+      List<INamedTypeSymbol> supertypes = family is INamedTypeSymbol named ? [named, .. named.AllInterfaces] : [.. family.AllInterfaces];
+      for (var current = family.BaseType; current is not null; current = current.BaseType)
          supertypes.Add(current);
 
       return parameter.ConstraintTypes.All(constraint => constraint is ITypeParameterSymbol
@@ -975,8 +1041,11 @@ internal static class ReferenceSearch
    /// type that it converts to. A value type argument has no variant conversion, and neither has a sealed class in an in
    /// position.
    /// </remarks>
-   private static (List<ITypeSymbol> Types, List<ITypeSymbol> Unlisted) GetConvertedTypes(ITypeSymbol type, int depth)
+   private static (List<ITypeSymbol> Types, List<ITypeSymbol> Unlisted) GetConvertedTypes(ITypeSymbol type, int depth, SearchContext context)
    {
+      if (context.ConvertedTypes.TryGetValue((type, depth), out var known))
+         return known;
+
       var converted = new List<ITypeSymbol>();
       List<ITypeSymbol> unlisted = type is ITypeParameterSymbol or IArrayTypeSymbol { ElementType.IsValueType: false } ? [type] : [];
       foreach (var holding in GetHoldingTypes(type))
@@ -1003,7 +1072,7 @@ internal static class ReferenceSearch
             }
             else if (variance == VarianceKind.Out && argument is not ITypeParameterSymbol)
             {
-               var (inner, innerUnlisted) = GetConvertedTypes(argument, depth + 1);
+               var (inner, innerUnlisted) = GetConvertedTypes(argument, depth + 1, context);
                complete &= innerUnlisted.Count == 0;
                choices.Add(inner);
             }
@@ -1017,7 +1086,7 @@ internal static class ReferenceSearch
          if (!complete)
             unlisted.Add(named);
 
-         if (choices.Aggregate(1L, (count, choice) => count * choice.Count) + converted.Count > MaxConvertedTypes)
+         if (!FitsCombinations(choices, MaxConvertedTypes - converted.Count))
          {
             unlisted.Add(named);
             continue;
@@ -1031,13 +1100,31 @@ internal static class ReferenceSearch
             Add(named.ConstructedFrom.Construct([.. combination]));
       }
 
-      return (converted, unlisted);
+      return context.ConvertedTypes[(type, depth)] = (converted, unlisted);
 
       void Add(ITypeSymbol candidate)
       {
          if (!converted.Any(known => IsSameType(known, candidate)))
             converted.Add(candidate);
       }
+   }
+
+   /// <summary>
+   /// Returns whether the combinations of one type from each of <paramref name="choices"/> number at most
+   /// <paramref name="room"/>.
+   /// </summary>
+   private static bool FitsCombinations(List<List<ITypeSymbol>> choices, int room)
+   {
+      // Returning at the first product past the room keeps the count far inside the range of a long.
+      long count = 1;
+      foreach (var choice in choices)
+      {
+         count *= choice.Count;
+         if (count > room)
+            return false;
+      }
+
+      return true;
    }
 
    /// <summary>The depth of type arguments up to which <see cref="GetConvertedTypes"/> lists conversions.</summary>
@@ -1053,18 +1140,18 @@ internal static class ReferenceSearch
    /// An out conversion is an identity, reference or boxing conversion, variance and array covariance included, and a
    /// ref struct converts only to an interface. An in conversion is an identity or reference conversion.
    /// </remarks>
-   private static bool Converts(Conversion conversion, ITypeSymbol target)
+   private static bool Converts(Conversion conversion, ITypeSymbol target, SearchContext context)
    {
       var (from, to) = conversion.Direction == VarianceKind.In ? (target, conversion.Source) : (conversion.Source, target);
       if (from is ITypeParameterSymbol || to is ITypeParameterSymbol)
-         return MatchesArgument(from, to) || IsAssignableTo(from, to);
+         return MatchesArgument(from, to, context) || IsAssignableTo(from, to, context);
 
       if (conversion.Direction == VarianceKind.In && !from.IsReferenceType)
          return IsSameType(from, to);
 
       return from.IsRefLikeType
-         ? IsSameType(from, to) || (to.TypeKind == TypeKind.Interface && IsAssignableTo(from, to))
-         : IsAssignableTo(from, to);
+         ? IsSameType(from, to) || (to.TypeKind == TypeKind.Interface && IsAssignableTo(from, to, context))
+         : IsAssignableTo(from, to, context);
    }
 
    /// <summary>
@@ -1072,11 +1159,16 @@ internal static class ReferenceSearch
    /// </summary>
    /// <remarks>
    /// It prefers a target type parameter that no constraint type of another target type parameter holds, as such a
-   /// constraint binds the parameter without a try of each type that the source converts to.
+   /// constraint binds the parameter without a try of each type that the source converts to. It skips a deferred
+   /// conversion, and among equals takes the first in <see cref="CanonicalOrder"/>.
    /// </remarks>
    private static Conversion? PickExpansion(ConstraintSearch search)
    {
-      var outward = search.Conversions.Where(conversion => conversion.Direction != VarianceKind.In).ToList();
+      var outward = search.Conversions
+         .Where(conversion => conversion.Direction != VarianceKind.In && !conversion.Deferred)
+         .OrderBy(conversion => conversion.Target, CanonicalOrder.Instance)
+         .ThenBy(conversion => conversion.Source, CanonicalOrder.Instance)
+         .ToList();
       if (outward.Count == 0)
          return null;
 
@@ -1089,6 +1181,38 @@ internal static class ReferenceSearch
       var free = outward.FindIndex(conversion => conversion.Target is ITypeParameterSymbol target && !boundElsewhere.Contains(target));
       var shaped = outward.FindIndex(conversion => conversion.Target is not ITypeParameterSymbol);
       return outward[free >= 0 ? free : Math.Max(shaped, 0)];
+   }
+
+   /// <summary>
+   /// Orders types independently of the order constraints are written in: type parameters first, by their place in the
+   /// declaration, then other types by their full name.
+   /// </summary>
+   /// <remarks>
+   /// <see cref="Meet"/> takes constraint types, and <see cref="PickExpansion"/> conversions, in this order. So the search
+   /// takes the same steps for any order of the same constraints, and its step budget cuts every order alike, see
+   /// <see cref="MaxSearchSteps"/>.
+   /// </remarks>
+   private sealed class CanonicalOrder : IComparer<ITypeSymbol>
+   {
+      public static CanonicalOrder Instance { get; } = new();
+
+      public int Compare(ITypeSymbol? x, ITypeSymbol? y) => (x, y) switch
+      {
+         (ITypeParameterSymbol left, ITypeParameterSymbol right) => ComparePlaces(left, right),
+         (ITypeParameterSymbol, _) => -1,
+         (_, ITypeParameterSymbol) => 1,
+         _ => string.CompareOrdinal(FullName(x), FullName(y)),
+      };
+
+      // Nested types number their type parameters from 0 each, so the name and the declaring symbol break such ties.
+      private static int ComparePlaces(ITypeParameterSymbol left, ITypeParameterSymbol right) =>
+         (left.TypeParameterKind, left.Ordinal).CompareTo((right.TypeParameterKind, right.Ordinal)) is not 0 and var byPlace
+            ? byPlace
+            : string.CompareOrdinal(left.Name, right.Name) is not 0 and var byName
+               ? byName
+               : string.CompareOrdinal(left.ContainingSymbol?.ToDisplayString(), right.ContainingSymbol?.ToDisplayString());
+
+      private static string? FullName(ITypeSymbol? type) => type?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
    }
 
    /// <summary>
@@ -1112,10 +1236,10 @@ internal static class ReferenceSearch
    /// a class without a public parameterless constructor is held through a base class that has one, and a struct is
    /// held under a class constraint through an interface that it boxes to. A ref struct converts to no other type.
    /// </remarks>
-   private static bool CanHold(ITypeSymbol type, ITypeParameterSymbol parameter) =>
+   private static bool CanHold(ITypeSymbol type, ITypeParameterSymbol parameter, SearchContext context) =>
       (type.IsRefLikeType
-         ? Meet(type, parameter, ConstraintSearch.Empty)
-         : [ConstraintSearch.Empty.Need(new Conversion(type, parameter, VarianceKind.Out))])
+         ? Meet(type, parameter, ConstraintSearch.Start(context))
+         : [ConstraintSearch.Start(context).Need(new Conversion(type, parameter, VarianceKind.Out))])
       .SelectMany(Resolve)
       .Any();
 
@@ -1164,9 +1288,35 @@ internal static class ReferenceSearch
    private static IEnumerable<ConstraintSearch> MeetConstraintType(ITypeSymbol type, ITypeSymbol constraint, ConstraintSearch search)
    {
       if (Substitute(constraint, search.Bindings) is { } substituted)
-         return IsAssignableTo(type, substituted) ? [search] : [];
+         return IsAssignableTo(type, substituted, search.Context) ? [search] : [];
 
-      return GetMatchedTypes(type).SelectMany(matched => Unify(matched, constraint, search));
+      return GetMatchedTypes(type).SelectMany(matched => UnifyHeld(type, matched, constraint, search));
+   }
+
+   /// <summary>
+   /// Returns the searches in which a value of <paramref name="type"/> converts to <paramref name="expected"/> through
+   /// <paramref name="held"/>, a type that <see cref="GetHoldingTypes"/> returns for it, see <see cref="Unify"/>.
+   /// </summary>
+   /// <remarks>
+   /// An array of reference types also converts to an array of the same rank, and a one-dimensional one to the
+   /// interfaces over its element type, such as IList&lt;T&gt;, for each type that its element type converts to. So its
+   /// element type there needs a conversion, as in a covariant position.
+   /// </remarks>
+   private static IEnumerable<ConstraintSearch> UnifyHeld(ITypeSymbol type, ITypeSymbol held, ITypeSymbol expected, ConstraintSearch search)
+   {
+      if (type is not IArrayTypeSymbol { ElementType.IsReferenceType: true } array)
+         return Unify(held, expected, search);
+
+      var expectedElement = (held, expected) switch
+      {
+         (IArrayTypeSymbol, IArrayTypeSymbol target) when target.Rank == array.Rank => target.ElementType,
+         (INamedTypeSymbol { TypeArguments: [var element] } named, INamedTypeSymbol { TypeArguments: [var targetElement] } target)
+            when array.IsSZArray && IsSameType(element, array.ElementType) && IsSameSymbol(named, target) => targetElement,
+         _ => null,
+      };
+      return expectedElement is null
+         ? Unify(held, expected, search)
+         : UnifyVariant(array.ElementType, expectedElement, VarianceKind.Out, search);
    }
 
    /// <summary>
@@ -1322,8 +1472,8 @@ internal static class ReferenceSearch
    /// <summary>
    /// Returns whether <paramref name="type"/> is unmanaged for some type arguments of the type parameters it contains.
    /// </summary>
-   private static bool CanBeUnmanaged(ITypeSymbol type) =>
-      CanBeUnmanaged(type, new HashSet<ITypeParameterSymbol>(SymbolEqualityComparer.Default), enumType: null);
+   private static bool CanBeUnmanaged(ITypeSymbol type, SearchContext context) =>
+      CanBeUnmanaged(type, new HashSet<ITypeParameterSymbol>(SymbolEqualityComparer.Default), enumType: null, context);
 
    /// <param name="path">The type parameters whose constraints led to <paramref name="type"/>.</param>
    /// <param name="enumType">An enum of the core library that stands for every enum, or null to leave enums out.</param>
@@ -1331,12 +1481,12 @@ internal static class ReferenceSearch
    /// A type parameter can be unmanaged when a struct or an enum meets its constraints. They are checked apart, as only
    /// an enum converts to Enum, and an enum implements only the interfaces of Enum.
    /// </remarks>
-   private static bool CanBeUnmanaged(ITypeSymbol type, HashSet<ITypeParameterSymbol> path, INamedTypeSymbol? enumType) => type switch
+   private static bool CanBeUnmanaged(ITypeSymbol type, HashSet<ITypeParameterSymbol> path, INamedTypeSymbol? enumType, SearchContext context) => type switch
    {
       ITypeParameterSymbol parameter => !parameter.HasReferenceTypeConstraint
-         && (CanBeStruct(parameter, path) || (enumType is not null && MeetsConstraints(enumType, parameter))),
+         && (CanBeStruct(parameter, path) || (enumType is not null && MeetsConstraints(enumType, parameter, context))),
       IPointerTypeSymbol or IFunctionPointerTypeSymbol or { TypeKind: TypeKind.Enum } => true,
-      INamedTypeSymbol { TypeKind: TypeKind.Struct } named when ContainsTypeParameterAtAnyLevel(named) => IsWitnessUnmanaged(named, path),
+      INamedTypeSymbol { TypeKind: TypeKind.Struct } named when ContainsTypeParameterAtAnyLevel(named) => IsWitnessUnmanaged(named, path, context),
       _ => type.IsUnmanagedType,
    };
 
@@ -1403,7 +1553,7 @@ internal static class ReferenceSearch
    /// Each requirement that unmanaged puts on a type argument is that the argument is unmanaged, and a type argument
    /// that is unmanaged never makes a type managed. So this construction is unmanaged exactly when some construction is.
    /// </remarks>
-   private static bool IsWitnessUnmanaged(INamedTypeSymbol type, HashSet<ITypeParameterSymbol> path)
+   private static bool IsWitnessUnmanaged(INamedTypeSymbol type, HashSet<ITypeParameterSymbol> path, SearchContext context)
    {
       // Without the core library's types the search cannot decide, so the type passes.
       var library = type.BaseType?.ContainingAssembly;
@@ -1428,7 +1578,7 @@ internal static class ReferenceSearch
 
          witness = level.Arity == 0
             ? definition
-            : definition.Construct([.. level.TypeArguments.Select(argument => CanBeUnmanaged(argument, path, enumType) ? unmanaged : managed)]);
+            : definition.Construct([.. level.TypeArguments.Select(argument => CanBeUnmanaged(argument, path, enumType, context) ? unmanaged : managed)]);
       }
 
       return witness?.IsUnmanagedType ?? true;

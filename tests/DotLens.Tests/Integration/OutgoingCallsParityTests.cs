@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using DotLens.Infrastructure;
 using DotLens.Infrastructure.Results;
 using DotLens.Infrastructure.SymbolLookup;
@@ -2211,6 +2212,407 @@ public static class InUses
       {
          workspace.Dispose();
       }
+   }
+
+   /// <summary>
+   /// A reference type array reaches W through IOut, and W's IList, ICollection or IReadOnlyList constraint takes the
+   /// array by array covariance, as in ArrayCov&lt;KArr, S[], B&gt;. ArraySelf, StructArray and BoxOfList take an array
+   /// of a type that the source's element converts to, and StructList an array as a struct. The expected types are
+   /// those of a construction that compiles. See ReferenceSearch.UnifyHeld.
+   /// </summary>
+   [Fact]
+   public async Task OutgoingCallsAndFindCallers_ReferenceArrayAgainstACollectionConstraint_ReachTheTypesOfAConstructionThatCompiles()
+   {
+      var code = """
+using System;
+using System.Collections.Generic;
+
+public interface IBox<A> { }
+public interface IOut<out A> { }
+public class B : IBox<B> { }
+public sealed class S : B { }
+public sealed class OutSelf : IOut<OutSelf> { }
+public sealed class KArr : IOut<S[]>, IDisposable { public void Dispose() { } }
+public sealed class KArrBad : IOut<string[]>, IDisposable { public void Dispose() { } }
+public sealed class KSelfArr : IOut<KSelfArr[]>, IDisposable { public void Dispose() { } }
+public class KBaseArr : IOut<KDerivedArr[]>, IDisposable { public void Dispose() { } }
+public sealed class KDerivedArr : KBaseArr { }
+public struct SArr : IOut<B[]>, IDisposable { public void Dispose() { } }
+public struct SArrOk : IOut<OutSelf[]>, IDisposable { public void Dispose() { } }
+public sealed class KBoxList : IOut<IBox<B[]>>, IDisposable { public void Dispose() { } }
+
+public static class Uses
+{
+    public static void ArrayCov<X, W, Z>(X value) where X : IOut<W>, IDisposable where W : IList<Z> where Z : IBox<Z> { using (value) { } }
+    public static void ArrayCovColl<X, W, Z>(X value) where X : IOut<W>, IDisposable where W : ICollection<Z> where Z : IBox<Z> { using (value) { } }
+    public static void ArrayCovReadOnly<X, W, Z>(X value) where X : IOut<W>, IDisposable where W : IReadOnlyList<Z> where Z : IBox<Z> { using (value) { } }
+    public static void ArraySelf<X>(X value) where X : IOut<X[]>, IDisposable { using (value) { } }
+    public static void StructArray<X, Z>(X value) where X : struct, IOut<Z[]>, IDisposable where Z : IOut<Z> { using (value) { } }
+    public static void StructList<X, Y>(X value) where X : IOut<Y>, IDisposable where Y : struct, IList<Y> { using (value) { } }
+    public static void BoxOfList<X, Y>(X value) where X : IOut<IBox<Y>>, IDisposable where Y : class, IList<B> { using (value) { } }
+}
+""";
+      var (workspace, document) = TestHelpers.CreateWorkspaceWithCode(code);
+      try
+      {
+         var solution = workspace.CurrentSolution;
+         var reached = new (string Method, int Line, string[] Types)[]
+         {
+            ("ArrayCov", 20, ["KArr", "SArr"]),
+            ("ArrayCovColl", 21, ["KArr", "SArr"]),
+            ("ArrayCovReadOnly", 22, ["KArr", "SArr"]),
+            ("ArraySelf", 23, ["KSelfArr", "KBaseArr"]),
+            ("StructArray", 24, ["SArrOk"]),
+            ("StructList", 25, []),
+            ("BoxOfList", 26, ["KBoxList"]),
+         };
+         var listed = await ListInsertedCallsAsync(solution, document.Project, [.. reached.Select(method => ("Uses", method.Method))]);
+         var (callers, references) = await FindDisposeCallersAndReferencesAsync(solution, document.Project, ["KArr", "KArrBad", "KSelfArr", "KBaseArr", "SArr", "SArrOk", "KBoxList"]);
+
+         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (method.Method, $"{type}.Dispose()", method.Line))), listed, strict: true);
+         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (type, method.Method))), callers, strict: true);
+         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (type, method.Line, true))), references, strict: true);
+      }
+      finally
+      {
+         workspace.Dispose();
+      }
+   }
+
+   /// <summary>
+   /// Box1 to Box6 and List1 to List6 hold every order of X's constraints. CIBS, CInArr and KOrd reach a type
+   /// parameter through IIn0 or an array, whose conversions the search cannot list, before another constraint binds
+   /// that parameter. No construction compiles for them. See ReferenceSearch.Resolve.
+   /// </summary>
+   [Fact]
+   public async Task OutgoingCallsAndFindCallers_ConversionThatTheSearchCannotList_ReachTheSameTypesInEveryConstraintOrder()
+   {
+      var code = """
+using System;
+using System.Collections.Generic;
+
+public interface IBox<A> { }
+public interface IOut<out A> { }
+public interface IOut2<out A> { }
+public interface IIn0<in A> { }
+public class Base0 { }
+public class B : IBox<B> { }
+public sealed class S : B { }
+public sealed class S2 : B { }
+public class Lb { }
+public sealed class CIBS : IBox<string>, IIn0<Base0>, IDisposable { public void Dispose() { } }
+public sealed class CInArr : IIn0<Base0[]>, IBox<object[]>, IDisposable { public void Dispose() { } }
+public sealed class CSelf : IBox<CSelf>, IDisposable { public void Dispose() { } }
+public sealed class KOrd : IOut<S2[]>, IOut2<Lb>, IDisposable { public void Dispose() { } }
+public sealed class KBoth : IOut<S[]>, IOut2<S[]>, IDisposable { public void Dispose() { } }
+
+public static class Uses
+{
+    public static void Box1<X, Z, Y, W>(X value) where X : Z, Y, IDisposable where Y : W where W : IBox<Z> { using (value) { } }
+    public static void Box2<X, Z, Y, W>(X value) where X : Z, IDisposable, Y where Y : W where W : IBox<Z> { using (value) { } }
+    public static void Box3<X, Z, Y, W>(X value) where X : Y, Z, IDisposable where Y : W where W : IBox<Z> { using (value) { } }
+    public static void Box4<X, Z, Y, W>(X value) where X : Y, IDisposable, Z where Y : W where W : IBox<Z> { using (value) { } }
+    public static void Box5<X, Z, Y, W>(X value) where X : IDisposable, Z, Y where Y : W where W : IBox<Z> { using (value) { } }
+    public static void Box6<X, Z, Y, W>(X value) where X : IDisposable, Y, Z where Y : W where W : IBox<Z> { using (value) { } }
+    public static void List1<X, W, Z>(X value) where X : IOut<W>, IOut2<W>, IDisposable where W : IList<Z> where Z : IBox<Z> { using (value) { } }
+    public static void List2<X, W, Z>(X value) where X : IOut<W>, IDisposable, IOut2<W> where W : IList<Z> where Z : IBox<Z> { using (value) { } }
+    public static void List3<X, W, Z>(X value) where X : IOut2<W>, IOut<W>, IDisposable where W : IList<Z> where Z : IBox<Z> { using (value) { } }
+    public static void List4<X, W, Z>(X value) where X : IOut2<W>, IDisposable, IOut<W> where W : IList<Z> where Z : IBox<Z> { using (value) { } }
+    public static void List5<X, W, Z>(X value) where X : IDisposable, IOut<W>, IOut2<W> where W : IList<Z> where Z : IBox<Z> { using (value) { } }
+    public static void List6<X, W, Z>(X value) where X : IDisposable, IOut2<W>, IOut<W> where W : IList<Z> where Z : IBox<Z> { using (value) { } }
+}
+""";
+      var (workspace, document) = TestHelpers.CreateWorkspaceWithCode(code);
+      try
+      {
+         var solution = workspace.CurrentSolution;
+         var reached = Enumerable.Range(1, 6).Select(index => ($"Box{index}", 20 + index, "CSelf"))
+            .Concat(Enumerable.Range(1, 6).Select(index => ($"List{index}", 26 + index, "KBoth")))
+            .ToList();
+         var listed = await ListInsertedCallsAsync(solution, document.Project, [.. reached.Select(method => ("Uses", method.Item1))]);
+         var (callers, references) = await FindDisposeCallersAndReferencesAsync(solution, document.Project, ["CIBS", "CInArr", "CSelf", "KOrd", "KBoth"]);
+
+         Assert.Equivalent(reached.Select(method => (method.Item1, $"{method.Item3}.Dispose()", method.Item2)), listed, strict: true);
+         Assert.Equivalent(reached.Select(method => (method.Item3, method.Item1)), callers, strict: true);
+         Assert.Equivalent(reached.Select(method => (method.Item3, method.Item2, true)), references, strict: true);
+      }
+      finally
+      {
+         workspace.Dispose();
+      }
+   }
+
+   /// <summary>
+   /// D converts to 12 types, so each type argument IOut2&lt;D, D&gt; of K9 and K9N converts to 12 × 12 + 1 = 145 types,
+   /// and their count of combinations, 145 to the ninth, is past the range of a long. IOut9 is an IBox of one of its
+   /// constructions, which a construction of SelfBox over K9 takes, and IOut9N is no IBox, so the search over K9N ends
+   /// within its step budget. See ReferenceSearch.GetConvertedTypes. The time bound only guards against a hang.
+   /// </summary>
+   [Fact]
+   public async Task OutgoingCallsAndFindCallers_ReceiverWithNineVariantTypeArguments_EndPromptlyAndReachTheTypesOfAConstructionThatCompiles()
+   {
+      var code = """
+using System;
+
+public interface IBox<A> { }
+public interface IOut2<out A, out B> { }
+public interface IOut9<out A1, out A2, out A3, out A4, out A5, out A6, out A7, out A8, out A9> : IBox<IOut9<object, object, object, object, object, object, object, object, object>> { }
+public interface IOut9N<out A1, out A2, out A3, out A4, out A5, out A6, out A7, out A8, out A9> { }
+public interface I0 { }
+public interface I1 { }
+public interface I2 { }
+public interface I3 { }
+public interface I4 { }
+public interface I5 { }
+public interface I6 { }
+public interface I7 { }
+public interface I8 { }
+public interface I9 { }
+public sealed class D : I0, I1, I2, I3, I4, I5, I6, I7, I8, I9 { }
+public sealed class K9 : IOut9<IOut2<D, D>, IOut2<D, D>, IOut2<D, D>, IOut2<D, D>, IOut2<D, D>, IOut2<D, D>, IOut2<D, D>, IOut2<D, D>, IOut2<D, D>>, IDisposable { public void Dispose() { } }
+public sealed class K9N : IOut9N<IOut2<D, D>, IOut2<D, D>, IOut2<D, D>, IOut2<D, D>, IOut2<D, D>, IOut2<D, D>, IOut2<D, D>, IOut2<D, D>, IOut2<D, D>>, IDisposable { public void Dispose() { } }
+
+public static class Uses
+{
+    public static void SelfBox<X, Y>(X value) where X : Y, IDisposable where Y : IBox<Y> { using (value) { } }
+}
+""";
+      var (workspace, document) = TestHelpers.CreateWorkspaceWithCode(code);
+      try
+      {
+         var solution = workspace.CurrentSolution;
+         var listed = await ListInsertedCallsAsync(solution, document.Project, [("Uses", "SelfBox")]);
+         var (callers, references) = await FindDisposeCallersAndReferencesAsync(solution, document.Project, ["K9", "K9N"]);
+         var longest = await TimeSearchesAsync(solution, document.Project, "SelfBox", ["K9", "K9N"]);
+
+         Assert.Equal([("SelfBox", "K9.Dispose()", 23)], listed);
+         Assert.Equal([("K9", "SelfBox")], callers);
+         Assert.Equal([("K9", 23, true)], references);
+         Assert.True(longest < TimeSpan.FromSeconds(5), $"The longest search took {longest}");
+      }
+      finally
+      {
+         workspace.Dispose();
+      }
+   }
+
+   /// <summary>
+   /// Each of A, B and C takes one of 145 types from KK, see the test above for the count, and only IIn of IT3 over all
+   /// three rules them out, so an exhaustive search would try about 145 cubed bindings. The step budget ends the search
+   /// with the permissive answer, though no construction of Slow over KK compiles. See ReferenceSearch.MaxSearchSteps.
+   /// The time bound only guards against a hang.
+   /// </summary>
+   [Fact]
+   public async Task OutgoingCallsAndFindCallers_ThreeTypeParametersWithManyTypesEach_EndPromptlyWithThePermissiveAnswer()
+   {
+      var code = """
+using System;
+
+public interface IOut2<out A, out B> { }
+public interface IOutA<out A> { }
+public interface IOutB<out A> { }
+public interface IOutC<out A> { }
+public interface IT3<A, B, C> { }
+public interface IIn<in A> { }
+public sealed class Foo { }
+public interface I0 { }
+public interface I1 { }
+public interface I2 { }
+public interface I3 { }
+public interface I4 { }
+public interface I5 { }
+public interface I6 { }
+public interface I7 { }
+public interface I8 { }
+public interface I9 { }
+public sealed class D : I0, I1, I2, I3, I4, I5, I6, I7, I8, I9 { }
+public sealed class KK : IOutA<IOut2<D, D>>, IOutB<IOut2<D, D>>, IOutC<IOut2<D, D>>, IIn<Foo>, IDisposable { public void Dispose() { } }
+
+public static class Uses
+{
+    public static void Slow<X, A, B, C>(X value) where X : IOutA<A>, IOutB<B>, IOutC<C>, IIn<IT3<A, B, C>>, IDisposable { using (value) { } }
+}
+""";
+      var (workspace, document) = TestHelpers.CreateWorkspaceWithCode(code);
+      try
+      {
+         var solution = workspace.CurrentSolution;
+         var listed = await ListInsertedCallsAsync(solution, document.Project, [("Uses", "Slow")]);
+         var (callers, references) = await FindDisposeCallersAndReferencesAsync(solution, document.Project, ["KK"]);
+         var longest = await TimeSearchesAsync(solution, document.Project, "Slow", ["KK"]);
+
+         Assert.Equal([("Slow", "KK.Dispose()", 25)], listed);
+         Assert.Equal([("KK", "Slow")], callers);
+         Assert.Equal([("KK", 25, true)], references);
+         Assert.True(longest < TimeSpan.FromSeconds(5), $"The longest search took {longest}");
+      }
+      finally
+      {
+         workspace.Dispose();
+      }
+   }
+
+   /// <summary>
+   /// The receiver X of Slow is the one of the test above, whose search ends only by its step budget. No Roslyn call
+   /// precedes the constraint search here, so only the search itself can observe the canceled token.
+   /// </summary>
+   [Fact]
+   public async Task IsAssignableTo_CanceledTokenOnAManyTypeSearch_ThrowsFromTheConstraintSearch()
+   {
+      var code = """
+using System;
+
+public interface IOut2<out A, out B> { }
+public interface IOutA<out A> { }
+public interface IOutB<out A> { }
+public interface IOutC<out A> { }
+public interface IT3<A, B, C> { }
+public interface IIn<in A> { }
+public sealed class Foo { }
+public interface I0 { }
+public interface I1 { }
+public interface I2 { }
+public interface I3 { }
+public interface I4 { }
+public interface I5 { }
+public interface I6 { }
+public interface I7 { }
+public interface I8 { }
+public interface I9 { }
+public sealed class D : I0, I1, I2, I3, I4, I5, I6, I7, I8, I9 { }
+public sealed class KK : IOutA<IOut2<D, D>>, IOutB<IOut2<D, D>>, IOutC<IOut2<D, D>>, IIn<Foo>, IDisposable { public void Dispose() { } }
+
+public static class Uses
+{
+    public static void Slow<X, A, B, C>(X value) where X : IOutA<A>, IOutB<B>, IOutC<C>, IIn<IT3<A, B, C>>, IDisposable { using (value) { } }
+}
+""";
+      var (workspace, document) = TestHelpers.CreateWorkspaceWithCode(code);
+      try
+      {
+         var compilation = await document.Project.GetCompilationAsync(CT) ?? throw new InvalidOperationException("The project compiles");
+         var type = compilation.GetTypeByMetadataName("KK") ?? throw new InvalidOperationException("The code declares KK");
+         var slow = Assert.Single(compilation.GetTypeByMetadataName("Uses")?.GetMembers("Slow").OfType<IMethodSymbol>() ?? []);
+         using var cancellation = new CancellationTokenSource();
+         var held = ReferenceSearch.IsAssignableTo(type, slow.TypeParameters[0], cancellation.Token);
+         await cancellation.CancelAsync();
+
+         Assert.True(held);
+         Assert.Throws<OperationCanceledException>(() => ReferenceSearch.IsAssignableTo(type, slow.TypeParameters[0], cancellation.Token));
+      }
+      finally
+      {
+         workspace.Dispose();
+      }
+   }
+
+   /// <summary>
+   /// P1 to P120 hold every order of X's five constraint types. KK gives A, B and C 145 types
+   /// each, see the nine type argument test for the count, and IIn of IT1 rules out each type of A at once. So the search
+   /// ends within its step budget only when it binds A before B and C, which it does in every order. No construction
+   /// compiles for KK, and one with D for A, B and C compiles for KOk. See ReferenceSearch.CanonicalOrder.
+   /// </summary>
+   [Fact]
+   public async Task OutgoingCallsAndFindCallers_ConstraintsThatTheStepBudgetCouldCut_ReachTheSameTypesInEveryConstraintOrder()
+   {
+      var header = """
+using System;
+
+public interface IOut2<out A, out B> { }
+public interface IOutA<out A> { }
+public interface IOutB<out A> { }
+public interface IOutC<out A> { }
+public interface IT1<A> { }
+public interface IT2<A, B> { }
+public interface IIn<in A> { }
+public interface IIn2<in A> { }
+public sealed class Foo { }
+public interface I0 { }
+public interface I1 { }
+public interface I2 { }
+public interface I3 { }
+public interface I4 { }
+public interface I5 { }
+public interface I6 { }
+public interface I7 { }
+public interface I8 { }
+public interface I9 { }
+public sealed class D : I0, I1, I2, I3, I4, I5, I6, I7, I8, I9 { }
+public sealed class KK : IOutA<IOut2<D, D>>, IOutB<IOut2<D, D>>, IOutC<IOut2<D, D>>, IIn<Foo>, IIn2<Foo>, IDisposable { public void Dispose() { } }
+public sealed class KOk : IOutA<D>, IOutB<D>, IOutC<D>, IIn<IT1<D>>, IIn2<IT2<D, D>>, IDisposable { public void Dispose() { } }
+
+public static class Uses
+{
+""";
+      string[] constraints = ["IOutA<A>", "IOutB<B>", "IOutC<C>", "IIn<IT1<A>>", "IIn2<IT2<B, C>>"];
+      var orders = Permute(constraints).ToList();
+      var code = header + "\n"
+         + string.Concat(orders.Select((order, index) =>
+            $"    public static void P{index + 1}<X, A, B, C>(X value) where X : {string.Join(", ", order)}, IDisposable {{ using (value) {{ }} }}\n"))
+         + "}\n";
+      var (workspace, document) = TestHelpers.CreateWorkspaceWithCode(code);
+      try
+      {
+         var solution = workspace.CurrentSolution;
+         var compilation = await document.Project.GetCompilationAsync(CT) ?? throw new InvalidOperationException("The project compiles");
+         var uses = compilation.GetTypeByMetadataName("Uses") ?? throw new InvalidOperationException("The code declares Uses");
+         var methods = Enumerable.Range(1, orders.Count).Select(index => (Name: $"P{index}", Line: 27 + index)).ToList();
+         var listed = new List<(string Method, string Callee, int Line)>();
+         foreach (var (name, _) in methods)
+         {
+            var method = Assert.Single(uses.GetMembers(name).OfType<IMethodSymbol>());
+            listed.AddRange((await OutgoingCalls.FindAsync(method, solution, CT))
+               .Where(call => call.Kind != OutgoingCallKind.Explicit)
+               .Select(call => (name, call.Callee.ToDisplayString(), Line(call.Location))));
+         }
+
+         var (callers, references) = await FindDisposeCallersAndReferencesAsync(solution, document.Project, ["KK", "KOk"]);
+
+         Assert.Equal(120, orders.Count);
+         Assert.Equivalent(methods.Select(method => (method.Name, "KOk.Dispose()", method.Line)), listed, strict: true);
+         Assert.Equivalent(methods.Select(method => ("KOk", method.Name)), callers, strict: true);
+         Assert.Equivalent(methods.Select(method => ("KOk", method.Line, true)), references, strict: true);
+      }
+      finally
+      {
+         workspace.Dispose();
+      }
+   }
+
+   private static IEnumerable<string[]> Permute(string[] items) =>
+      items.Length <= 1
+         ? [items]
+         : items.SelectMany((item, index) => Permute([.. items[..index], .. items[(index + 1)..]]).Select(rest => (string[])[item, .. rest]));
+
+   /// <summary>
+   /// Returns the longest time that get_outgoing_calls on the method of Uses, or find_callers or find_references on the
+   /// Dispose of one of the types, takes in a second round of these searches, after a first round that warms them up.
+   /// </summary>
+   private static async Task<TimeSpan> TimeSearchesAsync(Solution solution, Project project, string method, string[] types)
+   {
+      var compilation = await project.GetCompilationAsync(CT) ?? throw new InvalidOperationException("The project compiles");
+      var caller = Assert.Single(compilation.GetTypeByMetadataName("Uses")?.GetMembers(method).OfType<IMethodSymbol>() ?? []);
+      var disposes = types.Select(type => Assert.Single(compilation.GetTypeByMetadataName(type)?.GetMembers("Dispose") ?? [])).ToList();
+      List<Func<Task>> searches = [() => OutgoingCalls.FindAsync(caller, solution, CT)];
+      foreach (var dispose in disposes)
+      {
+         searches.Add(() => ReferenceSearch.FindCallersAsync(dispose, solution, CT));
+         searches.Add(() => ReferenceSearch.FindReferencesAsync(dispose, solution, CT));
+      }
+
+      foreach (var search in searches)
+         await search();
+
+      var longest = TimeSpan.Zero;
+      foreach (var search in searches)
+      {
+         var watch = Stopwatch.StartNew();
+         await search();
+         if (watch.Elapsed > longest)
+            longest = watch.Elapsed;
+      }
+
+      return longest;
    }
 
    /// <summary>
