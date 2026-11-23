@@ -193,3 +193,8 @@
 - A reviewer's "pre-existing" tag is relative to the fix round, not to main: the Substitute gap was set aside as pre-existing though Substitute was new in the change. Check `git show <base>:file` before accepting the tag.
 - Widening a shared predicate (ContainsTypeParameter) changed an early return two callers away; when a fix widens a helper, list its callers' early returns that key on it and test each.
 - Filing follow-ups with "[Unverified] reproduce first" paid off: half of 39sl was a wrong premise the compiler settled in one probe.
+
+## Constraint chains — zk42, cyxr (2026-11-23)
+- A rewrite of a shared predicate into a solver passed its own new tests but regressed in every review round (variance, arrays, order, overflow). Before letting an implementer replace a rule with a search, have it run a differential check against main over a generated corpus of shapes (old vs new answers, every disagreement checked against the compiler) — the lv16 technique — instead of hand-picked shape tables.
+- A capped review that still finds a regression against main leaves the integration branch ahead of main with a known regression; file it first in order so the next lap removes it, and record that the branch must not merge until it closes.
+- Dispatching inside a REPL expression whose result field is read wrongly (undefined agentId) led to a duplicate implementer; check ListAgents before retrying a dispatch.
