@@ -183,3 +183,8 @@
 ## q9bb, rpdo — anonymous collections, spread call graph (2026-11-21)
 - A new fixture member named Convert broke tests that enumerate every Convert in the fixture project; brief implementers to search_symbols each new fixture member name before adding it, and reviewers to run SymbolLookupDisambiguationTests when fixtures change.
 - A nib's claim about which code path a tool uses (analyze_method via the call graph) was wrong; when filing a follow-up, verify the path with find_callers before writing it into the acceptance.
+
+## Inserted-call targets — y8oe, b2a5 (2026-11-23)
+- Each fix round in the constraint checks opened a gap one rule over (Nullable<T> interfaces, then the class+new() bound, then the Enum route). When a fix adds or removes a candidate type argument, brief the full list of reference types a value can box or convert to (object, ValueType, Enum, interfaces, Nullable<T>) and check each against every constraint kind.
+- Reading the final diff after an approving review still paid: a call site that skipped a new parameter looked like a regression. It turned out unreachable, but the permissive null default it exposed was worth removing. Default new optional "unknown" parameters to the strict side, or make them required.
+- A nib's "what to build" can be too narrow for its own acceptance (b2a5's filter covered only interface members, its named case bound a class member); expect the implementer to widen, and record the widening as a confirm question.
