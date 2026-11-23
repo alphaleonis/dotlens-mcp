@@ -3958,11 +3958,6 @@ public static class Uses
    /// overrides, and a class that implements an interface again. Find-callers also lists a site under each member that the
    /// member the call binds to overrides or implements.
    /// </summary>
-   /// <remarks>
-   /// Find-callers lists the base call in RoutedPenguin.Move under RoutedPenguin.Move, though a base call runs only the
-   /// member it names (dotlens-5i3f). It also lists the call of RoutedNewLamp.Glow under RoutedLamp.Glow, which
-   /// RoutedNewLamp.Glow hides, as nothing overrides RoutedLamp.Glow (dotlens-n501).
-   /// </remarks>
    [Fact]
    public async Task OutgoingCallsAndFindCallers_NamedCallsThroughVirtualMembers_ListEachOtherInBothDirections()
    {
@@ -4007,12 +4002,7 @@ public static class Uses
             differences.Add($"{member.ToDisplayString()}: get_outgoing_calls lists [{string.Join(", ", listed)}], find_callers lists [{string.Join(", ", found)}]");
       }
 
-      Assert.Equal(
-         [
-            "ReferenceSearchTestProject.RoutedPenguin.Move(): get_outgoing_calls lists [(Animals, 117, 31), (Animals, 117, 45)], find_callers lists [(Animals, 117, 31), (Animals, 117, 45), (Move, 70, 42)]",
-            "ReferenceSearchTestProject.RoutedLamp.Glow(): get_outgoing_calls lists [(Lamps, 49, 79)], find_callers lists [(Lamps, 49, 79), (Lamps, 49, 96)]",
-         ],
-         differences);
+      Assert.Empty(differences);
    }
 
    /// <summary>
@@ -4614,11 +4604,143 @@ public static class Uses
          ("Hide2.M()", 7, 55, OutgoingCallKind.Dispatch),
       ];
       Assert.Equal(expected, calls.Select(call => (call.Callee.ToDisplayString(), Line(call.Location), Column(call.Location), call.Kind)));
-      // Find-callers also lists h.M() under the Base.M that Hide.M hides, when nothing overrides Base.M (dotlens-n501).
+      Assert.Equivalent(expected.Select(call => (call.Callee, call.Line, call.Column)), reported, strict: true);
+   }
+
+   /// <summary>
+   /// The sites in the base-access and hidden-interface fixtures where find_callers lists each member, each as the
+   /// calling member, the line and the column. A use through base counts only for the member it
+   /// binds to. A call on a member that hides an implementation counts for neither the hidden member nor its interface
+   /// member, unless an override of the hiding member implements the interface member again.
+   /// </summary>
+   private static readonly Dictionary<string, (string Caller, int Line, int Column)[]> BaseAndHidingSites = new()
+   {
+      ["BaseCallAnimal.Move"] = [("BaseCallBird.Move", 22, 42), ("BaseCallUses.Run", 65, 81)],
+      ["BaseCallBird.Move"] = [("BaseCallPenguin.Move", 45, 42), ("BaseCallUses.Run", 65, 81)],
+      ["BaseCallPenguin.Move"] = [("BaseCallUses.Run", 65, 81)],
+      ["BaseCallAnimal.Legs"] = [("BaseCallBird.Legs", 26, 19), ("BaseCallBird.Legs", 27, 19), ("BaseCallUses.Run", 65, 97)],
+      ["BaseCallBird.Legs"] = [("BaseCallUses.Run", 65, 97)],
+      ["BaseCallAnimal.this[]"] = [("BaseCallBird.this[]", 32, 18), ("BaseCallBird.this[]", 33, 18), ("BaseCallUses.Run", 65, 110)],
+      ["BaseCallBird.this[]"] = [("BaseCallUses.Run", 65, 110)],
+      ["BaseCallAnimal.Moved"] = [("BaseCallAnimal.Raise", 17, 27), ("BaseCallBird.Moved", 38, 19), ("BaseCallBird.Moved", 39, 22)],
+      ["BaseCallSpot.ToString"] = [],
+      ["BaseCallNote.Tag"] = [("BaseCallLoudNote.Tag", 60, 41), ("BaseCallUses.Run", 65, 121)],
+      ["BaseCallLoudNote.Tag"] = [("BaseCallUses.Run", 65, 121)],
+      ["IHiddenPlug.Plug"] = [("HiddenUses.Run", 37, 12), ("HiddenUses.Run", 39, 13), ("HiddenRelayUses.Run", 59, 61)],
+      ["HiddenSocket.Plug"] = [("HiddenUses.Run", 37, 12)],
+      ["HiddenNewSocket.Plug"] = [("HiddenUses.Run", 38, 14)],
+      ["HiddenInheritedBase.Plug"] = [("HiddenUses.Run", 37, 12), ("HiddenUses.Run", 39, 13)],
+      ["HiddenRelaySocket.Plug"] = [("HiddenRelayUses.Run", 59, 61)],
+      ["HiddenRelayPlug.Plug"] = [("HiddenUses.Run", 37, 12), ("HiddenRelayUses.Run", 59, 61)],
+   };
+
+   /// <summary>
+   /// The sites that find_references lists for each member of <see cref="BaseAndHidingSites"/>, as Roslyn's
+   /// find-references cascades to them: base calls in the hierarchy, calls on members that hide the member, and calls of
+   /// the interface member and its other implementations included.
+   /// </summary>
+   private static readonly Dictionary<string, (int Line, int Column)[]> ReferenceSites = new()
+   {
+      ["BaseCallAnimal.Move"] = [(22, 42), (45, 42), (65, 81)],
+      ["BaseCallBird.Move"] = [(22, 42), (45, 42), (65, 81)],
+      ["BaseCallPenguin.Move"] = [(22, 42), (45, 42), (65, 81)],
+      ["BaseCallAnimal.Legs"] = [(26, 19), (27, 19), (65, 97)],
+      ["BaseCallBird.Legs"] = [(26, 19), (27, 19), (65, 97)],
+      ["BaseCallAnimal.this[]"] = [(32, 18), (33, 18), (65, 110)],
+      ["BaseCallBird.this[]"] = [(32, 18), (33, 18), (65, 110)],
+      ["BaseCallAnimal.Moved"] = [(17, 27), (38, 19), (39, 22)],
+      ["BaseCallSpot.ToString"] = [(50, 46)],
+      ["BaseCallNote.Tag"] = [(60, 41), (65, 121)],
+      ["BaseCallLoudNote.Tag"] = [(60, 41), (65, 121)],
+      ["IHiddenPlug.Plug"] = [(37, 12), (38, 14), (39, 13), (59, 61)],
+      ["HiddenSocket.Plug"] = [(37, 12), (38, 14), (39, 13), (59, 61)],
+      ["HiddenNewSocket.Plug"] = [(38, 14)],
+      ["HiddenInheritedBase.Plug"] = [(37, 12), (38, 14), (39, 13), (59, 61)],
+      ["HiddenRelaySocket.Plug"] = [(37, 12), (38, 14), (39, 13), (59, 61)],
+      ["HiddenRelayPlug.Plug"] = [(37, 12), (38, 14), (39, 13), (59, 61)],
+   };
+
+   public static TheoryData<string> BaseAndHidingMembers => [.. BaseAndHidingSites.Keys];
+
+   [Theory]
+   [MemberData(nameof(BaseAndHidingMembers))]
+   public async Task FindCallersAndFindReferences_UseThroughBaseOrOfAHidingMember_FindCallersListsOnlyTheSitesThatCanRunTheMember(string member)
+   {
+      var solution = _fixture.Workspace.EnsureSolutionLoaded();
+      var compilation = await solution.Projects.First().GetCompilationAsync(CT) ?? throw new InvalidOperationException("The fixture project compiles");
+      var symbol = FindMember(compilation, member);
+
+      var callers = await ReferenceSearch.FindCallersAsync(symbol, solution, CT);
+      var references = await ReferenceSearch.FindReferencesAsync(symbol, solution, CT);
+
       Assert.Equivalent(
-         expected.Select(call => (call.Callee, call.Line, call.Column)).Concat(withOverride ? [] : [("Base.M()", 7, 55)]),
-         reported,
+         BaseAndHidingSites[member],
+         callers.SelectMany(caller => caller.Locations.Select(location => ($"{caller.CallingSymbol?.ContainingType.Name}.{caller.CallingSymbol?.Name}", Line(location), Column(location)))),
          strict: true);
+      Assert.Equivalent(
+         ReferenceSites[member],
+         references.Select(reference => (Line(reference.Location), Column(reference.Location))),
+         strict: true);
+   }
+
+   /// <summary>
+   /// BaseCallPenguin.Move's base.Move() binds to BaseCallBird.Move, which overrides BaseCallAnimal.Move, so a rename of
+   /// BaseCallAnimal.Move changes it.
+   /// </summary>
+   [Fact]
+   public async Task AnalyzeChangeImpact_BaseCallBoundToAnOverride_IsImpacted()
+   {
+      var result = await new AnalyzeChangeImpactTool(_fixture.Workspace, new SymbolLookupService(_fixture.Workspace))
+         .AnalyzeChangeImpactAsync(new LookupByName { Name = "BaseCallAnimal.Move" }, ChangeType.Rename, "Walk", cancellationToken: CT);
+
+      Assert.Equal(3, result.Data.ReferenceCount);
+      Assert.Equivalent(
+         new[] { ("BaseAccessCalls.cs", 22, 42), ("BaseAccessCalls.cs", 45, 42), ("BaseAccessCalls.cs", 65, 81) },
+         (result.Data.ImpactedLocations ?? throw new InvalidOperationException("Compact verbosity lists locations")).Select(location => (Path.GetFileName(location.FilePath), location.Line, location.Column)),
+         strict: true);
+      Assert.True(result.Data.IsSafe);
+   }
+
+   /// <summary>
+   /// B.K is the only code that calls A.M, through base, and H.N hides A.N. find_unused_code counts these uses, see
+   /// ReferenceSearch.FindDispatchedReferencesAsync.
+   /// </summary>
+   [Fact]
+   public async Task FindDispatchedReferences_MemberCalledThroughBaseOrThroughAMemberThatHidesIt_CountOnlyTheBaseCall()
+   {
+      var code = """
+public class A
+{
+    public virtual int M() => 1;
+    public virtual int N() => 1;
+}
+public class B : A
+{
+    public override int M() => 2;
+    public int K() => base.M();
+}
+public class H : A
+{
+    public new virtual int N() => 0;
+}
+public static class U
+{
+    public static int Run(B b, H h) => b.K() + h.N();
+}
+""";
+      using var workspace = new AdhocWorkspace();
+      var (solution, projectId) = AddProject(workspace.CurrentSolution, "Dispatched", "Dispatched", [], [("Dispatched.cs", code)]);
+      var compilation = await (solution.GetProject(projectId) ?? throw new InvalidOperationException("The solution holds the project")).GetCompilationAsync(CT)
+         ?? throw new InvalidOperationException("The project compiles");
+      var uses = new List<(string Member, int Line, int Column)>();
+      foreach (var (type, name) in new[] { ("A", "M"), ("B", "M"), ("A", "N"), ("H", "N") })
+      {
+         var member = Assert.Single(compilation.GetTypeByMetadataName(type)?.GetMembers(name) ?? []);
+         uses.AddRange((await ReferenceSearch.FindDispatchedReferencesAsync(member, solution, CT))
+            .Select(reference => ($"{type}.{name}", Line(reference.Location), Column(reference.Location))));
+      }
+
+      Assert.Equivalent(new[] { ("A.M", 9, 28), ("H.N", 17, 50) }, uses, strict: true);
    }
 
    private static IReadOnlyWorkspace FakeWorkspace(Solution solution, Document document)

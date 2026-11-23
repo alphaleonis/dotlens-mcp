@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="CrossFrameworkTestProject.csproj" />
+  <Project Path="../CrossFrameworkLibrary/CrossFrameworkLibrary.csproj" />
+</Solution>

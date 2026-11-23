@@ -230,20 +230,20 @@ internal static class OutgoingCalls
             calls.Add(model, add.TargetMethod, add.Syntax.GetLocation(), OutgoingCallKind.CollectionInitializer);
             break;
          case IInvocationOperation { IsImplicit: false } invocation when !IsUnnamedInvoke(model, invocation):
-            calls.AddNamed(model, invocation.TargetMethod, GetNameLocation(invocation.Syntax), invocation.Instance);
+            calls.Add(model, invocation.TargetMethod, GetNameLocation(invocation.Syntax), OutgoingCallKind.Explicit);
             break;
          case IObjectCreationOperation { IsImplicit: false, Constructor: { } constructor } creation:
             calls.Add(model, constructor, GetNameLocation(creation.Syntax), OutgoingCallKind.Explicit);
             break;
          case IPropertyReferenceOperation { IsImplicit: false } reference:
-            calls.AddNamed(model, reference.Property, GetNameLocation(reference.Syntax), reference.Instance);
+            calls.Add(model, reference.Property, GetNameLocation(reference.Syntax), OutgoingCallKind.Explicit);
             break;
          // ImplicitCalls lists the Length, Count and Slice of an index or range access.
          case IImplicitIndexerReferenceOperation { IndexerSymbol: IPropertySymbol indexer } access:
-            calls.AddNamed(model, indexer, GetNameLocation(access.Syntax), access.Instance);
+            calls.Add(model, indexer, GetNameLocation(access.Syntax), OutgoingCallKind.Explicit);
             break;
          case IEventReferenceOperation { IsImplicit: false } reference:
-            calls.AddNamed(model, reference.Event, GetNameLocation(reference.Syntax), reference.Instance);
+            calls.Add(model, reference.Event, GetNameLocation(reference.Syntax), OutgoingCallKind.Explicit);
             break;
          case IBinaryOperation { IsImplicit: false, OperatorMethod: { } method, Syntax: BinaryExpressionSyntax binary }:
             calls.Add(model, method, binary.OperatorToken.GetLocation(), OutgoingCallKind.Operator);
@@ -412,7 +412,7 @@ internal static class OutgoingCalls
    /// </summary>
    private sealed class CallList(Solution solution)
    {
-      private readonly List<(SemanticModel Model, ISymbol Callee, Location Location, OutgoingCallKind Kind, IReadOnlyList<ITypeSymbol>? Receivers, bool IsThroughBase)> _found = [];
+      private readonly List<(SemanticModel Model, ISymbol Callee, Location Location, OutgoingCallKind Kind, IReadOnlyList<ITypeSymbol>? Receivers)> _found = [];
       private readonly ReferenceSearch.NamedCallTargets _namedCallTargets = new(solution);
 
       /// <summary>
@@ -423,25 +423,17 @@ internal static class OutgoingCalls
       public void Add(SemanticModel model, ISymbol? callee, Location location, OutgoingCallKind kind, IReadOnlyList<ITypeSymbol>? receivers = null)
       {
          if (callee is not null)
-            _found.Add((model, ToCompilation(callee.OriginalDefinition, model.Compilation, solution), location, kind, receivers, IsThroughBase: false));
+            _found.Add((model, ToCompilation(callee.OriginalDefinition, model.Compilation, solution), location, kind, receivers));
       }
-
-      /// <summary>
-      /// Adds a call that names <paramref name="callee"/>, made on <paramref name="instance"/>, or with no instance
-      /// for a static member.
-      /// </summary>
-      public void AddNamed(SemanticModel model, ISymbol callee, Location location, IOperation? instance) =>
-         _found.Add((model, ToCompilation(callee.OriginalDefinition, model.Compilation, solution), location, OutgoingCallKind.Explicit, null, instance?.Syntax is BaseExpressionSyntax));
 
       /// <summary>
       /// Returns the calls, each under its callee: the calls that the method makes, then the
       /// <see cref="OutgoingCallKind.Dispatch"/> entries, each part sorted by file path and then by position.
       /// </summary>
       /// <remarks>
-      /// A call that names its callee is listed under the member it binds to, whatever declares it, and unless it is made
-      /// through <c>base</c>, under each member of <see cref="ReferenceSearch.NamedCallTargets"/>. A call that the
-      /// compiler inserts is listed under each member in source that it can run, see
-      /// <see cref="ReferenceSearch.FindInsertedCallTargetsAsync"/>. A user-defined conversion has the kind Conversion
+      /// A call that names its callee is listed under the member it binds to, whatever declares it, and under each member
+      /// of <see cref="ReferenceSearch.NamedCallTargets"/>. A call that the compiler inserts is listed under each member
+      /// in source that it can run, see <see cref="ReferenceSearch.FindInsertedCallTargetsAsync"/>. A user-defined conversion has the kind Conversion
       /// whatever code inserts it, so both sources give a site one kind.
       /// <para>
       /// A call on an object member can reach every override in the solution, so the Dispatch entries come last and a
@@ -453,18 +445,15 @@ internal static class OutgoingCalls
          var calls = new List<OutgoingCall>();
          var sites = new HashSet<(ISymbol Callee, Location Location)>(SiteKeyComparer.Instance);
          var targetsByCall = new Dictionary<(ISymbol Callee, string Receivers), List<ISymbol>>();
-         foreach (var (model, callee, location, foundKind, foundReceivers, isThroughBase) in _found)
+         foreach (var (model, callee, location, foundKind, foundReceivers) in _found)
          {
             var kind = callee is IMethodSymbol { MethodKind: MethodKind.Conversion } ? OutgoingCallKind.Conversion : foundKind;
             IReadOnlyList<ISymbol> targets = [callee];
             IReadOnlyList<ISymbol> dispatched = [];
             if (kind == OutgoingCallKind.Explicit)
             {
-               if (!isThroughBase)
-               {
-                  var document = solution.GetDocument(model.SyntaxTree);
-                  dispatched = [.. (await _namedCallTargets.FindAsync(callee, document, location, cancellationToken)).Select(target => ToCompilation(target, model.Compilation, solution))];
-               }
+               var document = solution.GetDocument(model.SyntaxTree);
+               dispatched = [.. (await _namedCallTargets.FindAsync(callee, document, location, cancellationToken)).Select(target => ToCompilation(target, model.Compilation, solution))];
             }
             else
             {
