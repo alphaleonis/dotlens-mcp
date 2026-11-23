@@ -1945,6 +1945,452 @@ public static class Uses
    }
 
    /// <summary>
+   /// A constraint of Y names X or a further type parameter Z, in an invariant or a variant position, in an array or in
+   /// a nested type. The Pair methods use a free Y twice or bind it to a class or an interface, and OutBox uses Y in a
+   /// variant and an invariant position. The expected types are those of a construction that compiles, and OutDerived
+   /// runs the Dispose of OutParent. See ReferenceSearch.MeetsConstraints.
+   /// </summary>
+   [Fact]
+   public async Task OutgoingCallsAndFindCallers_ConstraintTypesOverAnotherTypeParameter_ReachOnlyTheTypesOfAConstructionThatCompiles()
+   {
+      var code = """
+using System;
+
+public interface IPair<A, B> { }
+public interface IBox<A> { }
+public interface IOut<out A> { }
+public interface IMark { }
+public sealed class Mark : IMark { }
+public class Outer<A> { public interface INested { } }
+public class Base { }
+
+public struct SInt : IComparable<int>, IDisposable { public int CompareTo(int other) => 0; public void Dispose() { } }
+public struct SSelf : IComparable<SSelf>, IDisposable { public int CompareTo(SSelf other) => 0; public void Dispose() { } }
+public struct BInt : IBox<int>, IDisposable { public void Dispose() { } }
+public struct BSelf : IBox<BSelf>, IDisposable { public void Dispose() { } }
+public struct ArrInt : IBox<int[]>, IDisposable { public void Dispose() { } }
+public struct ArrSelf : IBox<ArrSelf[]>, IDisposable { public void Dispose() { } }
+public struct NestInt : IBox<Outer<int>.INested>, IDisposable { public void Dispose() { } }
+public struct NestSelf : IBox<Outer<NestSelf>.INested>, IDisposable { public void Dispose() { } }
+public sealed class OutSelf : IOut<OutSelf>, IDisposable { public void Dispose() { } }
+public sealed class OutChild : IDisposable { public void Dispose() { } }
+public class OutParent : IOut<OutDerived>, IDisposable { public void Dispose() { } }
+public sealed class OutDerived : OutParent { }
+public sealed class OutObj : IOut<object>, IDisposable { public void Dispose() { } }
+public struct OutInt : IOut<int>, IDisposable { public void Dispose() { } }
+public struct PSelfInt : IPair<PSelfInt, int>, IDisposable { public void Dispose() { } }
+public struct PSelfStr : IPair<PSelfStr, string>, IDisposable { public void Dispose() { } }
+public struct PSelfBase : IPair<PSelfBase, Base>, IDisposable { public void Dispose() { } }
+public struct PSelfMark : IPair<PSelfMark, Mark>, IDisposable { public void Dispose() { } }
+public struct PSame : IPair<int, int>, IDisposable { public void Dispose() { } }
+public struct PDiff : IPair<int, string>, IDisposable { public void Dispose() { } }
+public sealed class VOk : IOut<string>, IBox<object>, IDisposable { public void Dispose() { } }
+public sealed class VBad : IOut<object>, IBox<string>, IDisposable { public void Dispose() { } }
+public class CBoth : Base, IBox<CBoth>, IDisposable { public void Dispose() { } }
+public class CNoBase : IBox<CNoBase>, IDisposable { public void Dispose() { } }
+public class CWrong : Base, IBox<int>, IDisposable { public void Dispose() { } }
+
+public static class Uses
+{
+    public static void Chain<X, Y>(X value) where X : Y, IDisposable where Y : IComparable<X> { using (value) { } }
+    public static void ChainBox<X, Y>(X value) where X : Y, IDisposable where Y : IBox<X> { using (value) { } }
+    public static void ChainDeep<X, Y, Z>(X value) where X : Y, IDisposable where Y : Z where Z : IBox<X> { using (value) { } }
+    public static void ChainFree<X, Y, Z>(X value) where X : Y, IDisposable where Y : IPair<X, Z> where Z : struct { using (value) { } }
+    public static void ChainArray<X, Y>(X value) where X : Y, IDisposable where Y : IBox<X[]> { using (value) { } }
+    public static void ChainNested<X, Y>(X value) where X : Y, IDisposable where Y : IBox<Outer<X>.INested> { using (value) { } }
+    public static void ChainOut<X, Y>(X value) where X : Y, IDisposable where Y : IOut<X> { using (value) { } }
+    public static void ChainClass<X, Y>(X value) where X : Y, IDisposable where Y : Base, IBox<X> { using (value) { } }
+    public static void PairSame<X, Y>(X value) where X : IPair<Y, Y>, IDisposable { using (value) { } }
+    public static void PairClass<X, Y>(X value) where X : IPair<X, Y>, IDisposable where Y : Base { using (value) { } }
+    public static void PairMark<X, Y>(X value) where X : IPair<X, Y>, IDisposable where Y : IMark { using (value) { } }
+    public static void OutBox<X, Y>(X value) where X : IOut<Y>, IBox<Y>, IDisposable { using (value) { } }
+}
+""";
+      var (workspace, document) = TestHelpers.CreateWorkspaceWithCode(code);
+      try
+      {
+         var solution = workspace.CurrentSolution;
+         var reached = new (string Method, int Line, string[] Types)[]
+         {
+            ("Chain", 39, ["SSelf"]),
+            ("ChainBox", 40, ["BSelf", "CBoth", "CNoBase"]),
+            ("ChainDeep", 41, ["BSelf", "CBoth", "CNoBase"]),
+            ("ChainFree", 42, ["PSelfInt"]),
+            ("ChainArray", 43, ["ArrSelf"]),
+            ("ChainNested", 44, ["NestSelf"]),
+            ("ChainOut", 45, ["OutSelf", "OutParent"]),
+            ("ChainClass", 46, ["CBoth"]),
+            ("PairSame", 47, ["PSame"]),
+            ("PairClass", 48, ["PSelfBase"]),
+            ("PairMark", 49, ["PSelfMark"]),
+            ("OutBox", 50, ["VOk"]),
+         };
+         var listed = await ListInsertedCallsAsync(solution, document.Project, [.. reached.Select(method => ("Uses", method.Method))]);
+         var (callers, references) = await FindDisposeCallersAndReferencesAsync(solution, document.Project,
+            ["SInt", "SSelf", "BInt", "BSelf", "ArrInt", "ArrSelf", "NestInt", "NestSelf", "OutSelf", "OutChild", "OutParent", "OutObj", "OutInt", "PSelfInt", "PSelfStr", "PSelfBase", "PSelfMark", "PSame", "PDiff", "VOk", "VBad", "CBoth", "CNoBase", "CWrong"]);
+
+         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (method.Method, $"{type}.Dispose()", method.Line))), listed, strict: true);
+         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (type, method.Method))), callers, strict: true);
+         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (type, method.Line, true))), references, strict: true);
+      }
+      finally
+      {
+         workspace.Dispose();
+      }
+   }
+
+   /// <summary>
+   /// Y takes its type argument from IBox, IOut or IIn of Y, and X reaches it only through a variance, boxing, array
+   /// covariance or ref struct interface conversion, through another type parameter Z, or as the bound of Y in MRev.
+   /// The receivers of the To methods take an array through a covariant IOutRes, and ArrayUses constrains an array type
+   /// argument by IEnumerable or IList of object. The expected types are those of a construction that compiles. See
+   /// ReferenceSearch.Resolve.
+   /// </summary>
+   [Fact]
+   public async Task OutgoingCallsAndFindCallers_TypeArgumentReachedByAConversion_ReachTheTypesOfAConstructionThatCompiles()
+   {
+      var code = """
+using System;
+using System.Collections.Generic;
+
+public interface IBox<A> { }
+public interface IOut<out A> { }
+public interface IIn<in A> { }
+public interface IMark { }
+
+public sealed class C : IOut<string>, IBox<IOut<object>>, IDisposable { public void Dispose() { } }
+public sealed class V : IOut<IOut<string>>, IBox<IOut<object>>, IDisposable { public void Dispose() { } }
+public sealed class Arr : IOut<string[]>, IBox<object[]>, IDisposable { public void Dispose() { } }
+public sealed class ArrInt : IOut<int[]>, IBox<object[]>, IDisposable { public void Dispose() { } }
+public sealed class CIn : IIn<object>, IBox<IIn<string>>, IDisposable { public void Dispose() { } }
+public sealed class CInBad : IIn<string>, IBox<IIn<object>>, IDisposable { public void Dispose() { } }
+public struct SBox : IOut<string>, IBox<IOut<object>>, IDisposable { public void Dispose() { } }
+public ref struct RBox : IOut<string>, IBox<IOut<object>>, IDisposable { public void Dispose() { } }
+public ref struct RMark : IMark, IBox<IMark>, IDisposable { public void Dispose() { } }
+public sealed class G<T> : IOut<T>, IBox<IOut<object>>, IDisposable { public void Dispose() { } }
+public interface IOutRes<out A> : IDisposable { }
+public sealed class OutStrArr : IOutRes<string[]> { public void Dispose() { } }
+public sealed class OutIntArr : IOutRes<int[]> { public void Dispose() { } }
+
+public static class Uses
+{
+    public static void M<X, Y>(X value) where X : Y, IBox<Y>, IDisposable { using (value) { } }
+    public static void MSwap<X, Y>(X value) where X : IBox<Y>, Y, IDisposable { using (value) { } }
+    public static void N<X, Y>(X value) where X : IOut<Y>, IBox<Y>, IDisposable { using (value) { } }
+    public static void NIn<X, Y>(X value) where X : IIn<Y>, IBox<Y>, IDisposable { using (value) { } }
+    public static void M3<X, Y, Z>(X value) where X : Y, Z, IDisposable where Z : IBox<Y> { using (value) { } }
+    public static void MRef<X, Y>(X value) where X : Y, IBox<Y>, IDisposable, allows ref struct { using (value) { } }
+    public static void MRev<X, Y>(Y value) where Y : X, IBox<X>, IDisposable { using (value) { } }
+    public static void ToObjectArray(IOutRes<object[]> value) { using (value) { } }
+    public static void ToObjectList(IOutRes<IList<object>> value) { using (value) { } }
+    public static void ToArray(IOutRes<Array> value) { using (value) { } }
+}
+
+public sealed class PArr : IBox<string[]>, IDisposable { public void Dispose() { } }
+public sealed class PIntArr : IBox<int[]>, IDisposable { public void Dispose() { } }
+
+public static class ArrayUses
+{
+    public static void Enumerable<X, Y>(X value) where X : IBox<Y>, IDisposable where Y : IEnumerable<object> { using (value) { } }
+    public static void List<X, Y>(X value) where X : IBox<Y>, IDisposable where Y : IList<object> { using (value) { } }
+}
+""";
+      var (workspace, document) = TestHelpers.CreateWorkspaceWithCode(code);
+      try
+      {
+         var solution = workspace.CurrentSolution;
+         var reached = new (string Type, string Method, int Line, string[] Types)[]
+         {
+            ("Uses", "M", 25, ["C", "V", "CIn", "SBox", "G"]),
+            ("Uses", "MSwap", 26, ["C", "V", "CIn", "SBox", "G"]),
+            ("Uses", "N", 27, ["V", "Arr", "G"]),
+            ("Uses", "NIn", 28, ["CIn"]),
+            ("Uses", "M3", 29, ["C", "V", "CIn", "SBox", "G"]),
+            ("Uses", "MRef", 30, ["C", "V", "CIn", "SBox", "RBox", "RMark", "G"]),
+            ("Uses", "MRev", 31, ["C", "V", "CIn", "SBox", "G"]),
+            ("Uses", "ToObjectArray", 32, ["OutStrArr"]),
+            ("Uses", "ToObjectList", 33, ["OutStrArr"]),
+            ("Uses", "ToArray", 34, ["OutStrArr", "OutIntArr"]),
+            ("ArrayUses", "Enumerable", 42, ["Arr", "ArrInt", "PArr"]),
+            ("ArrayUses", "List", 43, ["Arr", "ArrInt", "PArr"]),
+         };
+         var listed = await ListInsertedCallsAsync(solution, document.Project, [.. reached.Select(method => (method.Type, method.Method))]);
+         var (callers, references) = await FindDisposeCallersAndReferencesAsync(solution, document.Project,
+            ["C", "V", "Arr", "ArrInt", "CIn", "CInBad", "SBox", "RBox", "RMark", "G`1", "OutStrArr", "OutIntArr", "PArr", "PIntArr"]);
+
+         Assert.Equivalent(
+            reached.SelectMany(method => method.Types.Select(type => (method.Method, type == "G" ? "G<T>.Dispose()" : $"{type}.Dispose()", method.Line))),
+            listed,
+            strict: true);
+         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (type == "G" ? "G`1" : type, method.Method))), callers, strict: true);
+         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (type == "G" ? "G`1" : type, method.Line, true))), references, strict: true);
+      }
+      finally
+      {
+         workspace.Dispose();
+      }
+   }
+
+   /// <summary>
+   /// Each type parameter that X converts to takes, through another constraint, a type that X reaches only by a variant
+   /// conversion. Cycle1 to Cycle6 hold every order of X's constraints, and ZFirst and YFirst two orders of another
+   /// shape. CIB reaches IInB of Sub0 by contravariance, which the search cannot list, while no IIn0 is an IBox. The
+   /// expected types are those of a construction that compiles. See ReferenceSearch.Resolve.
+   /// </summary>
+   [Fact]
+   public async Task OutgoingCallsAndFindCallers_TypeParameterBoundByAVariantConversion_ReachTheTypesOfAConstructionThatCompilesInAnyConstraintOrder()
+   {
+      var code = """
+using System;
+
+public interface IBox<A> { }
+public interface IOut<out A> { }
+public interface IVs<out A> : IBox<IVs<object>> { }
+public interface ICo1<out A> : IBox<ICo2<object>> { }
+public interface ICo2<out A> : IBox<ICo1<object>> { }
+public interface IW : IBox<IOut<object>> { }
+public interface IWBad : IBox<IOut<int>> { }
+public sealed class E : IVs<string> { }
+public sealed class K : IOut<E>, IDisposable { public void Dispose() { } }
+public sealed class KBad : IOut<string>, IDisposable { public void Dispose() { } }
+public sealed class CZ : IOut<string>, IW, IDisposable { public void Dispose() { } }
+public sealed class CZBad : IOut<string>, IWBad, IDisposable { public void Dispose() { } }
+public sealed class CC : ICo1<string>, ICo2<string>, IDisposable { public void Dispose() { } }
+public sealed class CCBad : ICo1<string>, IDisposable { public void Dispose() { } }
+
+public static class Uses
+{
+    public static void VariantSelf<X, Y>(X value) where X : IOut<Y>, IDisposable where Y : IBox<Y> { using (value) { } }
+    public static void ZFirst<X, Z, Y, W>(X value) where X : Z, Y, IDisposable where Y : W where W : IBox<Z> { using (value) { } }
+    public static void YFirst<X, Z, Y, W>(X value) where X : Y, Z, IDisposable where Y : W where W : IBox<Z> { using (value) { } }
+    public static void Cycle1<X, Y, Z>(X value) where X : Y, Z, IDisposable where Y : IBox<Z> where Z : IBox<Y> { using (value) { } }
+    public static void Cycle2<X, Y, Z>(X value) where X : Y, IDisposable, Z where Y : IBox<Z> where Z : IBox<Y> { using (value) { } }
+    public static void Cycle3<X, Y, Z>(X value) where X : Z, Y, IDisposable where Y : IBox<Z> where Z : IBox<Y> { using (value) { } }
+    public static void Cycle4<X, Y, Z>(X value) where X : Z, IDisposable, Y where Y : IBox<Z> where Z : IBox<Y> { using (value) { } }
+    public static void Cycle5<X, Y, Z>(X value) where X : IDisposable, Y, Z where Y : IBox<Z> where Z : IBox<Y> { using (value) { } }
+    public static void Cycle6<X, Y, Z>(X value) where X : IDisposable, Z, Y where Y : IBox<Z> where Z : IBox<Y> { using (value) { } }
+}
+
+public class Base0 { }
+public sealed class Sub0 : Base0 { }
+public interface IInB<in A> : IBox<IInB<Sub0>> { }
+public interface IIn0<in A> { }
+public sealed class CIB : IInB<Base0>, IDisposable { public void Dispose() { } }
+public sealed class CNeg : IIn0<Base0>, IDisposable { public void Dispose() { } }
+
+public static class InUses
+{
+    public static void SelfBox<X, Y>(X value) where X : Y, IDisposable where Y : IBox<Y> { using (value) { } }
+}
+""";
+      var (workspace, document) = TestHelpers.CreateWorkspaceWithCode(code);
+      try
+      {
+         var solution = workspace.CurrentSolution;
+         var reached = new (string Type, string Method, int Line, string[] Types)[]
+         {
+            ("Uses", "VariantSelf", 20, ["K"]),
+            ("Uses", "ZFirst", 21, ["CZ", "CC", "CIB"]),
+            ("Uses", "YFirst", 22, ["CZ", "CC", "CIB"]),
+            ("Uses", "Cycle1", 23, ["CC", "CIB"]),
+            ("Uses", "Cycle2", 24, ["CC", "CIB"]),
+            ("Uses", "Cycle3", 25, ["CC", "CIB"]),
+            ("Uses", "Cycle4", 26, ["CC", "CIB"]),
+            ("Uses", "Cycle5", 27, ["CC", "CIB"]),
+            ("Uses", "Cycle6", 28, ["CC", "CIB"]),
+            ("InUses", "SelfBox", 40, ["CIB"]),
+         };
+         var listed = await ListInsertedCallsAsync(solution, document.Project, [.. reached.Select(method => (method.Type, method.Method))]);
+         var (callers, references) = await FindDisposeCallersAndReferencesAsync(solution, document.Project, ["K", "KBad", "CZ", "CZBad", "CC", "CCBad", "CIB", "CNeg"]);
+
+         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (method.Method, $"{type}.Dispose()", method.Line))), listed, strict: true);
+         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (type, method.Method))), callers, strict: true);
+         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (type, method.Line, true))), references, strict: true);
+      }
+      finally
+      {
+         workspace.Dispose();
+      }
+   }
+
+   /// <summary>
+   /// The receivers hold a type argument Y whose bound Z is an IBox of Y, invariantly, covariantly and through the
+   /// IEnumerator&lt;Y&gt; of a foreach. Only the types over BSelf and CSelf have a construction that compiles.
+   /// </summary>
+   [Fact]
+   public async Task OutgoingCallsAndFindCallers_ReceiverOverAChainedTypeParameter_ReachOnlyTheTypesOfAConstructionThatCompiles()
+   {
+      var code = """
+using System;
+using System.Collections;
+using System.Collections.Generic;
+
+public interface IBox<A> { }
+public interface IHold<A> : IDisposable { }
+public interface IOut<out A> : IDisposable { }
+public struct BInt : IBox<int> { }
+public struct BSelf : IBox<BSelf> { }
+public sealed class CInt : IBox<int> { }
+public sealed class CSelf : IBox<CSelf> { }
+public sealed class HoldInt : IHold<BInt> { public void Dispose() { } }
+public sealed class HoldSelf : IHold<BSelf> { public void Dispose() { } }
+public sealed class OutInt : IOut<CInt> { public void Dispose() { } }
+public sealed class OutSelf : IOut<CSelf> { public void Dispose() { } }
+public sealed class EnInt : IEnumerator<BInt> { public BInt Current => default; object IEnumerator.Current => Current; public bool MoveNext() => false; public void Reset() { } public void Dispose() { } }
+public sealed class EnSelf : IEnumerator<BSelf> { public BSelf Current => default; object IEnumerator.Current => Current; public bool MoveNext() => false; public void Reset() { } public void Dispose() { } }
+
+public static class Uses
+{
+    public static void Hold<Y, Z>(IHold<Y> value) where Y : Z where Z : IBox<Y> { using (value) { } }
+    public static void Out<Y, Z>(IOut<Y> value) where Y : Z where Z : IBox<Y> { using (value) { } }
+    public static void Loop<Y, Z>(IEnumerable<Y> items) where Y : Z where Z : IBox<Y> { foreach (var item in items) { } }
+}
+""";
+      var (workspace, document) = TestHelpers.CreateWorkspaceWithCode(code);
+      try
+      {
+         var solution = workspace.CurrentSolution;
+         var compilation = await document.Project.GetCompilationAsync(CT) ?? throw new InvalidOperationException("The project compiles");
+         string[] types = ["HoldInt", "HoldSelf", "OutInt", "OutSelf", "EnInt", "EnSelf"];
+         var listed = (await ListInsertedCallsAsync(solution, document.Project, [("Uses", "Hold"), ("Uses", "Out"), ("Uses", "Loop")]))
+            .Where(call => types.Any(type => call.Callee.StartsWith(type + ".", StringComparison.Ordinal)))
+            .ToList();
+         var callers = new List<(string Member, string Caller)>();
+         var references = new List<(string Member, int Line, bool IsImplicit)>();
+         foreach (var (type, name) in types.Select(type => (type, "Dispose")).Concat([("EnInt", "MoveNext"), ("EnSelf", "MoveNext")]))
+         {
+            var member = Assert.Single(compilation.GetTypeByMetadataName(type)?.GetMembers(name) ?? []);
+            foreach (var caller in await ReferenceSearch.FindCallersAsync(member, solution, CT))
+               callers.Add(($"{type}.{name}", caller.CallingSymbol?.Name ?? ""));
+            foreach (var reference in await ReferenceSearch.FindReferencesAsync(member, solution, CT))
+               references.Add(($"{type}.{name}", Line(reference.Location), reference.IsImplicit));
+         }
+
+         Assert.Equivalent(
+            new[]
+            {
+               ("Hold", "HoldSelf.Dispose()", 21),
+               ("Out", "OutSelf.Dispose()", 22),
+               ("Loop", "EnSelf.MoveNext()", 23), ("Loop", "EnSelf.Current", 23), ("Loop", "EnSelf.Dispose()", 23),
+            },
+            listed,
+            strict: true);
+         Assert.Equivalent(
+            new[] { ("HoldSelf.Dispose", "Hold"), ("OutSelf.Dispose", "Out"), ("EnSelf.Dispose", "Loop"), ("EnSelf.MoveNext", "Loop") },
+            callers,
+            strict: true);
+         Assert.Equivalent(
+            new[] { ("HoldSelf.Dispose", 21, true), ("OutSelf.Dispose", 22, true), ("EnSelf.Dispose", 23, true), ("EnSelf.MoveNext", 23, true) },
+            references,
+            strict: true);
+      }
+      finally
+      {
+         workspace.Dispose();
+      }
+   }
+
+   /// <summary>
+   /// Each ref struct implements IDisposable, IEnumerator or IWaitable. A ref struct converts to no interface, class,
+   /// object or dynamic, so only a receiver of its own type or of a type parameter that allows ref structs holds one.
+   /// See ReferenceSearch.CanHoldRefStruct.
+   /// </summary>
+   [Fact]
+   public async Task OutgoingCallsAndFindCallers_RefStructsBehindAnInterface_ReachOnlyTheReceiversThatCanHoldARefStruct()
+   {
+      var code = """
+using System;
+using System.Collections;
+using System.Runtime.CompilerServices;
+using System.Threading.Tasks;
+
+public sealed class Waiter : INotifyCompletion { public bool IsCompleted => true; public void GetResult() { } public void OnCompleted(Action next) { } }
+public interface IWaitable { Waiter GetAwaiter(); }
+public ref struct RefRes : IDisposable { public void Dispose() { } }
+public ref struct RefCursor : IEnumerator, IDisposable { public object Current => null; public bool MoveNext() => false; public void Reset() { } public void Dispose() { } }
+public ref struct RefWait : IWaitable { public Waiter GetAwaiter() => new(); }
+public sealed class Res : IDisposable { public void Dispose() { } }
+public sealed class Cursors<TE> where TE : IEnumerator, IDisposable, allows ref struct { public TE GetEnumerator() => default; }
+public sealed class PlainCursors<TE> where TE : IEnumerator { public TE GetEnumerator() => default; }
+public ref struct RefCursors { public RefCursor GetEnumerator() => default; }
+
+public static class Uses
+{
+    public static void Interface(IDisposable value) { using (value) { } }
+    public static void Dynamic(dynamic value) { using (value) { } }
+    public static void Class(Res value) { using (value) { } }
+    public static void AllowsRef<T>(T value) where T : IDisposable, allows ref struct { using (value) { } }
+    public static void NoRef<T>(T value) where T : IDisposable { using (value) { } }
+    public static void Itself(RefRes value) { using (value) { } }
+    public static void Loop(IEnumerable values) { foreach (var value in values) { } }
+    public static void LoopAllowsRef<TE>(Cursors<TE> values) where TE : IEnumerator, IDisposable, allows ref struct { foreach (var value in values) { } }
+    public static void LoopNoRef<TE>(PlainCursors<TE> values) where TE : IEnumerator { foreach (var value in values) { } }
+    public static void LoopItself(RefCursors values) { foreach (var value in values) { } }
+    public static async Task Wait(IWaitable value) { await value; }
+    public static async Task WaitItself() { await new RefWait(); }
+    public static void ExplicitInterface(IDisposable value) { value.Dispose(); }
+    public static void ExplicitItself(RefRes value) { value.Dispose(); }
+}
+""";
+      var (workspace, document) = TestHelpers.CreateWorkspaceWithCode(code);
+      try
+      {
+         var solution = workspace.CurrentSolution;
+         var compilation = await document.Project.GetCompilationAsync(CT) ?? throw new InvalidOperationException("The project compiles");
+         string[] methods = ["Interface", "Dynamic", "Class", "AllowsRef", "NoRef", "Itself", "Loop", "LoopAllowsRef", "LoopNoRef", "LoopItself", "Wait", "WaitItself"];
+         string[] refStructs = ["RefRes", "RefCursor", "RefWait"];
+         var listed = (await ListInsertedCallsAsync(solution, document.Project, [.. methods.Select(method => ("Uses", method))]))
+            .Where(call => refStructs.Any(type => call.Callee.StartsWith(type + ".", StringComparison.Ordinal)))
+            .ToList();
+         var callers = new List<(string Member, string Caller)>();
+         var references = new List<(string Member, int Line, bool IsImplicit)>();
+         foreach (var (type, name) in new[] { ("RefRes", "Dispose"), ("RefCursor", "MoveNext"), ("RefCursor", "Dispose"), ("RefWait", "GetAwaiter") })
+         {
+            var member = Assert.Single(compilation.GetTypeByMetadataName(type)?.GetMembers(name) ?? []);
+            foreach (var caller in await ReferenceSearch.FindCallersAsync(member, solution, CT))
+               callers.Add(($"{type}.{name}", caller.CallingSymbol?.Name ?? ""));
+            foreach (var reference in await ReferenceSearch.FindReferencesAsync(member, solution, CT))
+               references.Add(($"{type}.{name}", Line(reference.Location), reference.IsImplicit));
+         }
+
+         (string Method, string Callee, int Line)[] inserted =
+         [
+            ("AllowsRef", "RefRes.Dispose()", 21), ("AllowsRef", "RefCursor.Dispose()", 21),
+            ("Itself", "RefRes.Dispose()", 23),
+            ("LoopAllowsRef", "RefCursor.MoveNext()", 25), ("LoopAllowsRef", "RefCursor.Current", 25), ("LoopAllowsRef", "RefCursor.Dispose()", 25),
+            ("LoopItself", "RefCursor.MoveNext()", 27), ("LoopItself", "RefCursor.Current", 27), ("LoopItself", "RefCursor.Dispose()", 27),
+            ("WaitItself", "RefWait.GetAwaiter()", 29),
+         ];
+         Assert.Equivalent(inserted, listed, strict: true);
+         (string Member, string Caller)[] reachingCallers =
+         [
+            ("RefRes.Dispose", "AllowsRef"), ("RefRes.Dispose", "Itself"), ("RefRes.Dispose", "ExplicitItself"),
+            ("RefCursor.MoveNext", "LoopAllowsRef"), ("RefCursor.MoveNext", "LoopItself"),
+            ("RefCursor.Dispose", "AllowsRef"), ("RefCursor.Dispose", "LoopAllowsRef"), ("RefCursor.Dispose", "LoopItself"),
+            ("RefWait.GetAwaiter", "WaitItself"),
+         ];
+
+         // Known difference, dotlens-9q1v: find_callers lists the explicit call through IDisposable, which holds no ref struct.
+         (string Member, string Caller)[] knownDifferences = [("RefRes.Dispose", "ExplicitInterface"), ("RefCursor.Dispose", "ExplicitInterface")];
+         Assert.Equivalent(reachingCallers.Concat(knownDifferences), callers, strict: true);
+         Assert.Equivalent(
+            new[]
+            {
+               ("RefRes.Dispose", 21), ("RefRes.Dispose", 23),
+               ("RefCursor.MoveNext", 25), ("RefCursor.MoveNext", 27),
+               ("RefCursor.Dispose", 21), ("RefCursor.Dispose", 25), ("RefCursor.Dispose", 27),
+               ("RefWait.GetAwaiter", 29),
+            },
+            references.Where(reference => reference.IsImplicit).Select(reference => (reference.Member, reference.Line)),
+            strict: true);
+      }
+      finally
+      {
+         workspace.Dispose();
+      }
+   }
+
+   /// <summary>
    /// The loops, usings and awaits have receivers of interface, class, sealed class and type parameter types. The method
    /// Explicit calls MoveNext in a foreach collection, a using resource and a collection initializer, at sites whose
    /// own inserted calls cannot run on an En.

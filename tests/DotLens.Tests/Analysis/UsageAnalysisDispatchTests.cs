@@ -196,6 +196,44 @@ public class UsageAnalysisDispatchTests
       Assert.Equal(expected, used);
    }
 
+   // Nothing creates DeadRef, so only a call through IDisposable or IEnumerator can run its members.
+   private const string RefStructMembers = """
+      using System;
+      using System.Collections;
+
+      internal ref struct DeadRef : IDisposable, IEnumerator
+      {
+         public object Current => 0;
+         public bool MoveNext() => Stepped();
+         public void Reset() { }
+         public void Dispose() => Released();
+         private bool Stepped() => false;
+         private void Released() { }
+      }
+
+      public static class Live
+      {
+         {{run}}
+      }
+      """;
+
+   /// <summary>
+   /// Live.Run makes the calls of one using or foreach. A ref struct converts to no interface, so only a type parameter
+   /// that allows ref structs holds DeadRef. See ReferenceSearch.CanHoldRefStruct.
+   /// </summary>
+   [Theory]
+   [InlineData("public static void Run(IDisposable value) { using (value) { } }", "Released", false)]
+   [InlineData("public static void Run(IEnumerable values) { foreach (var value in values) { } }", "Stepped", false)]
+   [InlineData("public static void Run<T>(T value) where T : IDisposable { using (value) { } }", "Released", false)]
+   [InlineData("public static void Run<T>(T value) where T : IDisposable, allows ref struct { using (value) { } }", "Released", true)]
+   public async Task IsUsed_RefStructMemberCalledByAnInsertedCall_CountsOnlyOnAReceiverThatCanHoldARefStruct(
+      string run, string memberName, bool expected)
+   {
+      var used = await UsageAnalysisSource.IsUsedAsync(RefStructMembers.Replace("{{run}}", run), "DeadRef", memberName);
+
+      Assert.Equal(expected, used);
+   }
+
    // Nothing creates DeadPair or DeadPairLike, so only a deconstruction through Pair or IPairLike can run their
    // Deconstruct.
    private const string Deconstructions = """
