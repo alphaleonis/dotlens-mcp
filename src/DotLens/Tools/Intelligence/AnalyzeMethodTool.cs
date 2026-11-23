@@ -25,6 +25,7 @@ public class AnalyzeMethodTool
    [Description("""
       Get comprehensive method analysis in ONE CALL: signature + callers + outgoing calls + location.
       Outgoing calls are those that get_outgoing_calls lists, one entry per call, with its kind.
+      A call through a virtual, abstract or interface member has one more entry, of kind dispatch, for each override or implementation in the solution that find_callers lists it under, abstract ones included. These entries come after the method's own calls, so maxOutgoingCalls cuts them first.
       A call that the compiler inserts through generic types or type parameters with complex constraints can be listed for implementations that no construction reaches.
       """)]
    public async Task<ToolResult<AnalyzeMethodResponse>> AnalyzeMethodAsync(
@@ -174,7 +175,7 @@ public record AnalyzeMethodResponse
    [Description("Total outgoing call count (useful when OutgoingCalls list is truncated or null in Summary mode).")]
    public int? OutgoingCallCount { get; init; }
 
-   [Description("Each call that this method makes, with its site and kind, in source order. Null when verbosity is Summary.")]
+   [Description("Each call that this method makes, with its site and kind: its own calls in source order, then its dispatch entries. Null when verbosity is Summary.")]
    public IReadOnlyList<OutgoingCallInfo>? OutgoingCalls { get; init; }
 }
 

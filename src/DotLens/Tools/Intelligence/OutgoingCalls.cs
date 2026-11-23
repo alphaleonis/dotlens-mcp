@@ -69,14 +69,23 @@ public enum OutgoingCallKind
 
    /// <summary>An Add that a collection initializer calls for an element.</summary>
    CollectionInitializer,
+
+   /// <summary>
+   /// A call that names a virtual, abstract or interface member, as an override or implementation of that member,
+   /// abstract ones included, that find_callers lists the call under. The member that the call names has the kind
+   /// <see cref="Explicit"/> at the same site.
+   /// </summary>
+   Dispatch,
 }
 
 /// <summary>
 /// A call that a method makes: the member it calls, where, and how.
 /// </summary>
-/// <param name="Callee">The original definition of the member that the call binds to.</param>
+/// <param name="Callee">The original definition of the member that the call binds to, or for
+/// <see cref="OutgoingCallKind.Dispatch"/>, of the override or implementation that the call reaches.</param>
 /// <param name="Location">Where find_callers reports the call.</param>
-/// <param name="Kind">How the code makes the call.</param>
+/// <param name="Kind">How the code makes the call, or <see cref="OutgoingCallKind.Dispatch"/> for a member that the
+/// call reaches by dispatch.</param>
 internal sealed record OutgoingCall(ISymbol Callee, Location Location, OutgoingCallKind Kind);
 
 /// <summary>
@@ -85,9 +94,10 @@ internal sealed record OutgoingCall(ISymbol Callee, Location Location, OutgoingC
 /// <remarks>
 /// The operation tree gives the calls that find-references reports itself, and <see cref="ImplicitCalls"/> the calls
 /// that the compiler inserts and find-references misses. A call that names its callee is listed under the member it
-/// binds to, whatever declares it. Any other call is listed under the members in source that it can run, see
-/// <see cref="ReferenceSearch.FindInsertedCallTargetsAsync"/>, so the framework members that every await, async method
-/// or interpolated string calls stay out.
+/// binds to, whatever declares it, and under the overrides and implementations in source that find_callers lists it
+/// under, see <see cref="ReferenceSearch.NamedCallTargets"/>. Any other call is listed under the members in source
+/// that it can run, see <see cref="ReferenceSearch.FindInsertedCallTargetsAsync"/>, so the framework members that
+/// every await, async method or interpolated string calls stay out.
 /// </remarks>
 internal static class OutgoingCalls
 {
@@ -95,8 +105,8 @@ internal static class OutgoingCalls
       Enum.GetValues<ImplicitCallShapes>().Aggregate(ImplicitCallShapes.None, (all, shape) => all | shape);
 
    /// <summary>
-   /// Returns the calls of <paramref name="method"/>, those of its lambdas and local functions included, sorted by
-   /// file path and then by position.
+   /// Returns the calls of <paramref name="method"/>, those of its lambdas and local functions included, in the order
+   /// of <see cref="CallList.ToSourceOrderedListAsync"/>.
    /// </summary>
    /// <remarks>
    /// A partial method's calls are those of its implementation. A constructor's field initializers count under their
@@ -220,20 +230,20 @@ internal static class OutgoingCalls
             calls.Add(model, add.TargetMethod, add.Syntax.GetLocation(), OutgoingCallKind.CollectionInitializer);
             break;
          case IInvocationOperation { IsImplicit: false } invocation when !IsUnnamedInvoke(model, invocation):
-            calls.Add(model, invocation.TargetMethod, GetNameLocation(invocation.Syntax), OutgoingCallKind.Explicit);
+            calls.AddNamed(model, invocation.TargetMethod, GetNameLocation(invocation.Syntax), invocation.Instance);
             break;
          case IObjectCreationOperation { IsImplicit: false, Constructor: { } constructor } creation:
             calls.Add(model, constructor, GetNameLocation(creation.Syntax), OutgoingCallKind.Explicit);
             break;
          case IPropertyReferenceOperation { IsImplicit: false } reference:
-            calls.Add(model, reference.Property, GetNameLocation(reference.Syntax), OutgoingCallKind.Explicit);
+            calls.AddNamed(model, reference.Property, GetNameLocation(reference.Syntax), reference.Instance);
             break;
          // ImplicitCalls lists the Length, Count and Slice of an index or range access.
          case IImplicitIndexerReferenceOperation { IndexerSymbol: IPropertySymbol indexer } access:
-            calls.Add(model, indexer, GetNameLocation(access.Syntax), OutgoingCallKind.Explicit);
+            calls.AddNamed(model, indexer, GetNameLocation(access.Syntax), access.Instance);
             break;
          case IEventReferenceOperation { IsImplicit: false } reference:
-            calls.Add(model, reference.Event, GetNameLocation(reference.Syntax), OutgoingCallKind.Explicit);
+            calls.AddNamed(model, reference.Event, GetNameLocation(reference.Syntax), reference.Instance);
             break;
          case IBinaryOperation { IsImplicit: false, OperatorMethod: { } method, Syntax: BinaryExpressionSyntax binary }:
             calls.Add(model, method, binary.OperatorToken.GetLocation(), OutgoingCallKind.Operator);
@@ -402,7 +412,8 @@ internal static class OutgoingCalls
    /// </summary>
    private sealed class CallList(Solution solution)
    {
-      private readonly List<(SemanticModel Model, ISymbol Callee, Location Location, OutgoingCallKind Kind, IReadOnlyList<ITypeSymbol>? Receivers)> _found = [];
+      private readonly List<(SemanticModel Model, ISymbol Callee, Location Location, OutgoingCallKind Kind, IReadOnlyList<ITypeSymbol>? Receivers, bool IsThroughBase)> _found = [];
+      private readonly ReferenceSearch.NamedCallTargets _namedCallTargets = new(solution);
 
       /// <summary>
       /// Adds a call that binds to <paramref name="callee"/>, see <see cref="ToSourceOrderedListAsync"/>.
@@ -412,28 +423,50 @@ internal static class OutgoingCalls
       public void Add(SemanticModel model, ISymbol? callee, Location location, OutgoingCallKind kind, IReadOnlyList<ITypeSymbol>? receivers = null)
       {
          if (callee is not null)
-            _found.Add((model, ToCompilation(callee.OriginalDefinition, model.Compilation, solution), location, kind, receivers));
+            _found.Add((model, ToCompilation(callee.OriginalDefinition, model.Compilation, solution), location, kind, receivers, IsThroughBase: false));
       }
 
       /// <summary>
-      /// Returns the calls, each under its callee, sorted by file path and then by position.
+      /// Adds a call that names <paramref name="callee"/>, made on <paramref name="instance"/>, or with no instance
+      /// for a static member.
+      /// </summary>
+      public void AddNamed(SemanticModel model, ISymbol callee, Location location, IOperation? instance) =>
+         _found.Add((model, ToCompilation(callee.OriginalDefinition, model.Compilation, solution), location, OutgoingCallKind.Explicit, null, instance?.Syntax is BaseExpressionSyntax));
+
+      /// <summary>
+      /// Returns the calls, each under its callee: the calls that the method makes, then the
+      /// <see cref="OutgoingCallKind.Dispatch"/> entries, each part sorted by file path and then by position.
       /// </summary>
       /// <remarks>
-      /// A call that names its callee is listed under the member it binds to, whatever declares it. A call that the
+      /// A call that names its callee is listed under the member it binds to, whatever declares it, and unless it is made
+      /// through <c>base</c>, under each member of <see cref="ReferenceSearch.NamedCallTargets"/>. A call that the
       /// compiler inserts is listed under each member in source that it can run, see
       /// <see cref="ReferenceSearch.FindInsertedCallTargetsAsync"/>. A user-defined conversion has the kind Conversion
       /// whatever code inserts it, so both sources give a site one kind.
+      /// <para>
+      /// A call on an object member can reach every override in the solution, so the Dispatch entries come last and a
+      /// limit on the list cuts them first.
+      /// </para>
       /// </remarks>
       public async Task<List<OutgoingCall>> ToSourceOrderedListAsync(CancellationToken cancellationToken)
       {
          var calls = new List<OutgoingCall>();
          var sites = new HashSet<(ISymbol Callee, Location Location)>(SiteKeyComparer.Instance);
          var targetsByCall = new Dictionary<(ISymbol Callee, string Receivers), List<ISymbol>>();
-         foreach (var (model, callee, location, foundKind, foundReceivers) in _found)
+         foreach (var (model, callee, location, foundKind, foundReceivers, isThroughBase) in _found)
          {
             var kind = callee is IMethodSymbol { MethodKind: MethodKind.Conversion } ? OutgoingCallKind.Conversion : foundKind;
             IReadOnlyList<ISymbol> targets = [callee];
-            if (kind != OutgoingCallKind.Explicit)
+            IReadOnlyList<ISymbol> dispatched = [];
+            if (kind == OutgoingCallKind.Explicit)
+            {
+               if (!isThroughBase)
+               {
+                  var document = solution.GetDocument(model.SyntaxTree);
+                  dispatched = [.. (await _namedCallTargets.FindAsync(callee, document, location, cancellationToken)).Select(target => ToCompilation(target, model.Compilation, solution))];
+               }
+            }
+            else
             {
                var receivers = foundReceivers
                   ?? ImplicitCalls.GetReceiverTypes(model, await model.SyntaxTree.GetRootAsync(cancellationToken), location.SourceSpan, cancellationToken);
@@ -451,12 +484,19 @@ internal static class OutgoingCalls
                if (sites.Add((target, location)))
                   calls.Add(new OutgoingCall(target, location, kind));
             }
+
+            foreach (var target in dispatched)
+            {
+               if (sites.Add((target, location)))
+                  calls.Add(new OutgoingCall(target, location, OutgoingCallKind.Dispatch));
+            }
          }
 
          return
          [
             .. calls
-               .OrderBy(call => call.Location.SourceTree?.FilePath, StringComparer.Ordinal)
+               .OrderBy(call => call.Kind == OutgoingCallKind.Dispatch)
+               .ThenBy(call => call.Location.SourceTree?.FilePath, StringComparer.Ordinal)
                .ThenBy(call => call.Location.SourceSpan.Start)
                .ThenBy(call => call.Callee.ToDisplayString(), StringComparer.Ordinal)
                .ThenBy(call => call.Kind)

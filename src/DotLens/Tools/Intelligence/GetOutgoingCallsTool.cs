@@ -16,7 +16,7 @@ public record OutgoingCallsResponse
    public required string MethodName { get; init; }
    public string? ContainingType { get; init; }
    public required int OutgoingCallCount { get; init; }
-   /// <summary>The distinct callees, in the order of their first call. Null when verbosity is Summary.</summary>
+   /// <summary>The distinct callees, those the method calls first and then those reached only by dispatch, each in the order of their first call. Null when verbosity is Summary.</summary>
    public IReadOnlyList<OutgoingCalleeInfo>? OutgoingCalls { get; init; }
 }
 
@@ -50,7 +50,7 @@ public class GetOutgoingCallsTool
    [McpServerTool(Name = "get_outgoing_calls", ReadOnly = true, Idempotent = true, OpenWorld = false)]
    [Description("""
       Get the members that a method calls, its lambdas and local functions included, each with the kinds of its calls.
-      A call that names its callee (invocation, object creation, member or element access, constructor initializer) is listed whatever declares the callee, as the member it binds to, not its overrides or implementations.
+      A call that names its callee (invocation, object creation, member or element access, constructor initializer) is listed whatever declares the callee, as the member it binds to. When that member is virtual, abstract or an interface member and the call is not made through base, the call is also listed with the kind dispatch under each override or implementation declared in the solution that find_callers lists it under, abstract ones included. Callees reached only by dispatch come after the method's own callees, so maxResults cuts them first.
       A call made without naming the callee (operator, conversion, delegate invocation without Invoke, foreach, using, await, deconstruction, pattern, collection expression or initializer, spread, query, interpolated string handler, async method builder and the like) is listed under each member declared in the solution that it can run: the implementation or override to which each type that its receiver's value can have dispatches it. Through generic types or type parameters with complex constraints, this can include members that no construction reaches.
       Not listed: nameof operands, method groups, attributes, and for a constructor, field initializers and the implicit base constructor call.
       """)]

@@ -201,6 +201,55 @@ internal static class ReferenceSearch
    }
 
    /// <summary>
+   /// Finds the overrides and implementations that find-callers lists a call under when the call names a virtual,
+   /// abstract or interface member.
+   /// </summary>
+   /// <remarks>
+   /// A member counts when it overrides or implements the called member, abstract ones included, see
+   /// <see cref="FindHierarchyMembersAsync"/>, and when the <see cref="DispatchFilter"/> of a find-callers search for it
+   /// lets the call through. One finder keeps the searches of each member, so it serves the calls of one method.
+   /// </remarks>
+   internal sealed class NamedCallTargets(Solution solution)
+   {
+      private readonly Dictionary<ISymbol, List<ISymbol>> _hierarchies = new(SymbolEqualityComparer.Default);
+      private readonly Dictionary<ISymbol, DispatchFilter> _filters = new(SymbolEqualityComparer.Default);
+
+      /// <summary>
+      /// Returns the members in source, other than <paramref name="member"/>, that the call at
+      /// <paramref name="location"/> reaches by dispatch.
+      /// </summary>
+      /// <param name="member">The member that the call binds to. Pass no call made through <c>base</c>, as such a call
+      /// runs exactly the member it names.</param>
+      /// <param name="document">The document that holds the call, or null when no document of the solution holds it. A
+      /// call outside the solution's documents reaches each member, as in find-callers.</param>
+      /// <param name="location">Where find-callers reports the call.</param>
+      /// <param name="cancellationToken">The token to cancel the search.</param>
+      /// <returns>The members, or an empty list when no override or implementation can replace the member.</returns>
+      public async Task<List<ISymbol>> FindAsync(ISymbol member, Document? document, Location location, CancellationToken cancellationToken)
+      {
+         var called = GetMemberTarget(member.OriginalDefinition);
+         if (called is not ({ IsVirtual: true } or { IsAbstract: true } or { IsOverride: true, IsSealed: false }))
+            return [];
+
+         if (!_hierarchies.TryGetValue(called, out var hierarchy))
+            _hierarchies[called] = hierarchy = await FindHierarchyMembersAsync(called, solution, cancellationToken);
+
+         var reached = new List<ISymbol>();
+         var seen = new HashSet<ISymbol>(DeclarationComparer.Instance) { called };
+         foreach (var candidate in hierarchy.Where(candidate => candidate.Locations.Any(site => site.IsInSource) && seen.Add(candidate)))
+         {
+            if (!_filters.TryGetValue(candidate, out var filter))
+               _filters[candidate] = filter = new DispatchFilter(candidate, solution, DispatchRule.Implicit);
+
+            if (document is null || await filter.ReachesExplicitlyAsync(member, document, location, cancellationToken))
+               reached.Add(candidate);
+         }
+
+         return reached;
+      }
+   }
+
+   /// <summary>
    /// Returns the constructions of <paramref name="contract"/> that a value of <paramref name="receiver"/> has: the
    /// receiver itself, the interfaces it implements, or those of the constraints of a type parameter, through the
    /// constraints of each type parameter that constrains it.
@@ -311,22 +360,40 @@ internal static class ReferenceSearch
    }
 
    /// <summary>
-   /// Returns the members that a call of <paramref name="called"/> can run on a value of any type: the member, its
-   /// implementations and their overrides, without those that are abstract.
+   /// Returns the members that a call of <paramref name="called"/> can run on a value of any type: the members of
+   /// <see cref="FindHierarchyMembersAsync"/> that are not abstract.
    /// </summary>
-   private static async Task<List<ISymbol>> FindRunnableMembersAsync(ISymbol called, Solution solution, CancellationToken cancellationToken)
+   private static async Task<List<ISymbol>> FindRunnableMembersAsync(ISymbol called, Solution solution, CancellationToken cancellationToken) =>
+      [.. (await FindHierarchyMembersAsync(called, solution, cancellationToken)).Where(member => !member.IsAbstract)];
+
+   /// <summary>
+   /// Returns <paramref name="called"/>, its implementations and their overrides, abstract ones included.
+   /// </summary>
+   private static async Task<List<ISymbol>> FindHierarchyMembersAsync(ISymbol called, Solution solution, CancellationToken cancellationToken)
    {
       var seen = new HashSet<ISymbol>(SymbolEqualityComparer.Default) { called };
       List<ISymbol> direct = [called];
       if (called.ContainingType is { TypeKind: TypeKind.Interface })
          direct.AddRange((await SearchProjectsAsync(solution, called, projects => SymbolFinder.FindImplementationsAsync(called, solution, projects, cancellationToken), cancellationToken)).Select(implementation => implementation.OriginalDefinition).Where(seen.Add));
 
-      // FindOverridesAsync is transitive, so the overrides it returns need no search of their own.
+      // FindOverridesAsync is transitive, so the overrides it returns need no search of their own. When nothing
+      // overrides the member, it also returns the members that hide it with new and their overrides.
       var members = new List<ISymbol>(direct);
       foreach (var member in direct.Where(member => member is { IsVirtual: true } or { IsAbstract: true } or { IsOverride: true }))
-         members.AddRange((await SearchProjectsAsync(solution, member, projects => SymbolFinder.FindOverridesAsync(member, solution, projects, cancellationToken), cancellationToken)).Select(found => found.OriginalDefinition).Where(seen.Add));
+         members.AddRange((await SearchProjectsAsync(solution, member, projects => SymbolFinder.FindOverridesAsync(member, solution, projects, cancellationToken), cancellationToken)).Select(found => found.OriginalDefinition).Where(found => Overrides(found, member)).Where(seen.Add));
 
-      return [.. members.Where(member => !member.IsAbstract).Select(member => GetMemberTarget(member))];
+      return [.. members.Select(member => GetMemberTarget(member))];
+
+      static bool Overrides(ISymbol found, ISymbol member)
+      {
+         for (var current = GetOverriddenMember(found); current is not null; current = GetOverriddenMember(current))
+         {
+            if (IsSameSymbol(current, member))
+               return true;
+         }
+
+         return false;
+      }
    }
 
    /// <summary>
