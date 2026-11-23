@@ -211,3 +211,6 @@
 ## hbf5, f051 (2026-11-23)
 - After the operator froze the rule ("no drops vs main, no order dependence, over-reports accepted"), reviews stopped re-litigating over-reports and every finding was a real drop or order split; stating the acceptance rule in each review brief kept the loop convergent.
 - dynamic/object, nint/IntPtr and tuple names are the identity-conversion cases a symbol comparison misses; any rewrite of a type-equality helper needs all three in its tests.
+
+## dotlens-clef (2026-11-23)
+- In find_unused_code, a test of "counted as used" on a type that the same code also constructs passes for the wrong reason (using the type counts its overrides); assert on the lower-level referrer lookup and confirm each half of a rule with a mutation.
