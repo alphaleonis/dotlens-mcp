@@ -25,6 +25,7 @@ public class AnalyzeMethodTool
    [Description("""
       Get comprehensive method analysis in ONE CALL: signature + callers + outgoing calls + location.
       Outgoing calls are those that get_outgoing_calls lists, one entry per call, with its kind.
+      A call that the compiler inserts through generic types or type parameters with complex constraints can be listed for implementations that no construction reaches.
       """)]
    public async Task<ToolResult<AnalyzeMethodResponse>> AnalyzeMethodAsync(
       [Description("Method to analyze.")] SymbolLookup target,

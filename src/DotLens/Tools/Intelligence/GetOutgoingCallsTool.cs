@@ -51,7 +51,7 @@ public class GetOutgoingCallsTool
    [Description("""
       Get the members that a method calls, its lambdas and local functions included, each with the kinds of its calls.
       A call that names its callee (invocation, object creation, member or element access, constructor initializer) is listed whatever declares the callee, as the member it binds to, not its overrides or implementations.
-      A call made without naming the callee (operator, conversion, delegate invocation without Invoke, foreach, using, await, deconstruction, pattern, collection expression or initializer, spread, query, interpolated string handler, async method builder and the like) is listed under each member declared in the solution that it can run: the implementation or override to which each type that its receiver's value can have dispatches it.
+      A call made without naming the callee (operator, conversion, delegate invocation without Invoke, foreach, using, await, deconstruction, pattern, collection expression or initializer, spread, query, interpolated string handler, async method builder and the like) is listed under each member declared in the solution that it can run: the implementation or override to which each type that its receiver's value can have dispatches it. Through generic types or type parameters with complex constraints, this can include members that no construction reaches.
       Not listed: nameof operands, method groups, attributes, and for a constructor, field initializers and the implicit base constructor call.
       """)]
    public async Task<ToolResult<OutgoingCallsResponse>> GetOutgoingCallsAsync(

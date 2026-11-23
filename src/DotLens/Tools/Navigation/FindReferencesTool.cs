@@ -45,6 +45,7 @@ public class FindReferencesTool
       Not found: the Add calls of a collection expression or params collection whose type is built on an anonymous type,
       when a generic method infers that type from the collection's own elements, or when its method wins overload
       resolution only on how those elements convert.
+      A call that the compiler inserts through generic types or type parameters with complex constraints can be listed for implementations that no construction reaches.
       """)]
    public async Task<ToolResult<FindReferencesResponse>> FindReferencesAsync(
       [Description("Symbol to find references for.")] SymbolLookup target,

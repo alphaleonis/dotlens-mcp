@@ -661,7 +661,62 @@ internal static class ReferenceSearch
    /// <param name="cancellationToken">The token to cancel the check.</param>
    /// <exception cref="OperationCanceledException">The token is canceled.</exception>
    internal static bool IsAssignableTo(ITypeSymbol source, ITypeSymbol destination, Compilation compilation, CancellationToken cancellationToken) =>
-      IsAssignableTo(source, destination, new SearchContext(compilation, cancellationToken));
+      IsAssignableTo(SeparateTypeParameters(source, destination, compilation, cancellationToken), destination, new SearchContext(compilation, cancellationToken));
+
+   /// <summary>
+   /// Returns <paramref name="source"/> with its type parameters replaced by copies that the destination does not hold,
+   /// when the two share one, as a receiver written inside the implementing generic type does.
+   /// </summary>
+   /// <remarks>
+   /// The search keys type arguments by type parameter, so a parameter of both would take one type argument for two
+   /// independent places: the type argument of the receiver's containing instance and that of the value. The copies come
+   /// from a clone of <paramref name="compilation"/>, so they keep their constraints, which hold the other copies.
+   /// </remarks>
+   /// <returns>The source with the copies, or the source itself when it shares no type parameter or a copy cannot be made.</returns>
+   private static ITypeSymbol SeparateTypeParameters(ITypeSymbol source, ITypeSymbol destination, Compilation compilation, CancellationToken cancellationToken)
+   {
+      var held = GetConstrainingTypeParameters(destination);
+      var own = GetConstrainingTypeParameters(source);
+      if (!own.Overlaps(held))
+         return source;
+
+      var clone = Clones.GetValue(compilation, original => original.Clone());
+      var copies = NoBindings;
+      foreach (var parameter in own)
+      {
+         if (parameter.DeclaringSyntaxReferences.FirstOrDefault() is not { } reference
+            || !compilation.ContainsSyntaxTree(reference.SyntaxTree)
+            || reference.GetSyntax(cancellationToken) is not TypeParameterSyntax syntax
+            || clone.GetSemanticModel(reference.SyntaxTree).GetDeclaredSymbol(syntax, cancellationToken) is not { } copy)
+            return source;
+
+         copies = copies.Add(parameter, copy);
+      }
+
+      return Substitute(source, copies, compilation) ?? source;
+   }
+
+   /// <summary>
+   /// Returns the type parameters that <paramref name="type"/> holds, and those that their constraints hold, at any depth.
+   /// </summary>
+   private static HashSet<ITypeParameterSymbol> GetConstrainingTypeParameters(ITypeSymbol type)
+   {
+      var found = new HashSet<ITypeParameterSymbol>(SymbolEqualityComparer.Default);
+      var pending = new Stack<ITypeParameterSymbol>(GetTypeParameters(type));
+      while (pending.TryPop(out var parameter))
+      {
+         if (!found.Add(parameter))
+            continue;
+
+         foreach (var held in parameter.ConstraintTypes.SelectMany(GetTypeParameters))
+            pending.Push(held);
+      }
+
+      return found;
+   }
+
+   /// <summary>The clone of each compilation that holds the copies of <see cref="SeparateTypeParameters"/>.</summary>
+   private static readonly ConditionalWeakTable<Compilation, Compilation> Clones = new();
 
    /// <summary>
    /// Returns whether a value of <paramref name="source"/> converts to <paramref name="destination"/> by an identity,
@@ -808,8 +863,9 @@ internal static class ReferenceSearch
    /// position of <paramref name="variance"/>, see <see cref="ConstructAs"/>.
    /// </summary>
    /// <remarks>
-   /// A destination type argument without type parameters leaves the search as it is, so it matches once at most. One
-   /// with type parameters in a contravariant position needs a conversion from it, which <see cref="Resolve"/> checks.
+   /// An invariant position matches as <see cref="MatchArgument"/> does. In a variant position, a destination type argument
+   /// without type parameters leaves the search as it is, so it matches once at most. One with type parameters in a
+   /// contravariant position needs a conversion from it, which <see cref="Resolve"/> checks.
    /// </remarks>
    private static IEnumerable<ConstraintSearch> MatchVariantArgument(ITypeSymbol argument, ITypeSymbol expected, VarianceKind variance, ConstraintSearch search)
    {
@@ -817,6 +873,10 @@ internal static class ReferenceSearch
       argument = Rebind(argument, search);
       if (variance != VarianceKind.None && argument is ITypeParameterSymbol)
          return [search];
+
+      // An invariant position binds the source's type parameters, so each takes one type argument in every order.
+      if (variance == VarianceKind.None)
+         return MatchArgument(argument, expected, search);
 
       if (!ContainsTypeParameter(expected))
       {
@@ -851,9 +911,8 @@ internal static class ReferenceSearch
    /// <remarks>
    /// A type parameter of the destination meets the constraints with its type argument, see <see cref="Meet"/>, and
    /// keeps it in the search, so its other places need the same type argument. A type parameter of the source takes
-   /// the destination's type argument when that holds type parameters, see <see cref="Equate"/>, and otherwise matches
-   /// any type. A construction over a type parameter, such as Outer&lt;X&gt;.Inner, matches only a construction of the
-   /// same type.
+   /// the destination's type argument in the same way, see <see cref="Equate"/>. A construction over a type parameter,
+   /// such as Outer&lt;X&gt;.Inner, matches only a construction of the same type.
    /// </remarks>
    private static IEnumerable<ConstraintSearch> MatchArgument(ITypeSymbol argument, ITypeSymbol expected, ConstraintSearch search)
    {
@@ -865,7 +924,7 @@ internal static class ReferenceSearch
          return [search];
 
       if (argument is ITypeParameterSymbol)
-         return ContainsTypeParameter(expected) ? Equate(argument, expected, search, dereferences: 0) : [search];
+         return Equate(argument, expected, search, dereferences: 0);
 
       switch (argument, expected)
       {
@@ -917,8 +976,18 @@ internal static class ReferenceSearch
    {
       public static ConstraintSearch Start(SearchContext context) => new(NoBindings, [], context);
 
+      /// <summary>The type parameters whose type argument is each type parameter, see <see cref="GetAliases"/>.</summary>
+      public ImmutableDictionary<ITypeParameterSymbol, ImmutableList<ITypeParameterSymbol>> BoundTo { get; init; } =
+         ImmutableDictionary.Create<ITypeParameterSymbol, ImmutableList<ITypeParameterSymbol>>(SymbolEqualityComparer.Default);
+
       public ConstraintSearch Bind(ITypeParameterSymbol parameter, ITypeSymbol argument) =>
-         this with { Bindings = Bindings.Add(parameter, argument) };
+         this with
+         {
+            Bindings = Bindings.Add(parameter, argument),
+            BoundTo = argument is ITypeParameterSymbol target
+               ? BoundTo.SetItem(target, BoundTo.GetValueOrDefault(target, []).Add(parameter))
+               : BoundTo,
+         };
 
       public ConstraintSearch Need(Conversion conversion) => this with { Conversions = Conversions.Add(conversion) };
    }
@@ -1009,7 +1078,7 @@ internal static class ReferenceSearch
    /// A type parameter that either holds takes a type argument here, see <see cref="Meet"/>, as for U of
    /// ImplL&lt;U&gt; : IPair&lt;List&lt;U&gt;, List&lt;int&gt;&gt;, so List&lt;U&gt; and List&lt;int&gt; are the same type with int for U. A type
    /// parameter takes no type argument that holds it, and two type parameters share one only when their constraints let
-   /// them, see <see cref="CanShareTypeArgument"/>. A chain of type arguments longer than the search has type arguments
+   /// them, see <see cref="CanJoin"/>. A chain of type arguments longer than the search has type arguments
    /// is a cycle, through which the types count as the same.
    /// </remarks>
    private static IEnumerable<ConstraintSearch> Equate(ITypeSymbol first, ITypeSymbol second, ConstraintSearch search, int dereferences)
@@ -1029,7 +1098,7 @@ internal static class ReferenceSearch
       switch (first, second)
       {
          case (ITypeParameterSymbol parameter, ITypeParameterSymbol other):
-            return CanShareTypeArgument(parameter, other) ? [search.Bind(parameter, other)] : [];
+            return CanJoin(parameter, other, search) ? [search.Bind(parameter, other)] : [];
          case (ITypeParameterSymbol parameter, _):
             return Occurs(parameter, second, search, dereferences) ? [] : Meet(second, parameter, search);
          case (_, ITypeParameterSymbol parameter):
@@ -1066,6 +1135,19 @@ internal static class ReferenceSearch
          || (dereferences < search.Bindings.Count
             && search.Bindings.TryGetValue(held, out var argument)
             && Occurs(parameter, argument, search, dereferences + 1)));
+
+   /// <summary>
+   /// Returns whether one type argument can be shared by <paramref name="parameter"/>, <paramref name="other"/> and the
+   /// type parameters whose chain of type arguments ends at either, see <see cref="CanShareTypeArgument"/>.
+   /// </summary>
+   /// <remarks>
+   /// Every pair is checked, so the answer does not depend on which type parameter took the other as its type argument.
+   /// </remarks>
+   private static bool CanJoin(ITypeParameterSymbol parameter, ITypeParameterSymbol other, ConstraintSearch search)
+   {
+      var others = GetAliases(other, search).Prepend(other).ToList();
+      return GetAliases(parameter, search).Prepend(parameter).All(joined => others.All(candidate => CanShareTypeArgument(joined, candidate)));
+   }
 
    /// <summary>
    /// Returns whether one type argument can meet the class, struct and unmanaged constraints of both type parameters.
@@ -1131,8 +1213,9 @@ internal static class ReferenceSearch
    /// <param name="search">The search so far.</param>
    /// <remarks>
    /// The type meets the parameter's class, struct, unmanaged and new() constraints, whether it allows a ref struct, and
-   /// each constraint type. A parameter that has a type argument already
-   /// meets only that type.
+   /// each constraint type. A parameter that has a type argument already meets only that type. A type parameter as type
+   /// becomes the parameter's type argument when their constraints can share one, see <see cref="CanJoin"/>,
+   /// so the parameter meets its constraints once the chain of type arguments ends at a type.
    /// <para>
    /// Each constraint type that is no type parameter is checked by <see cref="MeetConstraintType"/>, which binds the type
    /// parameters in it. A constraint that is a type parameter Y needs a conversion from the type to Y's type argument,
@@ -1143,20 +1226,37 @@ internal static class ReferenceSearch
    /// </remarks>
    private static IEnumerable<ConstraintSearch> Meet(ITypeSymbol type, ITypeParameterSymbol parameter, ConstraintSearch search)
    {
-      type = Rebind(type, search);
+      type = WithoutDynamic(Rebind(type, search), search.Context.Compilation);
 
       // This also ends the search on a constraint cycle, a compile error that the search can still meet.
       if (search.Bindings.TryGetValue(parameter, out var argument))
          return Equate(argument, type, search, dereferences: 0);
 
-      // A type parameter of the source stands for any type, so the parameter only shares its type argument.
       if (type is ITypeParameterSymbol typeParameter)
       {
          return SymbolEqualityComparer.Default.Equals(typeParameter, parameter) ? [search]
-            : CanShareTypeArgument(parameter, typeParameter) ? [search.Bind(parameter, typeParameter)]
+            : CanJoin(parameter, typeParameter, search) ? [search.Bind(parameter, typeParameter)]
             : [];
       }
 
+      // Equate checks the same, so a type argument that holds its parameter fails in every order of type arguments.
+      if (Occurs(parameter, type, search, dereferences: 0))
+         return [];
+
+      // The type parameters whose type argument is the parameter, directly or through others, take the type too.
+      IEnumerable<ConstraintSearch> met = [search.Bind(parameter, type)];
+      foreach (var constrained in GetAliases(parameter, search).Prepend(parameter))
+         met = met.SelectMany(current => MeetOwnConstraints(type, constrained, current));
+
+      return met;
+   }
+
+   /// <summary>
+   /// Returns the searches in which <paramref name="type"/> meets the constraints of <paramref name="parameter"/>, see
+   /// <see cref="Meet"/>, without binding the parameter.
+   /// </summary>
+   private static IEnumerable<ConstraintSearch> MeetOwnConstraints(ITypeSymbol type, ITypeParameterSymbol parameter, ConstraintSearch search)
+   {
       var isNullable = type.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T;
       if ((parameter.HasReferenceTypeConstraint && !type.IsReferenceType)
          || (parameter.HasValueTypeConstraint && (!type.IsValueType || isNullable))
@@ -1166,11 +1266,10 @@ internal static class ReferenceSearch
          return [];
 
       var constraints = parameter.ConstraintTypes.Order(CanonicalOrder.Instance).ToList();
-      var bound = search.Bind(parameter, type);
       foreach (var constraint in constraints.OfType<ITypeParameterSymbol>())
-         bound = bound.Need(new Conversion(type, constraint, VarianceKind.Out));
+         search = search.Need(new Conversion(type, constraint, VarianceKind.Out));
 
-      IEnumerable<ConstraintSearch> met = [bound];
+      IEnumerable<ConstraintSearch> met = [search];
       foreach (var constraint in constraints.Where(constraint => constraint is not ITypeParameterSymbol))
          met = met.SelectMany(current => MeetConstraintType(type, constraint, current));
 
@@ -1178,14 +1277,41 @@ internal static class ReferenceSearch
    }
 
    /// <summary>
+   /// Returns the type parameters other than <paramref name="parameter"/> whose chain of type arguments in
+   /// <paramref name="search"/> ends at it, in <see cref="CanonicalOrder"/>.
+   /// </summary>
+   private static List<ITypeParameterSymbol> GetAliases(ITypeParameterSymbol parameter, ConstraintSearch search)
+   {
+      // A bound parameter ends no chain, as each chain follows a parameter's type argument.
+      if (search.BoundTo.IsEmpty || search.Bindings.ContainsKey(parameter))
+         return [];
+
+      var aliases = new List<ITypeParameterSymbol>();
+      var seen = new HashSet<ITypeParameterSymbol>(SymbolEqualityComparer.Default) { parameter };
+      var pending = new Stack<ITypeParameterSymbol>([parameter]);
+      while (pending.TryPop(out var current))
+      {
+         foreach (var alias in search.BoundTo.GetValueOrDefault(current, []).Where(seen.Add))
+         {
+            aliases.Add(alias);
+            pending.Push(alias);
+         }
+      }
+
+      return [.. aliases.Order<ITypeParameterSymbol>(CanonicalOrder.Instance)];
+   }
+
+   /// <summary>
    /// Returns the searches that grow from <paramref name="search"/> until it needs no conversion that can still fail.
    /// </summary>
    /// <remarks>
-   /// A conversion whose target has every type argument is checked, see <see cref="Converts"/>. When none has, an out
-   /// conversion gives its target each type that the source converts to, see <see cref="PickExpansion"/> for which
-   /// conversion. A type parameter target that <see cref="CanBePinned"/> accepts takes the types of
-   /// <see cref="GetConvertedTypes"/>, and any other target only the types of <see cref="GetHoldingTypes"/>. When a type
-   /// left out of that list can meet the target's constraints, see <see cref="CanMeetConstraints"/>, the search also
+   /// A conversion whose target has every type argument at the end of each chain of type arguments is checked, see
+   /// <see cref="SubstituteChains"/> and <see cref="Converts"/>. When none has, an out conversion gives its target each
+   /// type that the source converts to, see <see cref="PickExpansion"/> for which conversion. A target whose chain ends at
+   /// a type parameter that <see cref="CanBePinned"/> accepts takes the types of <see cref="GetConvertedTypes"/>, and any
+   /// other target only the types of <see cref="GetHoldingTypes"/>. When a type left out of that list can meet the
+   /// constraints of that type parameter and of each one whose chain ends at it, see <see cref="CanMeetConstraints"/>
+   /// and <see cref="GetAliases"/>, the search also
    /// continues with the conversion deferred, see <see cref="Conversion"/>. An in conversion or a deferred conversion
    /// whose target never gets every type argument holds, as a type that converts to its source can come from any code.
    /// Once the check runs out of steps, each search holds as it is, so the check lists the type, see
@@ -1199,7 +1325,7 @@ internal static class ReferenceSearch
       var conversions = search.Conversions;
       for (var index = 0; index < conversions.Count; index++)
       {
-         if (Substitute(conversions[index].Target, search.Bindings, search.Context.Compilation) is { } target)
+         if (SubstituteChains(conversions[index].Target, search) is { } target)
          {
             return Converts(conversions[index], target, search.Context)
                ? Resolve(search with { Conversions = conversions.RemoveAt(index) })
@@ -1211,11 +1337,12 @@ internal static class ReferenceSearch
          return [search];
 
       var rest = search with { Conversions = conversions.Remove(expanded) };
-      if (expanded.Target is not ITypeParameterSymbol targetParameter || !CanBePinned(targetParameter, rest))
+      if (Rebind(expanded.Target, search) is not ITypeParameterSymbol targetParameter || !CanBePinned(targetParameter, rest))
          return Expand(GetHoldingTypes(expanded.Source));
 
       var (candidates, unlisted) = GetConvertedTypes(expanded.Source, depth: 0, search.Context);
-      if (unlisted.All(family => !CanMeetConstraints(family, targetParameter)))
+      var constrained = GetAliases(targetParameter, rest).Prepend(targetParameter).ToList();
+      if (unlisted.All(family => !constrained.All(parameter => CanMeetConstraints(family, parameter))))
          return Expand(candidates);
 
       var deferred = search with { Conversions = conversions.Replace(expanded, expanded with { Deferred = true }) };
@@ -1238,17 +1365,22 @@ internal static class ReferenceSearch
    /// </remarks>
    private static bool CanBePinned(ITypeParameterSymbol target, ConstraintSearch search)
    {
-      if (search.Conversions.Any(conversion => IsPinnedIn(conversion.Target, target, conversion.Direction != VarianceKind.In)))
+      var targets = search.Conversions.Select(conversion => (Target: Rebind(conversion.Target, search), conversion.Direction)).ToList();
+      if (targets.Any(conversion => IsPinnedIn(conversion.Target, target, conversion.Direction != VarianceKind.In)))
          return true;
 
-      var pending = new Stack<ITypeParameterSymbol>([target, .. search.Conversions.SelectMany(conversion => GetTypeParameters(conversion.Target))]);
+      // A type parameter whose chain of type arguments ends at another one, see GetAliases, constrains that one.
+      var pending = new Stack<ITypeParameterSymbol>(targets.SelectMany(conversion => GetTypeParameters(conversion.Target)).Prepend(target));
       var seen = new HashSet<ITypeParameterSymbol>(SymbolEqualityComparer.Default);
       while (pending.TryPop(out var parameter))
       {
-         if (search.Bindings.ContainsKey(parameter) || !seen.Add(parameter))
+         if (Rebind(parameter, search) is not ITypeParameterSymbol || !seen.Add(parameter))
             continue;
 
-         foreach (var constraint in parameter.ConstraintTypes)
+         foreach (var alias in GetAliases(parameter, search))
+            pending.Push(alias);
+
+         foreach (var constraint in parameter.ConstraintTypes.Select(constraint => Rebind(constraint, search)))
          {
             if (IsPinnedIn(constraint, target, positive: true))
                return true;
@@ -1566,13 +1698,13 @@ internal static class ReferenceSearch
    /// </summary>
    /// <remarks>
    /// Each type parameter in the constraint takes its type argument, so IComparable&lt;T&gt; asks for an IComparable of
-   /// T's type argument. A constraint that <see cref="Substitute"/> cannot build is compared by its shape with the types
+   /// T's type argument. A constraint that <see cref="SubstituteChains"/> cannot build is compared by its shape with the types
    /// that the type matches, see <see cref="Unify"/>. So an enum, which implements only the interfaces of Enum, meets no
    /// IEquatable&lt;U&gt;.
    /// </remarks>
    private static IEnumerable<ConstraintSearch> MeetConstraintType(ITypeSymbol type, ITypeSymbol constraint, ConstraintSearch search)
    {
-      if (Substitute(constraint, search.Bindings, search.Context.Compilation) is { } substituted)
+      if (SubstituteChains(constraint, search) is { } substituted)
          return IsAssignableTo(type, substituted, search.Context) ? [search] : [];
 
       return GetMatchedTypes(type).SelectMany(matched => UnifyHeld(type, matched, constraint, search));
@@ -1761,6 +1893,14 @@ internal static class ReferenceSearch
          || GetMatchedTypes(expected).Any(matched => !ContainsTypeParameter(matched) && IsSameType(matched, actual));
       return converts ? [search] : [];
    }
+
+   /// <summary>
+   /// Returns <paramref name="type"/> with each type parameter in it replaced by the end of its chain of type arguments in
+   /// <paramref name="search"/>, see <see cref="Rebind"/>.
+   /// </summary>
+   /// <returns>The type, or null when a chain ends at a type parameter without a type argument, see <see cref="Substitute"/>.</returns>
+   private static ITypeSymbol? SubstituteChains(ITypeSymbol type, ConstraintSearch search) =>
+      Substitute(Rebind(type, search), search.Bindings, search.Context.Compilation);
 
    /// <summary>
    /// Returns <paramref name="type"/> with each type parameter in it replaced by its type argument in
@@ -1995,9 +2135,89 @@ internal static class ReferenceSearch
       _ => false,
    };
 
+   /// <summary>
+   /// Returns whether the two types are one type to the compiler's identity conversion.
+   /// </summary>
+   /// <remarks>
+   /// At any depth, the conversion ignores tuple element names and nullable annotations, and it takes object and dynamic
+   /// as one type, as it does nint and IntPtr. Type parameters compare by symbol, as two with one name can stand for
+   /// different type arguments. The types can come from different compilations, so other types compare by full name.
+   /// </remarks>
    private static bool IsSameType(ITypeSymbol first, ITypeSymbol second) =>
       SymbolEqualityComparer.Default.Equals(first, second)
-      || first.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) == second.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+      || (first, second) switch
+      {
+         (ITypeParameterSymbol, _) or (_, ITypeParameterSymbol) => false,
+         _ when IsObjectOrDynamic(first) || IsObjectOrDynamic(second) => IsObjectOrDynamic(first) && IsObjectOrDynamic(second),
+         _ when first.SpecialType != SpecialType.None && first.SpecialType == second.SpecialType => true,
+         (IArrayTypeSymbol array, IArrayTypeSymbol other) => array.Rank == other.Rank && IsSameType(array.ElementType, other.ElementType),
+         (IPointerTypeSymbol pointer, IPointerTypeSymbol other) => IsSameType(pointer.PointedAtType, other.PointedAtType),
+         (INamedTypeSymbol named, INamedTypeSymbol other)
+            when named.IsGenericType || other.IsGenericType || named.ContainingType is not null || other.ContainingType is not null =>
+            named.OriginalDefinition.ToDisplayString(SameTypeFormat) == other.OriginalDefinition.ToDisplayString(SameTypeFormat)
+            && named.TypeArguments.Length == other.TypeArguments.Length
+            && (named.ContainingType, other.ContainingType) switch
+            {
+               (null, null) => true,
+               ({ } container, { } otherContainer) => IsSameType(container, otherContainer),
+               _ => false,
+            }
+            && named.TypeArguments.Zip(other.TypeArguments).All(pair => IsSameType(pair.First, pair.Second)),
+         _ => first.ToDisplayString(SameTypeFormat) == second.ToDisplayString(SameTypeFormat),
+      };
+
+   /// <summary>
+   /// Returns <paramref name="type"/> with object in each place of dynamic, at any depth.
+   /// </summary>
+   /// <remarks>
+   /// The compiler checks the constraints of a type argument that holds dynamic as it would with object there, and the
+   /// two are one type to its identity conversion, see <see cref="IsSameType"/>.
+   /// </remarks>
+   /// <param name="type">The type.</param>
+   /// <param name="compilation">The compilation that builds object and array types, see <see cref="SearchContext"/>.</param>
+   private static ITypeSymbol WithoutDynamic(ITypeSymbol type, Compilation compilation)
+   {
+      if (!ContainsDynamic(type))
+         return type;
+
+      switch (type)
+      {
+         case { TypeKind: TypeKind.Dynamic }:
+            return compilation.ObjectType;
+         case IArrayTypeSymbol array:
+            return compilation.CreateArrayTypeSymbol(WithoutDynamic(array.ElementType, compilation), array.Rank);
+         case INamedTypeSymbol named:
+            var definition = named.ConstructedFrom;
+            if (named.ContainingType is { } container && ContainsDynamic(container))
+            {
+               if (WithoutDynamic(container, compilation) is not INamedTypeSymbol replaced
+                  || replaced.GetTypeMembers(named.Name, named.Arity).FirstOrDefault(member => IsSameSymbol(member, named)) is not { } member)
+                  return type;
+
+               definition = member;
+            }
+
+            return named.TypeArguments.IsEmpty
+               ? definition
+               : definition.Construct([.. named.TypeArguments.Select(argument => WithoutDynamic(argument, compilation))]);
+         default:
+            return type;
+      }
+   }
+
+   private static bool ContainsDynamic(ITypeSymbol type) => type switch
+   {
+      { TypeKind: TypeKind.Dynamic } => true,
+      IArrayTypeSymbol array => ContainsDynamic(array.ElementType),
+      INamedTypeSymbol named => named.TypeArguments.Any(ContainsDynamic) || (named.ContainingType is { } container && ContainsDynamic(container)),
+      _ => false,
+   };
+
+   private static bool IsObjectOrDynamic(ITypeSymbol type) => type is { SpecialType: SpecialType.System_Object } or { TypeKind: TypeKind.Dynamic };
+
+   /// <summary>The full name of a type with each tuple written as its ValueTuple, so element names drop out.</summary>
+   private static readonly SymbolDisplayFormat SameTypeFormat =
+      SymbolDisplayFormat.FullyQualifiedFormat.AddMiscellaneousOptions(SymbolDisplayMiscellaneousOptions.ExpandValueTuple);
 
    private static bool ContainsTypeParameter(ITypeSymbol type) => type switch
    {

@@ -3173,6 +3173,357 @@ public static class Uses
    }
 
    /// <summary>
+   /// Merge and Use take a receiver that names their own type's T, which the search keeps apart from the T of Keyed
+   /// and Wrap as implementing types. PTup and PTupL differ only in tuple element names, and PNull only in a nullable
+   /// annotation. Chain and ChainR need int and string for one T, as do ImplN and ImplNR for a class T, so each pair
+   /// gets one answer whatever the order of its type arguments. GSame and GList repeat their own type parameter, which takes one
+   /// type argument for all its places in either order. Witness holds a construction that compiles for each listed type. See ReferenceSearch.IsAssignableTo
+   /// and ReferenceSearch.Resolve.
+   /// </summary>
+   [Fact]
+   public async Task OutgoingCallsAndFindCallers_TypeParametersSharedOrChainedAcrossTheMatch_ReachOnlyTheTypesOfAConstructionThatCompiles()
+   {
+      var code = """
+#nullable enable
+using System;
+using System.Collections.Generic;
+
+public interface IPair<A, B> : IDisposable { }
+public interface IM3<A, B, out C> : IDisposable { }
+public sealed class Keyed<T> : IPair<int, T>
+{
+    public void Dispose() { }
+    public static void Merge(IPair<T, string> other) { using (other) { } }
+}
+public sealed class Wrap<T> : IPair<T, int>
+{
+    public void Dispose() { }
+    public static void Use(IPair<List<T>, T> other) { using (other) { } }
+}
+public sealed class PTup : IPair<(int a, int b), (int, int)> { public void Dispose() { } }
+public sealed class PTupL : IPair<List<(int a, int b)>, List<(int, int)>> { public void Dispose() { } }
+public sealed class PNull : IPair<string?, string> { public void Dispose() { } }
+public sealed class ImplN<U> : IPair<U, int> { public void Dispose() { } }
+public sealed class ImplNR<U> : IPair<int, U> { public void Dispose() { } }
+public sealed class GSame<V> : IPair<V, V> { public void Dispose() { } }
+public sealed class GList<V> : IPair<V, List<V>> { public void Dispose() { } }
+public sealed class Chain<U> : IM3<U, int, string> { public void Dispose() { } }
+public sealed class ChainR<U> : IM3<int, U, string> { public void Dispose() { } }
+public sealed class ChainOk<U> : IM3<U, U, string> { public void Dispose() { } }
+
+public static class Uses
+{
+    public static void Same<T>(IPair<T, T> value) { using (value) { } }
+    public static void SameClass<T>(IPair<T, T> value) where T : class { using (value) { } }
+    public static void Listed<T>(IPair<T, List<T>> value) { using (value) { } }
+    public static void Closed(IPair<int, string> value) { using (value) { } }
+    public static void Ints(IPair<int, int> value) { using (value) { } }
+    public static void Tup(IPair<(int a, int b), (int c, int d)> value) { using (value) { } }
+    public static void Tri<T>(IM3<T, T, T> value) { using (value) { } }
+}
+
+public static class Witness
+{
+    public static void Merge()
+    {
+        Keyed<int>.Merge(new Keyed<string>());
+        Keyed<string>.Merge(new PNull());
+        Keyed<int>.Merge(new ImplNR<string>());
+        Keyed<string>.Merge(new GSame<string>());
+    }
+
+    public static void Use()
+    {
+        Wrap<int>.Use(new Wrap<List<int>>());
+        Wrap<int>.Use(new ImplN<List<int>>());
+    }
+
+    public static void Same()
+    {
+        Uses.Same<int>(new Keyed<int>());
+        Uses.Same<int>(new Wrap<int>());
+        Uses.Same<(int, int)>(new PTup());
+        Uses.Same<List<(int, int)>>(new PTupL());
+        Uses.Same<string>(new PNull());
+        Uses.Same<int>(new ImplN<int>());
+        Uses.Same<int>(new ImplNR<int>());
+        Uses.Same<string>(new GSame<string>());
+        Uses.SameClass<List<(int, int)>>(new PTupL());
+        Uses.SameClass<string>(new PNull());
+        Uses.SameClass<string>(new GSame<string>());
+    }
+
+    public static void Others()
+    {
+        Uses.Listed<int>(new Keyed<List<int>>());
+        Uses.Listed<int>(new ImplNR<List<int>>());
+        Uses.Listed<int>(new GList<int>());
+        Uses.Closed(new Keyed<string>());
+        Uses.Closed(new ImplNR<string>());
+        Uses.Ints(new Keyed<int>());
+        Uses.Ints(new Wrap<int>());
+        Uses.Ints(new ImplN<int>());
+        Uses.Ints(new ImplNR<int>());
+        Uses.Ints(new GSame<int>());
+        Uses.Tup(new PTup());
+        Uses.Tup(new GSame<(int, int)>());
+        Uses.Tri<string>(new ChainOk<string>());
+    }
+}
+""";
+      var (workspace, document) = TestHelpers.CreateWorkspaceWithCode(code);
+      try
+      {
+         var solution = workspace.CurrentSolution;
+         var compilation = await document.Project.GetCompilationAsync(CT) ?? throw new InvalidOperationException("The project compiles");
+         Assert.Empty(compilation.GetDiagnostics(CT).Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error));
+         var reached = new (string Type, string Method, int Line, string[] Types)[]
+         {
+            ("Keyed`1", "Merge", 10, ["Keyed`1", "PNull", "ImplNR`1", "GSame`1"]),
+            ("Wrap`1", "Use", 15, ["Wrap`1", "ImplN`1"]),
+            ("Uses", "Same", 30, ["Keyed`1", "Wrap`1", "PTup", "PTupL", "PNull", "ImplN`1", "ImplNR`1", "GSame`1"]),
+            ("Uses", "SameClass", 31, ["PTupL", "PNull", "GSame`1"]),
+            ("Uses", "Listed", 32, ["Keyed`1", "ImplNR`1", "GList`1"]),
+            ("Uses", "Closed", 33, ["Keyed`1", "ImplNR`1"]),
+            ("Uses", "Ints", 34, ["Keyed`1", "Wrap`1", "ImplN`1", "ImplNR`1", "GSame`1"]),
+            ("Uses", "Tup", 35, ["PTup", "GSame`1"]),
+            ("Uses", "Tri", 36, ["ChainOk`1"]),
+         };
+         var displays = new Dictionary<string, string>
+         {
+            ["Keyed`1"] = "Keyed<T>",
+            ["Wrap`1"] = "Wrap<T>",
+            ["PTup"] = "PTup",
+            ["PTupL"] = "PTupL",
+            ["PNull"] = "PNull",
+            ["ImplN`1"] = "ImplN<U>",
+            ["ImplNR`1"] = "ImplNR<U>",
+            ["GSame`1"] = "GSame<V>",
+            ["GList`1"] = "GList<V>",
+            ["Chain`1"] = "Chain<U>",
+            ["ChainR`1"] = "ChainR<U>",
+            ["ChainOk`1"] = "ChainOk<U>",
+         };
+         var listed = await ListInsertedCallsAsync(solution, document.Project, [.. reached.Select(method => (method.Type, method.Method))]);
+         var (callers, references) = await FindDisposeCallersAndReferencesAsync(solution, document.Project, [.. displays.Keys]);
+
+         Assert.Equivalent(
+            reached.SelectMany(method => method.Types.Select(type => (method.Method, $"{displays[type]}.Dispose()", method.Line))),
+            listed,
+            strict: true);
+         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (type, method.Method))), callers, strict: true);
+         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (type, method.Line, true))), references, strict: true);
+      }
+      finally
+      {
+         workspace.Dispose();
+      }
+   }
+
+   /// <summary>
+   /// The receivers hold dynamic where the implementing type holds object, and nint where it holds IntPtr, which the
+   /// compiler's identity conversion takes as one type, also as a type argument. A type parameter that takes dynamic
+   /// meets its new(), class and struct constraints as object would, in either order of the type arguments. CJ and CJR
+   /// list neither GSV nor GSVR, since no type argument fits their class T and the struct V of GSV and GSVR at once.
+   /// P1, P2 and P2R mirror one another against GS3 and GS3R, whose own type parameter repeats. The code declares DynamicAttribute, which the test references lack. Witness holds a
+   /// construction that compiles for each listed type. See ReferenceSearch.IsSameType.
+   /// </summary>
+   [Fact]
+   public async Task OutgoingCallsAndFindCallers_DynamicWhereTheImplementingTypeHoldsObject_ReachTheTypesOfAConstructionThatCompiles()
+   {
+      var code = """
+using System;
+using System.Collections.Generic;
+
+namespace System.Runtime.CompilerServices
+{
+    public sealed class DynamicAttribute : Attribute
+    {
+        public DynamicAttribute() { }
+        public DynamicAttribute(bool[] transformFlags) { }
+    }
+}
+
+public interface IPair<A, B> : IDisposable { }
+public interface IM3<A, B, out C> : IDisposable { }
+public sealed class GSame<V> : IPair<V, V> { public void Dispose() { } }
+public sealed class GList<V> : IPair<V, List<V>> { public void Dispose() { } }
+public sealed class GListR<V> : IPair<List<V>, V> { public void Dispose() { } }
+public sealed class PObj : IPair<object, object> { public void Dispose() { } }
+public sealed class PInt : IPair<int, int> { public void Dispose() { } }
+public sealed class GS3<V> : IM3<int, V, V> { public void Dispose() { } }
+public sealed class GS3R<V> : IM3<V, int, V> { public void Dispose() { } }
+public sealed class PNint : IPair<nint, IntPtr> { public void Dispose() { } }
+public sealed class GNew<V> : IPair<V, V> where V : new() { public void Dispose() { } }
+public sealed class GNewL<V> : IPair<List<V>, List<V>> where V : new() { public void Dispose() { } }
+public sealed class GCls<V> : IPair<V, V> where V : class { public void Dispose() { } }
+public sealed class GStr<V> : IPair<V, V> where V : struct { public void Dispose() { } }
+public sealed class GSV<V, W> : IPair<List<W>, V> where V : struct { public void Dispose() { } }
+public sealed class GSVR<V, W> : IPair<V, List<W>> where V : struct { public void Dispose() { } }
+
+public static class Uses
+{
+    public static void Dyn(IPair<dynamic, object> value) { using (value) { } }
+    public static void DynR(IPair<object, dynamic> value) { using (value) { } }
+    public static void DynList(IPair<List<dynamic>, List<object>> value) { using (value) { } }
+    public static void DynL(IPair<dynamic, List<object>> value) { using (value) { } }
+    public static void DynLR(IPair<List<object>, dynamic> value) { using (value) { } }
+    public static void DynT<T>(IPair<T, List<dynamic>> value) { using (value) { } }
+    public static void P1<T>(IM3<T, T, string> value) { using (value) { } }
+    public static void P2<T>(IM3<T, string, T> value) { using (value) { } }
+    public static void P2R<T>(IM3<string, T, T> value) { using (value) { } }
+    public static void Q<T>(IM3<T, T, T> value) { using (value) { } }
+    public static void Nint(IPair<nint, IntPtr> value) { using (value) { } }
+    public static void NintList(IPair<List<nint>, List<IntPtr>> value) { using (value) { } }
+    public static void Same<T>(IPair<T, T> value) { using (value) { } }
+    public static void DynListR(IPair<List<object>, List<dynamic>> value) { using (value) { } }
+    public static void RN<T>(IPair<T, dynamic> value) where T : new() { using (value) { } }
+    public static void RNR<T>(IPair<dynamic, T> value) where T : new() { using (value) { } }
+    public static void RC<T>(IPair<T, dynamic> value) where T : class { using (value) { } }
+    public static void RCR<T>(IPair<dynamic, T> value) where T : class { using (value) { } }
+    public static void RS<T>(IPair<T, dynamic> value) where T : struct { using (value) { } }
+    public static void RSR<T>(IPair<dynamic, T> value) where T : struct { using (value) { } }
+    public static void CJ<T>(IPair<List<T>, T> value) where T : class { using (value) { } }
+    public static void CJR<T>(IPair<T, List<T>> value) where T : class { using (value) { } }
+}
+
+public static class Witness
+{
+    public static void Calls()
+    {
+        Uses.Dyn(new GSame<object>());
+        Uses.Dyn(new PObj());
+        Uses.DynR(new GSame<object>());
+        Uses.DynR(new PObj());
+        Uses.DynList(new GSame<List<object>>());
+        Uses.DynL(new GList<object>());
+        Uses.DynLR(new GListR<object>());
+        Uses.DynT<object>(new GList<object>());
+        Uses.DynT<List<object>>(new GSame<List<object>>());
+        Uses.DynT<List<List<object>>>(new GListR<List<object>>());
+        Uses.Q<int>(new GS3<int>());
+        Uses.Q<int>(new GS3R<int>());
+        Uses.Nint(new GSame<nint>());
+        Uses.Nint(new PNint());
+        Uses.NintList(new GSame<List<nint>>());
+        Uses.Same<object>(new GSame<object>());
+        Uses.Same<object>(new PObj());
+        Uses.Same<int>(new PInt());
+        Uses.Same<nint>(new PNint());
+        Uses.Dyn(new GNew<object>());
+        Uses.Dyn(new GCls<object>());
+        Uses.DynR(new GNew<object>());
+        Uses.DynR(new GCls<object>());
+        Uses.DynList(new GNewL<object>());
+        Uses.DynList(new GNew<List<object>>());
+        Uses.DynList(new GCls<List<object>>());
+        Uses.DynListR(new GSame<List<object>>());
+        Uses.DynListR(new GNewL<object>());
+        Uses.DynListR(new GNew<List<object>>());
+        Uses.DynListR(new GCls<List<object>>());
+        Uses.DynT<List<object>>(new GNew<List<object>>());
+        Uses.DynT<List<object>>(new GCls<List<object>>());
+        Uses.DynT<List<object>>(new GNewL<object>());
+        Uses.Nint(new GNew<nint>());
+        Uses.Nint(new GStr<nint>());
+        Uses.NintList(new GNew<List<nint>>());
+        Uses.NintList(new GCls<List<nint>>());
+        Uses.NintList(new GNewL<nint>());
+        Uses.Same<object>(new GNew<object>());
+        Uses.Same<object>(new GCls<object>());
+        Uses.Same<int>(new GStr<int>());
+        Uses.Same<List<int>>(new GNewL<int>());
+        Uses.RN<object>(new GSame<object>());
+        Uses.RN<object>(new PObj());
+        Uses.RN<List<object>>(new GListR<object>());
+        Uses.RN<object>(new GNew<object>());
+        Uses.RN<object>(new GCls<object>());
+        Uses.RNR<object>(new GSame<object>());
+        Uses.RNR<object>(new PObj());
+        Uses.RNR<List<object>>(new GList<object>());
+        Uses.RNR<object>(new GNew<object>());
+        Uses.RNR<object>(new GCls<object>());
+        Uses.RC<object>(new GSame<object>());
+        Uses.RC<object>(new PObj());
+        Uses.RC<List<object>>(new GListR<object>());
+        Uses.RC<object>(new GNew<object>());
+        Uses.RC<object>(new GCls<object>());
+        Uses.RCR<object>(new GSame<object>());
+        Uses.RCR<object>(new PObj());
+        Uses.RCR<List<object>>(new GList<object>());
+        Uses.RCR<object>(new GNew<object>());
+        Uses.RCR<object>(new GCls<object>());
+        Uses.DynT<int>(new GSVR<int, object>());
+        Uses.CJ<object>(new GListR<object>());
+        Uses.CJR<object>(new GList<object>());
+    }
+}
+""";
+      var (workspace, document) = TestHelpers.CreateWorkspaceWithCode(code);
+      try
+      {
+         var solution = workspace.CurrentSolution;
+         var compilation = await document.Project.GetCompilationAsync(CT) ?? throw new InvalidOperationException("The project compiles");
+         Assert.Empty(compilation.GetDiagnostics(CT).Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error));
+         var reached = new (string Method, int Line, string[] Types)[]
+         {
+            ("Dyn", 32, ["GSame`1", "PObj", "GNew`1", "GCls`1"]),
+            ("DynR", 33, ["GSame`1", "PObj", "GNew`1", "GCls`1"]),
+            ("DynList", 34, ["GSame`1", "GNewL`1", "GNew`1", "GCls`1"]),
+            ("DynL", 35, ["GList`1"]),
+            ("DynLR", 36, ["GListR`1"]),
+            ("DynT", 37, ["GList`1", "GListR`1", "GSame`1", "GNew`1", "GCls`1", "GNewL`1", "GSVR`2"]),
+            ("P1", 38, []),
+            ("P2", 39, []),
+            ("P2R", 40, []),
+            ("Q", 41, ["GS3`1", "GS3R`1"]),
+            ("Nint", 42, ["GSame`1", "PNint", "GNew`1", "GStr`1"]),
+            ("NintList", 43, ["GSame`1", "GNew`1", "GCls`1", "GNewL`1"]),
+            ("Same", 44, ["GSame`1", "PObj", "PInt", "PNint", "GNew`1", "GCls`1", "GStr`1", "GNewL`1"]),
+            ("DynListR", 45, ["GSame`1", "GNewL`1", "GNew`1", "GCls`1"]),
+            ("RN", 46, ["GSame`1", "PObj", "GListR`1", "GNew`1", "GCls`1"]),
+            ("RNR", 47, ["GSame`1", "PObj", "GList`1", "GNew`1", "GCls`1"]),
+            ("RC", 48, ["GSame`1", "PObj", "GListR`1", "GNew`1", "GCls`1"]),
+            ("RCR", 49, ["GSame`1", "PObj", "GList`1", "GNew`1", "GCls`1"]),
+            ("RS", 50, []),
+            ("RSR", 51, []),
+            ("CJ", 52, ["GListR`1"]),
+            ("CJR", 53, ["GList`1"]),
+         };
+         var displays = new Dictionary<string, string>
+         {
+            ["GSame`1"] = "GSame<V>",
+            ["GList`1"] = "GList<V>",
+            ["GListR`1"] = "GListR<V>",
+            ["PObj"] = "PObj",
+            ["PInt"] = "PInt",
+            ["GS3`1"] = "GS3<V>",
+            ["GS3R`1"] = "GS3R<V>",
+            ["PNint"] = "PNint",
+            ["GNew`1"] = "GNew<V>",
+            ["GNewL`1"] = "GNewL<V>",
+            ["GCls`1"] = "GCls<V>",
+            ["GStr`1"] = "GStr<V>",
+            ["GSV`2"] = "GSV<V, W>",
+            ["GSVR`2"] = "GSVR<V, W>",
+         };
+         var listed = await ListInsertedCallsAsync(solution, document.Project, [.. reached.Select(method => ("Uses", method.Method))]);
+         var (callers, references) = await FindDisposeCallersAndReferencesAsync(solution, document.Project, [.. displays.Keys]);
+
+         Assert.Equivalent(
+            reached.SelectMany(method => method.Types.Select(type => (method.Method, $"{displays[type]}.Dispose()", method.Line))),
+            listed,
+            strict: true);
+         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (type, method.Method))), callers, strict: true);
+         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (type, method.Line, true))), references, strict: true);
+      }
+      finally
+      {
+         workspace.Dispose();
+      }
+   }
+
+   /// <summary>
    /// X is held through IIn of an array of a type parameter, so X's type argument needs the array type to convert to
    /// the type argument of its IIn. See ReferenceSearch.UnifyInArray, and ReferenceSearch.Substitute for the array in
    /// Nested's IEnumerable.
@@ -3223,9 +3574,7 @@ public static class Uses
             ("Jagged", 27, ["KObjects", "KArray", "KJagged", "KList", "KNested"]),
             ("Rank2", 28, ["KRank2", "KArray", "KList"]),
 
-            // Known difference dotlens-1f53, KJagged, KNested and KNestedOther: Y never gets a type argument, so its in
-            // conversion from object[] or Base[] holds, see ReferenceSearch.Resolve. No type argument for Y both derives
-            // from Base and converts to an array.
+            // KJagged, KNested and KNestedOther are accepted over-reports of the permissive rule, see ReferenceSearch.Resolve.
             ("Other", 29, ["KSelf", "KOther", "KObjects", "KArray", "KEnumSelf", "KEnumOther", "KSubs", "KList", "KJagged", "KNested", "KNestedOther"]),
             ("Nested", 30, ["KNested"]),
          };
