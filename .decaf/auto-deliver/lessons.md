@@ -188,3 +188,8 @@
 - Each fix round in the constraint checks opened a gap one rule over (Nullable<T> interfaces, then the class+new() bound, then the Enum route). When a fix adds or removes a candidate type argument, brief the full list of reference types a value can box or convert to (object, ValueType, Enum, interfaces, Nullable<T>) and check each against every constraint kind.
 - Reading the final diff after an approving review still paid: a call site that skipped a new parameter looked like a regression. It turned out unreachable, but the permissive null default it exposed was worth removing. Default new optional "unknown" parameters to the strict side, or make them required.
 - A nib's "what to build" can be too narrow for its own acceptance (b2a5's filter covered only interface members, its named case bound a class member); expect the implementer to widen, and record the widening as a confirm question.
+
+## Inserted-call targets, round 2 — awel, 39sl, pflh (2026-11-23)
+- A reviewer's "pre-existing" tag is relative to the fix round, not to main: the Substitute gap was set aside as pre-existing though Substitute was new in the change. Check `git show <base>:file` before accepting the tag.
+- Widening a shared predicate (ContainsTypeParameter) changed an early return two callers away; when a fix widens a helper, list its callers' early returns that key on it and test each.
+- Filing follow-ups with "[Unverified] reproduce first" paid off: half of 39sl was a wrong premise the compiler settled in one probe.

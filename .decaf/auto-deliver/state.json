@@ -2,11 +2,11 @@
   "plan": "dotlens-nh23",
   "tracker": "nibs",
   "integration_branch": "deliver/dotlens-nh23",
-  "current_phase": null,
-  "step": "SELECT",
+  "current_phase": "dotlens-zk42",
+  "step": "EXECUTE",
   "review_spec": "bugs",
-  "note": "Run 4 (2026-11-23). Done: y8oe+b2a5 e1e154e (follow-ups awel, 39sl, pflh placed before 7o4b). Next groups: [awel+39sl+pflh] inserted-call targets round 2, [7o4b] perf, [bhjj+djym] find_callers/outgoing parity, [lsix] call graph.",
+  "note": "Run 4 (2026-11-23). Done: y8oe+b2a5 e1e154e; awel+39sl+pflh 4e0dbbe. Follow-ups zk42, cyxr (unverified, before 7o4b). Now: [zk42+cyxr] reproduce-first. Then [7o4b] perf, [bhjj+djym] parity, [lsix] call graph.",
   "exit": "",
   "started_at": "2026-11-23T07:37:52.072Z",
-  "updated_at": "2026-11-23T08:53:13.267Z"
+  "updated_at": "2026-11-23T09:42:07.102Z"
 }
