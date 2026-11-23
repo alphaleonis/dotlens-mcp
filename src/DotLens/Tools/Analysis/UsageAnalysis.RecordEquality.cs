@@ -25,7 +25,7 @@ internal sealed partial class UsageAnalysis
    /// RuntimeEqualityTests pins, see <see cref="SiteIndex.EqualityHolders"/>.
    /// </para>
    /// </remarks>
-   private async Task<IReadOnlyList<ISymbol?>> GetEqualityReferrersAsync(ISymbol symbol, CancellationToken cancellationToken)
+   internal async Task<IReadOnlyList<ISymbol?>> GetEqualityReferrersAsync(ISymbol symbol, CancellationToken cancellationToken)
    {
       if (symbol.ContainingType is not { } declaring
          || !(declaring.IsRecord || IsComparedByFields(declaring))
@@ -108,11 +108,14 @@ internal sealed partial class UsageAnalysis
                && SymbolEqualityComparer.Default.Equals(other.Type.OriginalDefinition, record.OriginalDefinition))));
 
    /// <summary>
-   /// Returns whether the type is a struct in source, not a record, that inherits Equals from ValueType, which compares
-   /// and hashes every instance field and so runs the equality of each field's value.
+   /// Returns whether the type is a struct in source, not a record or ref struct, that inherits Equals from ValueType,
+   /// which compares and hashes every instance field and so runs the equality of each field's value.
    /// </summary>
+   /// <remarks>
+   /// ValueType.Equals and GetHashCode run on a boxed value, and a ref struct cannot be boxed, so they never run on one.
+   /// </remarks>
    private static bool IsComparedByFields(INamedTypeSymbol type) =>
-      type is { TypeKind: TypeKind.Struct, IsRecord: false, DeclaringSyntaxReferences.IsEmpty: false } && !OverridesObjectEquals(type);
+      type is { TypeKind: TypeKind.Struct, IsRecord: false, IsRefLikeType: false, DeclaringSyntaxReferences.IsEmpty: false } && !OverridesObjectEquals(type);
 
    private static bool OverridesObjectEquals(INamedTypeSymbol type) =>
       type.GetMembers(WellKnownMemberNames.ObjectEquals).OfType<IMethodSymbol>()

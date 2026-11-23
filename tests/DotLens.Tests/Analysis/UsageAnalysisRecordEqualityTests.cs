@@ -257,6 +257,110 @@ public class UsageAnalysisRecordEqualityTests
       Assert.Equal(expected, loose);
    }
 
+   // Nothing creates the internal types, as when reflection creates them. Only DeadRef's own Equals reads Compared, and
+   // no code reads Hidden.
+   private const string RefStructCompared = """
+      using System;
+      using System.Collections.Generic;
+
+      public interface IFoo { }
+
+      internal ref struct DeadRef : IFoo, IEquatable<DeadRef>
+      {
+         public int Compared;
+         public int Hidden;
+         public bool Equals(DeadRef other) => Compared == other.Compared;
+      }
+
+      internal struct DeadStruct : IFoo
+      {
+         public int Hidden;
+      }
+
+      internal record struct DeadRecordStruct(int Hidden) : IFoo;
+
+      public static class Live
+      {
+         {{run}}
+      }
+      """;
+
+   /// <summary>
+   /// Live.Run compares or hashes a value that a struct or record struct can be, but a ref struct cannot. See
+   /// UsageAnalysis.IsComparedByFields.
+   /// </summary>
+   [Theory]
+   [InlineData("public static bool Run(object a, object b) => a.Equals(b);", "Live.Run(object, object)")]
+   [InlineData("public static bool Run(IFoo a, IFoo b) => a.Equals(b);", "Live.Run(IFoo, IFoo)")]
+   [InlineData("public static int Run(ValueType v) => v.GetHashCode();", "Live.Run(System.ValueType)")]
+   [InlineData("public static int Run<T>(T a) where T : IFoo => a.GetHashCode();", "Live.Run<T>(T)")]
+   [InlineData("public static bool Run(List<object> values, object o) => values.Contains(o);", "Live.Run(System.Collections.Generic.List<object>, object)")]
+   [InlineData("public static bool Run(dynamic a) => a.Equals(null);", "Live.Run(dynamic)")]
+   public async Task GetEqualityReferrers_FieldOfStructComparedThroughAHolderType_ListsTheSiteForAllButARefStruct(string run, string site)
+   {
+      var source = RefStructCompared.Replace("{{run}}", run);
+
+      var refStruct = await UsageAnalysisSource.GetEqualityReferrersAsync(source, "DeadRef", "Hidden");
+      var plainStruct = await UsageAnalysisSource.GetEqualityReferrersAsync(source, "DeadStruct", "Hidden");
+      var recordStruct = await UsageAnalysisSource.GetEqualityReferrersAsync(source, "DeadRecordStruct", "Hidden");
+
+      Assert.Empty(refStruct);
+      Assert.Equal([site], plainStruct.Distinct());
+      Assert.Equal([site], recordStruct.Distinct());
+   }
+
+   /// <summary>
+   /// Acceptance checks of find_unused_code for the fields of a ref struct. A ref struct cannot be boxed, so
+   /// ValueType.Equals never reads its fields, and only its own Equals reads Compared.
+   /// </summary>
+   [Theory]
+   [InlineData("public static bool Run(object a, object b) => a.Equals(b);", "Hidden", false)]
+   [InlineData("public static bool Run(IFoo a, IFoo b) => a.Equals(b);", "Hidden", false)]
+   [InlineData("public static int Run(ValueType v) => v.GetHashCode();", "Hidden", false)]
+   [InlineData("public static int Run<T>(T a) where T : IFoo => a.GetHashCode();", "Hidden", false)]
+   [InlineData("public static bool Run(List<object> values, object o) => values.Contains(o);", "Hidden", false)]
+   [InlineData("public static bool Run<T>(T a, T b) where T : IEquatable<T>, allows ref struct => a.Equals(b);", "Compared", true)]
+   [InlineData("public static bool Run<T>(T a, T b) where T : IEquatable<T>, allows ref struct => a.Equals(b);", "Hidden", false)]
+   [InlineData("public static bool Run<T>(T a, T b) where T : IEquatable<T> => a.Equals(b);", "Compared", false)]
+   [InlineData("public static bool Run() => Make().Equals(Make()); private static DeadRef Make() => default;", "Compared", true)]
+   [InlineData("public static bool Run() => Make().Equals(Make()); private static DeadRef Make() => default;", "Hidden", false)]
+   public async Task IsUsed_FieldOfRefStruct_CountsOnlyWhereItsOwnCodeReadsIt(string run, string memberName, bool expected)
+   {
+      var used = await UsageAnalysisSource.IsUsedAsync(RefStructCompared.Replace("{{run}}", run), "DeadRef", memberName);
+
+      Assert.Equal(expected, used);
+   }
+
+   /// <summary>
+   /// Live.Run compares a value that only a struct holding a HeldKey implements, so the comparison reaches HeldKey only
+   /// when that struct can be compared by its fields. See UsageAnalysis.IsComparedByFields.
+   /// </summary>
+   [Theory]
+   [InlineData("internal ref struct Holder : IHolder { public HeldKey Key; }", false)]
+   [InlineData("internal struct Holder : IHolder { public HeldKey Key; }", true)]
+   public async Task IsUsed_FieldOfRecordHeldByComparedStruct_CountsOnlyWhenTheStructIsNoRefStruct(string holder, bool expected)
+   {
+      var source = $$"""
+         public interface IHolder { }
+
+         internal sealed record HeldKey(string Text)
+         {
+            private readonly int _code = 1;
+         }
+
+         {{holder}}
+
+         public static class Live
+         {
+            public static bool Run(IHolder a, IHolder b) => a.Equals(b);
+         }
+         """;
+
+      var used = await UsageAnalysisSource.IsUsedAsync(source, "HeldKey", "_code");
+
+      Assert.Equal(expected, used);
+   }
+
    /// <summary>
    /// Reflection creates the record and the struct, and code keys a dictionary and a set of object with them.
    /// </summary>
