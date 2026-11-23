@@ -144,10 +144,10 @@ internal static class ReferenceSearch
    /// <remarks>
    /// A value's type is a class or struct that is not abstract: the receiver type itself, or a type that derives from it
    /// or implements it in a project that can refer to it, and for a type parameter, a type of its constraints that meets
-   /// them, see <see cref="MeetsConstraints"/>. An interface member dispatches through the type's implementation for each
-   /// construction of the interface that converts to the receiver's, and a virtual or abstract class member through the
-   /// type's nearest override. A call with no known receiver type can run every such member. Find-callers lists such a
-   /// call under more members: also those that the value's type overrides or does not inherit.
+   /// all of them, see <see cref="MeetsConstraints"/>. An interface member dispatches through the type's implementation
+   /// for each construction of the interface that converts to the receiver's, and a virtual or abstract class member
+   /// through the type's nearest override. A call with no known receiver type can run every such member. Find-callers
+   /// lists such a call under more members: also those that the value's type overrides or does not inherit.
    /// </remarks>
    internal static async Task<List<ISymbol>> FindInsertedCallTargetsAsync(
       ISymbol member,
@@ -235,7 +235,8 @@ internal static class ReferenceSearch
    /// <summary>
    /// Returns the classes and structs that are not abstract and whose values a value of <paramref name="receiver"/>
    /// can be: the type itself, the types that derive from it or implement it in the projects that can refer to it, see
-   /// <see cref="SearchProjectsAsync{T}"/>, and for a type parameter, the types of its constraints that meet them.
+   /// <see cref="SearchProjectsAsync{T}"/>, and for a type parameter, the types of its constraints that meet all of the
+   /// constraints.
    /// </summary>
    private static async Task<List<INamedTypeSymbol>> FindValueTypesAsync(
       ITypeSymbol receiver, Solution solution, CancellationToken cancellationToken, HashSet<ITypeParameterSymbol>? visited = null)
@@ -648,28 +649,119 @@ internal static class ReferenceSearch
    /// unmanaged and new() constraints, whether it allows a ref struct, and each constraint type. A type parameter as type
    /// meets any constraints.
    /// </summary>
+   /// <remarks>
+   /// For a constraint that is a type parameter, the type only needs a conversion to that parameter's type argument. So
+   /// of that parameter's constraints only its constraint types apply, through each type parameter among them. A
+   /// constraint type that only contains a type parameter, such as IComparable&lt;T&gt;, passes.
+   /// </remarks>
    private static bool MeetsConstraints(ITypeSymbol type, ITypeParameterSymbol parameter)
    {
       if (type is ITypeParameterSymbol)
          return true;
 
+      var isNullable = type.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T;
       if ((parameter.HasReferenceTypeConstraint && !type.IsReferenceType)
-         || (parameter.HasValueTypeConstraint && !type.IsValueType)
-         || (parameter.HasUnmanagedTypeConstraint && !CanBeUnmanaged(type))
+         || (parameter.HasValueTypeConstraint && (!type.IsValueType || isNullable))
+         || (parameter.HasUnmanagedTypeConstraint && (isNullable || !CanBeUnmanaged(type)))
          || (parameter.HasConstructorConstraint && !HasPublicParameterlessConstructor(type))
          || (type.IsRefLikeType && !parameter.AllowsRefLikeType))
          return false;
 
-      return parameter.ConstraintTypes.All(constraint => ContainsTypeParameter(constraint) || IsAssignableTo(type, constraint));
+      return MeetsConstraintTypes(type, parameter, new HashSet<ITypeParameterSymbol>(SymbolEqualityComparer.Default));
    }
 
-   // A struct with type parameters of its own or of a containing type can be unmanaged for some type arguments, so it passes.
-   private static bool CanBeUnmanaged(ITypeSymbol type) =>
-      type.IsUnmanagedType || (type.TypeKind == TypeKind.Struct && IsGenericDefinition(type));
-
-   private static bool IsGenericDefinition(ITypeSymbol type)
+   /// <summary>
+   /// Returns whether <paramref name="type"/> converts to each constraint type of <paramref name="parameter"/>, through
+   /// each type parameter among them, see <see cref="MeetsConstraints"/>.
+   /// </summary>
+   /// <param name="path">The type parameters whose constraints led to <paramref name="parameter"/>.</param>
+   private static bool MeetsConstraintTypes(ITypeSymbol type, ITypeParameterSymbol parameter, HashSet<ITypeParameterSymbol> path)
    {
-      for (var current = type as INamedTypeSymbol; current is not null; current = current.ContainingType)
+      // A constraint cycle is a compile error, and the search still runs on code with errors.
+      if (!path.Add(parameter))
+         return true;
+
+      var meets = parameter.ConstraintTypes.All(constraint => constraint is ITypeParameterSymbol bound
+         ? MeetsConstraintTypes(type, bound, path)
+         : ContainsTypeParameter(constraint) || IsAssignableTo(type, constraint));
+      path.Remove(parameter);
+      return meets;
+   }
+
+   /// <summary>
+   /// Returns whether <paramref name="type"/> is unmanaged for some type arguments of the type parameters it contains.
+   /// </summary>
+   private static bool CanBeUnmanaged(ITypeSymbol type) =>
+      CanBeUnmanaged(type, new HashSet<ITypeParameterSymbol>(SymbolEqualityComparer.Default));
+
+   /// <param name="path">The type parameters whose constraints led to <paramref name="type"/>.</param>
+   private static bool CanBeUnmanaged(ITypeSymbol type, HashSet<ITypeParameterSymbol> path) => type switch
+   {
+      ITypeParameterSymbol parameter => !parameter.HasReferenceTypeConstraint && CanBeStruct(parameter, path),
+      IPointerTypeSymbol or IFunctionPointerTypeSymbol or { TypeKind: TypeKind.Enum } => true,
+      INamedTypeSymbol { TypeKind: TypeKind.Struct } named when ContainsTypeParameterAtAnyLevel(named) => IsWitnessUnmanaged(named, path),
+      _ => type.IsUnmanagedType,
+   };
+
+   /// <summary>
+   /// Returns whether a struct can convert to each constraint type of <paramref name="parameter"/>, through each type
+   /// parameter among them, see <see cref="MeetsConstraints"/>.
+   /// </summary>
+   /// <param name="path">The type parameters whose constraints led to <paramref name="parameter"/>.</param>
+   private static bool CanBeStruct(ITypeParameterSymbol parameter, HashSet<ITypeParameterSymbol> path)
+   {
+      // A constraint cycle is a compile error, and the search still runs on code with errors.
+      if (!path.Add(parameter))
+         return true;
+
+      // A struct derives from no class but System.Enum and System.ValueType.
+      var canBe = parameter.ConstraintTypes.All(constraint => constraint is ITypeParameterSymbol bound
+         ? CanBeStruct(bound, path)
+         : constraint.TypeKind != TypeKind.Class || constraint.SpecialType is SpecialType.System_Enum or SpecialType.System_ValueType);
+      path.Remove(parameter);
+      return canBe;
+   }
+
+   /// <summary>
+   /// Returns whether the construction of <paramref name="type"/> that has int for each type argument that can be
+   /// unmanaged, and object for each other, is unmanaged.
+   /// </summary>
+   /// <remarks>
+   /// Each requirement that unmanaged puts on a type argument is that the argument is unmanaged, and a type argument
+   /// that is unmanaged never makes a type managed. So this construction is unmanaged exactly when some construction is.
+   /// </remarks>
+   private static bool IsWitnessUnmanaged(INamedTypeSymbol type, HashSet<ITypeParameterSymbol> path)
+   {
+      // Without the core library's types the search cannot decide, so the type passes.
+      var library = type.BaseType?.ContainingAssembly;
+      if (library?.GetTypeByMetadataName("System.Int32") is not { } unmanaged
+         || library.GetTypeByMetadataName("System.Object") is not { } managed)
+         return true;
+
+      var levels = new Stack<INamedTypeSymbol>();
+      for (var current = type; current is not null; current = current.ContainingType)
+         levels.Push(current);
+
+      INamedTypeSymbol? witness = null;
+      foreach (var level in levels)
+      {
+         var definition = witness is null
+            ? level.OriginalDefinition
+            : witness.GetTypeMembers(level.Name, level.Arity).FirstOrDefault(member => IsSameType(member.OriginalDefinition, level.OriginalDefinition));
+         if (definition is null)
+            return true;
+
+         witness = level.Arity == 0
+            ? definition
+            : definition.Construct([.. level.TypeArguments.Select(argument => CanBeUnmanaged(argument, path) ? unmanaged : managed)]);
+      }
+
+      return witness?.IsUnmanagedType ?? true;
+   }
+
+   private static bool ContainsTypeParameterAtAnyLevel(INamedTypeSymbol type)
+   {
+      for (var current = type; current is not null; current = current.ContainingType)
       {
          if (current.TypeArguments.Any(ContainsTypeParameter))
             return true;
