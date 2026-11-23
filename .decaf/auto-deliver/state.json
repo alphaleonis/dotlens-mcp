@@ -2,11 +2,11 @@
   "plan": "dotlens-nh23",
   "tracker": "nibs",
   "integration_branch": "deliver/dotlens-nh23",
-  "current_phase": "dotlens-dlik",
+  "current_phase": "dotlens-djym",
   "step": "EXECUTE",
   "review_spec": "bugs",
-  "note": "Run 4 (2026-11-23). Done: e1e154e, 4e0dbbe, 2ff39ff, c674a43, 79a6972, 246e041, 3300217, 4c9f5e2, 861e15f, 91007b9. Operator decision B: constraint rule frozen. Now: [dlik+21y3]. Then dotlens-djym, dotlens-lsix.",
+  "note": "Run 4 (2026-11-23). Done: e1e154e, 4e0dbbe, 2ff39ff, c674a43, 79a6972, 246e041, 3300217, 4c9f5e2, 861e15f, 91007b9, 4c0e50f. Operator decision B: constraint rule frozen. Now: djym. Then lsix, o275.",
   "exit": "",
   "started_at": "2026-11-23T07:37:52.072Z",
-  "updated_at": "2026-11-23T19:13:41.770Z"
+  "updated_at": "2026-11-23T19:45:50.377Z"
 }
