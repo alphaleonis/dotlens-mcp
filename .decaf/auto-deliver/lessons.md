@@ -207,3 +207,7 @@
 ## 9q1v, m7tm, chjd (2026-11-23)
 - Generated corpora reported 0 drops twice while the reviewer found drops in shapes the generator never produced (receiver declared inside the implementing generic type, tuple names). A differential check is only as good as its shape space; brief the generator's axes from the code's symbol-identity assumptions (same-symbol type parameters, tuple names, nullability annotations), not only from type-system features.
 - Implementer contexts passed 500k tokens across three fix rounds on this solver; for the next group in the same area, a fresh implementer with the scratchpad tooling is cheaper than resuming.
+
+## hbf5, f051 (2026-11-23)
+- After the operator froze the rule ("no drops vs main, no order dependence, over-reports accepted"), reviews stopped re-litigating over-reports and every finding was a real drop or order split; stating the acceptance rule in each review brief kept the loop convergent.
+- dynamic/object, nint/IntPtr and tuple names are the identity-conversion cases a symbol comparison misses; any rewrite of a type-equality helper needs all three in its tests.

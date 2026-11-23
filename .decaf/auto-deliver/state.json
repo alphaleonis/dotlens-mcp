@@ -2,11 +2,11 @@
   "plan": "dotlens-nh23",
   "tracker": "nibs",
   "integration_branch": "deliver/dotlens-nh23",
-  "current_phase": "dotlens-hbf5",
+  "current_phase": "dotlens-clef",
   "step": "EXECUTE",
   "review_spec": "bugs",
-  "note": "Run 4 (2026-11-23). Done: e1e154e, 4e0dbbe, 2ff39ff, c674a43, 79a6972. KNOWN REGRESSION vs main until dotlens-hbf5 closes (do not merge before). Now: [hbf5+f051+kogc]. Then 1f53, clef, 7o4b, [bhjj+djym], lsix. Open decision in phases/dotlens-zk42/reflection.md on exactness.",
+  "note": "Run 4 (2026-11-23). Done: e1e154e, 4e0dbbe, 2ff39ff, c674a43, 79a6972, 246e041. No known regression vs main. Operator decision B: constraint rule frozen; kogc, 1f53 scrapped. Now: clef. Then 7o4b, [bhjj+djym], lsix.",
   "exit": "",
   "started_at": "2026-11-23T07:37:52.072Z",
-  "updated_at": "2026-11-23T15:55:05.201Z"
+  "updated_at": "2026-11-23T17:34:15.575Z"
 }

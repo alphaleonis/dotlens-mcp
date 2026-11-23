@@ -12,9 +12,10 @@ Commit 2ff39ff. Reviews: bugs (1 High — exact bindings dropped variance/array-
 
 - The branch carries a known regression against main (dotlens-eg88) between this commit and the next lap's fix; the integration branch must not merge before eg88 closes.
 
-## Open questions
+## Decisions
 
 ### Keep chasing exact constraint checks, or settle for a permissive rule?
+- **Resolved 2026-11-23 by the operator: B.** dotlens-hbf5 and dotlens-f051 (regressions and order dependence) are fixed. dotlens-kogc and dotlens-1f53 are scrapped as accepted over-reports, and the tool descriptions state the limitation.
 - **Kind:** decision
 - **From:** dotlens-y8oe, dotlens-awel, dotlens-39sl, dotlens-zk42 and their follow-ups; `ReferenceSearch.MeetsConstraints`, `Resolve`, `MatchesArgument`
 - **What happened:** Making the inserted-call target search list *exactly* the types the compiler accepts for type-parameter receivers has taken three groups today. Every group needed three review rounds, nearly every round found a regression in the previous fix (Nullable<T> interfaces, the Enum route, nested containing types, variance, arrays, constraint order, an overflow hang), and each group filed more follow-ups. The code is now a small constraint solver with candidate caps and a permissive fallback. The cases it settles are rare in real code (multi-level type-parameter bounds, variance across chains); the cost is complexity and regression risk in a helper that find_callers, find_references, get_outgoing_calls, analyze_method and find_unused_code share.
