@@ -2,11 +2,11 @@
   "plan": "dotlens-nh23",
   "tracker": "nibs",
   "integration_branch": "deliver/dotlens-nh23",
-  "current_phase": "dotlens-0mb5",
+  "current_phase": "dotlens-dlik",
   "step": "EXECUTE",
   "review_spec": "bugs",
-  "note": "Run 4 (2026-11-23). Done: e1e154e, 4e0dbbe, 2ff39ff, c674a43, 79a6972, 246e041. No known regression vs main. Operator decision B: constraint rule frozen; kogc, 1f53 scrapped. clef 3300217. wrko 4c9f5e2. 7o4b 861e15f. Now: [0mb5+bhjj]. Then djym, lsix., ",
+  "note": "Run 4 (2026-11-23). Done: e1e154e, 4e0dbbe, 2ff39ff, c674a43, 79a6972, 246e041, 3300217, 4c9f5e2, 861e15f, 91007b9. Operator decision B: constraint rule frozen. Now: [dlik+21y3]. Then dotlens-djym, dotlens-lsix.",
   "exit": "",
   "started_at": "2026-11-23T07:37:52.072Z",
-  "updated_at": "2026-11-23T18:48:22.544Z"
+  "updated_at": "2026-11-23T19:13:41.770Z"
 }
