@@ -2494,11 +2494,11 @@ public static class Uses
          var type = compilation.GetTypeByMetadataName("KK") ?? throw new InvalidOperationException("The code declares KK");
          var slow = Assert.Single(compilation.GetTypeByMetadataName("Uses")?.GetMembers("Slow").OfType<IMethodSymbol>() ?? []);
          using var cancellation = new CancellationTokenSource();
-         var held = ReferenceSearch.IsAssignableTo(type, slow.TypeParameters[0], cancellation.Token);
+         var held = ReferenceSearch.IsAssignableTo(type, slow.TypeParameters[0], compilation, cancellation.Token);
          await cancellation.CancelAsync();
 
          Assert.True(held);
-         Assert.Throws<OperationCanceledException>(() => ReferenceSearch.IsAssignableTo(type, slow.TypeParameters[0], cancellation.Token));
+         Assert.Throws<OperationCanceledException>(() => ReferenceSearch.IsAssignableTo(type, slow.TypeParameters[0], compilation, cancellation.Token));
       }
       finally
       {
@@ -2771,10 +2771,7 @@ public static class Uses
             ("RefCursor.Dispose", "AllowsRef"), ("RefCursor.Dispose", "LoopAllowsRef"), ("RefCursor.Dispose", "LoopItself"),
             ("RefWait.GetAwaiter", "WaitItself"),
          ];
-
-         // Known difference, dotlens-9q1v: find_callers lists the explicit call through IDisposable, which holds no ref struct.
-         (string Member, string Caller)[] knownDifferences = [("RefRes.Dispose", "ExplicitInterface"), ("RefCursor.Dispose", "ExplicitInterface")];
-         Assert.Equivalent(reachingCallers.Concat(knownDifferences), callers, strict: true);
+         Assert.Equivalent(reachingCallers, callers, strict: true);
          Assert.Equivalent(
             new[]
             {
@@ -2785,6 +2782,462 @@ public static class Uses
             },
             references.Where(reference => reference.IsImplicit).Select(reference => (reference.Member, reference.Line)),
             strict: true);
+      }
+      finally
+      {
+         workspace.Dispose();
+      }
+   }
+
+   /// <summary>
+   /// Each call names the member it calls on a receiver of an interface, object, class or type parameter type, or of
+   /// the ref struct itself. A type parameter that allows ref structs has no object members to call, so only a receiver
+   /// of its own type reaches RefRes.ToString. See ReferenceSearch.CanHoldRefStruct.
+   /// </summary>
+   [Fact]
+   public async Task OutgoingCallsAndFindCallers_ExplicitCallsOnARefStructsInterfaces_ReachOnlyTheReceiversThatCanHoldARefStruct()
+   {
+      var code = """
+using System;
+using System.Collections.Generic;
+
+public ref struct RefRes : IDisposable { public void Dispose() { } public override string ToString() => ""; }
+public ref struct RefList : IReadOnlyList<int>
+{
+    public int this[int index] => 0;
+    public int Count => 0;
+    public IEnumerator<int> GetEnumerator() => null;
+    System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => null;
+}
+
+public static class Uses
+{
+    public static void ViaInterface(IDisposable value) { value.Dispose(); }
+    public static void ViaConditional(IDisposable value) { value?.Dispose(); }
+    public static void ViaObject(object value) { value.ToString(); }
+    public static void ViaValueType(ValueType value) { value.ToString(); }
+    public static void ViaNoRef<T>(T value) where T : IDisposable { value.Dispose(); }
+    public static void ViaAllowsRef<T>(T value) where T : IDisposable, allows ref struct { value.Dispose(); }
+    public static void ViaItself(RefRes value) { value.Dispose(); value.ToString(); }
+    public static int ViaList(IReadOnlyList<int> values) => values[0] + values.Count;
+    public static int? ViaListBinding(IReadOnlyList<int> values) => values?[0];
+    public static int ViaListAllowsRef<T>(T values) where T : IReadOnlyList<int>, allows ref struct => values[0] + values.Count;
+    public static int ViaListItself(RefList values) => values[0] + values.Count;
+}
+""";
+      var (workspace, document) = TestHelpers.CreateWorkspaceWithCode(code);
+      try
+      {
+         var solution = workspace.CurrentSolution;
+         var compilation = await document.Project.GetCompilationAsync(CT) ?? throw new InvalidOperationException("The project compiles");
+         Assert.Empty(compilation.GetDiagnostics(CT).Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error));
+         var uses = compilation.GetTypeByMetadataName("Uses") ?? throw new InvalidOperationException("The code declares Uses");
+         var outgoing = new List<(string Method, string Callee, int Line)>();
+         foreach (var method in uses.GetMembers().OfType<IMethodSymbol>().Where(method => method.MethodKind == MethodKind.Ordinary))
+         {
+            outgoing.AddRange((await OutgoingCalls.FindAsync(method, solution, CT))
+               .Where(call => call.Callee.ContainingType.Name is "RefRes" or "RefList")
+               .Select(call => (method.Name, call.Callee.ToDisplayString(), Line(call.Location))));
+         }
+
+         var callers = new List<(string Member, string Caller)>();
+         var references = new List<(string Member, int Line, bool IsImplicit)>();
+         foreach (var (type, name) in new[] { ("RefRes", "Dispose"), ("RefRes", "ToString"), ("RefList", "this[]"), ("RefList", "Count") })
+         {
+            var member = Assert.Single(compilation.GetTypeByMetadataName(type)?.GetMembers(name) ?? []);
+            foreach (var caller in await ReferenceSearch.FindCallersAsync(member, solution, CT))
+               callers.Add(($"{type}.{name}", caller.CallingSymbol?.Name ?? ""));
+            foreach (var reference in await ReferenceSearch.FindReferencesAsync(member, solution, CT))
+               references.Add(($"{type}.{name}", Line(reference.Location), reference.IsImplicit));
+         }
+
+         Assert.Equivalent(
+            new[]
+            {
+               ("ViaItself", "RefRes.Dispose()", 21), ("ViaItself", "RefRes.ToString()", 21),
+               ("ViaListItself", "RefList.this[int]", 25), ("ViaListItself", "RefList.Count", 25),
+            },
+            outgoing,
+            strict: true);
+         Assert.Equivalent(
+            new[]
+            {
+               ("RefRes.Dispose", "ViaAllowsRef"), ("RefRes.Dispose", "ViaItself"),
+               ("RefRes.ToString", "ViaItself"),
+               ("RefList.this[]", "ViaListAllowsRef"), ("RefList.this[]", "ViaListItself"),
+               ("RefList.Count", "ViaListAllowsRef"), ("RefList.Count", "ViaListItself"),
+            },
+            callers,
+            strict: true);
+         Assert.Equivalent(
+            new[]
+            {
+               ("RefRes.Dispose", 20, false), ("RefRes.Dispose", 21, false),
+               ("RefRes.ToString", 21, false),
+               ("RefList.this[]", 24, false), ("RefList.this[]", 25, false),
+               ("RefList.Count", 24, false), ("RefList.Count", 25, false),
+            },
+            references,
+            strict: true);
+      }
+      finally
+      {
+         workspace.Dispose();
+      }
+   }
+
+   /// <summary>
+   /// Each use reads, writes, initializes or subscribes to a member of a ref struct, on the ref struct itself, through a
+   /// type parameter that allows ref structs, or through IFoo, which holds no ref struct. Each accessor is searched
+   /// alone. See ReferenceSearch.CanHoldRefStruct.
+   /// </summary>
+   [Fact]
+   public async Task FindCallersAndFindReferences_AccessorsOfARefStruct_ListOnlyTheReceiversThatCanHoldARefStruct()
+   {
+      var code = """
+using System;
+
+public interface IFoo { int Prop { get; set; } int this[int i] { get; set; } event Action E; }
+public interface IInit { int Init { get; init; } }
+public ref struct R : IFoo, IInit
+{
+    public int Prop { get => 0; set { } }
+    public int Init { get => 0; init { } }
+    public int this[int i] { get => 0; set { } }
+    public event Action E { add { } remove { } }
+}
+
+public static class Uses
+{
+    public static int SelfGet(R r) => r.Prop;
+    public static void SelfSet(R r) { r.Prop = 1; }
+    public static void SelfCompound(R r) { r.Prop += 1; }
+    public static void SelfInc(R r) { r.Prop++; }
+    public static R SelfObjectInit() => new R { Prop = 3, Init = 4 };
+    public static R SelfWith(R r) => r with { Prop = 5 };
+    public static int SelfIdxGet(R r) => r[0];
+    public static void SelfIdxSet(R r) { r[0] = 1; r[1] += 2; r[2]++; }
+    public static void SelfEvent(R r, Action a) { r.E += a; r.E -= a; }
+    public static int AllowsGet<T>(T t) where T : IFoo, allows ref struct => t.Prop;
+    public static void AllowsSet<T>(T t) where T : IFoo, allows ref struct { t.Prop = 1; t.Prop += 2; t.Prop++; }
+    public static void AllowsIdx<T>(T t) where T : IFoo, allows ref struct { t[0] = t[1]; t[2]++; }
+    public static void AllowsEvent<T>(T t, Action a) where T : IFoo, allows ref struct { t.E += a; t.E -= a; }
+    public static T AllowsInit<T>() where T : IInit, new(), allows ref struct => new T { Init = 1 };
+    public static int IfGet(IFoo f) => f.Prop;
+    public static void IfSet(IFoo f) { f.Prop = 1; f.Prop += 2; f.Prop++; }
+    public static void IfIdx(IFoo f) { f[0] = f[1]; f[2]++; }
+    public static void IfEvent(IFoo f, Action a) { f.E += a; f.E -= a; }
+    public static IInit IfInit(IInit i) => i;
+    public static int NoRefGet<T>(T t) where T : IFoo => t.Prop;
+    public static void NoRefSet<T>(T t) where T : IFoo { t.Prop = 1; t[0] = 2; }
+}
+""";
+      var (workspace, document) = TestHelpers.CreateWorkspaceWithCode(code);
+      try
+      {
+         var solution = workspace.CurrentSolution;
+         var compilation = await document.Project.GetCompilationAsync(CT) ?? throw new InvalidOperationException("The project compiles");
+         Assert.Empty(compilation.GetDiagnostics(CT).Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error));
+         var callers = new List<(string Member, string Caller)>();
+         var references = new List<(string Member, int Line, int Column)>();
+         foreach (var (type, name) in new[]
+         {
+            ("R", "Prop"), ("R", "get_Prop"), ("R", "set_Prop"), ("R", "set_Init"), ("R", "this[]"), ("R", "get_Item"), ("R", "set_Item"),
+            ("R", "E"), ("IFoo", "set_Prop"), ("IFoo", "E"),
+         })
+         {
+            var member = Assert.Single(compilation.GetTypeByMetadataName(type)?.GetMembers(name) ?? []);
+            foreach (var caller in await ReferenceSearch.FindCallersAsync(member, solution, CT))
+               callers.Add(($"{type}.{name}", caller.CallingSymbol?.Name ?? ""));
+            foreach (var reference in await ReferenceSearch.FindReferencesAsync(member, solution, CT))
+               references.Add(($"{type}.{name}", Line(reference.Location), Column(reference.Location)));
+         }
+
+         string[] propertySetters = ["AllowsSet", "SelfCompound", "SelfInc", "SelfObjectInit", "SelfSet", "SelfWith"];
+         (string Member, string[] Callers)[] expected =
+         [
+            ("R.Prop", ["AllowsGet", .. propertySetters, "SelfGet"]),
+            ("R.get_Prop", ["AllowsGet", "AllowsSet", "SelfCompound", "SelfGet", "SelfInc"]),
+            ("R.set_Prop", propertySetters),
+            ("R.set_Init", ["AllowsInit", "SelfObjectInit"]),
+            ("R.this[]", ["AllowsIdx", "SelfIdxGet", "SelfIdxSet"]),
+            ("R.get_Item", ["AllowsIdx", "SelfIdxGet", "SelfIdxSet"]),
+            ("R.set_Item", ["AllowsIdx", "SelfIdxSet"]),
+            ("R.E", ["AllowsEvent", "SelfEvent"]),
+            ("IFoo.set_Prop", [.. propertySetters, "IfSet", "NoRefSet"]),
+            ("IFoo.E", ["AllowsEvent", "IfEvent", "SelfEvent"]),
+         ];
+         (int Line, int Column)[] propertySites = [(15, 41), (16, 41), (17, 46), (18, 41), (19, 49), (20, 47), (24, 80), (25, 80), (25, 92), (25, 105)];
+         (int Line, int Column)[] eventSites = [(23, 53), (23, 63), (27, 92), (27, 102)];
+
+         Assert.Equivalent(expected.SelectMany(member => member.Callers.Select(caller => (member.Member, caller))), callers.Distinct(), strict: true);
+         Assert.Equivalent(
+            propertySites.Select(site => ("R.set_Prop", site.Line, site.Column)).Concat(eventSites.Select(site => ("R.E", site.Line, site.Column))),
+            references.Where(reference => reference.Member is "R.set_Prop" or "R.E"),
+            strict: true);
+      }
+      finally
+      {
+         workspace.Dispose();
+      }
+   }
+
+   /// <summary>
+   /// R implements P and the indexer for IG, which only gets them, IS, which only sets them, and IRW, which does both.
+   /// Find-references cascades from each accessor to all of them, and only the receivers that can hold a ref struct
+   /// keep a use of another interface's member. See ReferenceSearch.CanHoldRefStruct.
+   /// </summary>
+   [Fact]
+   public async Task FindCallersAndFindReferences_RefStructMembersOfGetOnlySetOnlyAndReadWriteInterfaces_ListOnlyTheReceiversThatCanHoldARefStruct()
+   {
+      var code = """
+using System;
+
+public interface IG { int P { get; } int this[int i] { get; } }
+public interface IS { int P { set; } int this[int i] { set; } }
+public interface IRW { int P { get; set; } int this[int i] { get; set; } }
+public ref struct R : IG, IS, IRW
+{
+    public int P { get => 0; set { } }
+    public int this[int i] { get => 0; set { } }
+}
+
+public static class Uses
+{
+    public static int SelfRead(R r) => r.P + r[0];
+    public static void SelfWrite(R r) { r.P = 1; r[0] = 1; }
+    public static int GAllows<T>(T t) where T : IG, allows ref struct => t.P + t[0];
+    public static void SAllows<T>(T t) where T : IS, allows ref struct { t.P = 1; t[0] = 1; }
+    public static void RwAllows<T>(T t) where T : IRW, allows ref struct { t.P = t.P; t[0] = t[1]; t.P++; t[2] += 1; }
+    public static int GIface(IG g) => g.P + g[0];
+    public static void SIface(IS s) { s.P = 1; s[0] = 1; }
+    public static void RwIface(IRW rw) { rw.P = rw.P; rw[0] = rw[1]; }
+    public static int GNoRef<T>(T t) where T : IG => t.P + t[0];
+}
+""";
+      var (workspace, document) = TestHelpers.CreateWorkspaceWithCode(code);
+      try
+      {
+         var solution = workspace.CurrentSolution;
+         var compilation = await document.Project.GetCompilationAsync(CT) ?? throw new InvalidOperationException("The project compiles");
+         Assert.Empty(compilation.GetDiagnostics(CT).Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error));
+         var callers = new List<(string Member, string Caller)>();
+         var references = new List<(string Member, int Line, int Column)>();
+         foreach (var (type, name) in new[] { ("R", "get_P"), ("R", "set_P"), ("R", "get_Item"), ("R", "set_Item"), ("IG", "P"), ("IS", "P"), ("IG", "this[]") })
+         {
+            var member = Assert.Single(compilation.GetTypeByMetadataName(type)?.GetMembers(name) ?? []);
+            foreach (var caller in await ReferenceSearch.FindCallersAsync(member, solution, CT))
+               callers.Add(($"{type}.{name}", caller.CallingSymbol?.Name ?? ""));
+            foreach (var reference in await ReferenceSearch.FindReferencesAsync(member, solution, CT))
+               references.Add(($"{type}.{name}", Line(reference.Location), Column(reference.Location)));
+         }
+
+         (string Member, string[] Callers)[] expectedCallers =
+         [
+            ("R.get_P", ["GAllows", "RwAllows", "SelfRead"]),
+            ("R.set_P", ["RwAllows", "SAllows", "SelfWrite"]),
+            ("R.get_Item", ["GAllows", "RwAllows", "SelfRead"]),
+            ("R.set_Item", ["RwAllows", "SAllows", "SelfWrite"]),
+            ("IG.P", ["GAllows", "GIface", "GNoRef", "SelfRead", "SelfWrite"]),
+            ("IS.P", ["SAllows", "SIface", "SelfRead", "SelfWrite"]),
+            ("IG.this[]", ["GAllows", "GIface", "GNoRef", "SelfRead", "SelfWrite"]),
+         ];
+         (int Line, int Column)[] propertySites = [(14, 42), (15, 43), (16, 76), (17, 76), (18, 78), (18, 84), (18, 102)];
+         (int Line, int Column)[] indexerSites = [(14, 47), (15, 51), (16, 81), (17, 84), (18, 88), (18, 95), (18, 108)];
+         (string Member, (int Line, int Column)[] Sites)[] expectedReferences =
+         [
+            ("R.get_P", propertySites),
+            ("R.set_P", propertySites),
+            ("R.get_Item", indexerSites),
+            ("R.set_Item", indexerSites),
+            ("IG.P", [.. propertySites, (19, 41), (22, 56)]),
+            ("IS.P", [.. propertySites, (20, 41)]),
+            ("IG.this[]", [.. indexerSites, (19, 46), (22, 61)]),
+         ];
+
+         Assert.Equivalent(expectedCallers.SelectMany(member => member.Callers.Select(caller => (member.Member, caller))), callers.Distinct(), strict: true);
+         Assert.Equivalent(expectedReferences.SelectMany(member => member.Sites.Select(site => (member.Member, site.Line, site.Column))), references, strict: true);
+      }
+      finally
+      {
+         workspace.Dispose();
+      }
+   }
+
+   /// <summary>
+   /// Each receiver repeats a type parameter or uses it inside another type argument, so a construction compiles
+   /// only when one type argument fits every place of the parameter. InSame's T is Base for IMarks, a type argument
+   /// that converts to IMark without being it. The Impl types fit Same with int for U, except ImplBad, whose
+   /// List&amp;lt;U&amp;gt; is no string. D4 and A4 differ four type arguments deep. In Same, OccL and OccR need U to hold
+   /// itself and SV needs one type argument for a struct and a class, while in Listed only OccL needs U to hold itself.
+   /// M3 needs U to be int and string in Same3. MixArr's U sits in a contravariant position, so object fits it. See
+   /// ReferenceSearch.AssignTo and ReferenceSearch.Equate.
+   /// </summary>
+   [Fact]
+   public async Task OutgoingCallsAndFindCallers_ReceiverThatRepeatsATypeParameter_ReachOnlyTheTypesOfAConstructionThatCompiles()
+   {
+      var code = """
+using System;
+using System.Collections.Generic;
+
+public interface IMark { }
+public class Base : IMark { }
+public sealed class Sub : Base { }
+public struct Val : IMark { }
+public interface IPair<A, B> : IDisposable { }
+public interface IOutPair<out A, out B> : IDisposable { }
+public sealed class PIntInt : IPair<int, int> { public void Dispose() { } }
+public sealed class PIntStr : IPair<int, string> { public void Dispose() { } }
+public sealed class PIntListInt : IPair<int, List<int>> { public void Dispose() { } }
+public sealed class PIntListStr : IPair<int, List<string>> { public void Dispose() { } }
+public sealed class OSubBase : IOutPair<Sub, Base> { public void Dispose() { } }
+public sealed class OSubVal : IOutPair<Sub, Val> { public void Dispose() { } }
+public interface IInPair<in A, in B> : IDisposable { }
+public interface IMixPair<A, in B> : IDisposable { }
+public sealed class IMarks : IInPair<IMark, IMark> { public void Dispose() { } }
+public sealed class MSubBase : IMixPair<Sub, Base> { public void Dispose() { } }
+public sealed class MBaseSub : IMixPair<Base, Sub> { public void Dispose() { } }
+public class Outer<A> { public interface INested { } }
+public sealed class ImplL<U> : IPair<List<U>, List<int>> { public void Dispose() { } }
+public sealed class ImplA<U> : IPair<U[], int[]> { public void Dispose() { } }
+public sealed class ImplN<U> : IPair<U, int> { public void Dispose() { } }
+public sealed class ImplC<U> : IPair<Outer<U>.INested, Outer<int>.INested> { public void Dispose() { } }
+public sealed class ImplBad<U> : IPair<List<U>, string> { public void Dispose() { } }
+public interface IPair3<A, B, C> : IDisposable { }
+public sealed class D4 : IPair<List<List<List<List<int>>>>, List<List<List<List<string>>>>> { public void Dispose() { } }
+public sealed class A4 : IPair<int[][][][], string[][][][]> { public void Dispose() { } }
+public sealed class OccL<U> : IPair<List<U>, U> { public void Dispose() { } }
+public sealed class OccR<U> : IPair<U, List<U>> { public void Dispose() { } }
+public sealed class SV<U, V> : IPair<List<U>, List<V>> where U : struct where V : class { public void Dispose() { } }
+public sealed class SV2<U, V> : IPair<List<U>, List<V>> { public void Dispose() { } }
+public sealed class M3<U> : IPair3<List<U>, List<int>, U> { public void Dispose() { } }
+public sealed class MixArr<U> : IMixPair<List<U[]>, U> { public void Dispose() { } }
+public interface IBox<A> { }
+
+public static class Uses
+{
+    public static void Same<T>(IPair<T, T> value) { using (value) { } }
+    public static void Listed<T>(IPair<T, List<T>> value) { using (value) { } }
+    public static void Two<T, U>(IPair<T, U> value) { using (value) { } }
+    public static void OutSame<T>(IOutPair<T, T> value) where T : IMark { using (value) { } }
+    public static void InSame<T>(IInPair<T, T> value) where T : new() { using (value) { } }
+    public static void MixSame<T>(IMixPair<T, T> value) { using (value) { } }
+    public static void Same3<T>(IPair3<T, T, string> value) { using (value) { } }
+    public static void Same3Int<T>(IPair3<T, T, int> value) { using (value) { } }
+    public static void MixBox<T>(IMixPair<List<T>, IBox<T>> value) { using (value) { } }
+}
+""";
+      var (workspace, document) = TestHelpers.CreateWorkspaceWithCode(code);
+      try
+      {
+         var solution = workspace.CurrentSolution;
+         var compilation = await document.Project.GetCompilationAsync(CT) ?? throw new InvalidOperationException("The project compiles");
+         Assert.Empty(compilation.GetDiagnostics(CT).Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error));
+         var reached = new (string Method, int Line, string[] Types)[]
+         {
+            ("Same", 40, ["PIntInt", "ImplL`1", "ImplA`1", "ImplN`1", "ImplC`1", "SV2`2"]),
+            ("Listed", 41, ["PIntListInt", "OccR`1", "SV`2", "SV2`2"]),
+            (
+               "Two",
+               42,
+               ["PIntInt", "PIntStr", "PIntListInt", "PIntListStr", "ImplL`1", "ImplA`1", "ImplN`1", "ImplC`1", "ImplBad`1", "D4", "A4", "OccL`1", "OccR`1", "SV`2", "SV2`2"]
+            ),
+            ("OutSame", 43, ["OSubBase"]),
+            ("InSame", 44, ["IMarks"]),
+            ("MixSame", 45, ["MSubBase", "MixArr`1"]),
+            ("Same3", 46, []),
+            ("Same3Int", 47, ["M3`1"]),
+            ("MixBox", 48, ["MixArr`1"]),
+         };
+         var listed = await ListInsertedCallsAsync(solution, document.Project, [.. reached.Select(method => ("Uses", method.Method))]);
+         var (callers, references) = await FindDisposeCallersAndReferencesAsync(
+            solution,
+            document.Project,
+            [
+               "PIntInt", "PIntStr", "PIntListInt", "PIntListStr", "OSubBase", "OSubVal", "IMarks", "MSubBase", "MBaseSub", "ImplL`1", "ImplA`1",
+               "ImplN`1", "ImplC`1", "ImplBad`1", "D4", "A4", "OccL`1", "OccR`1", "SV`2", "SV2`2", "M3`1", "MixArr`1",
+            ]);
+
+         Assert.Equivalent(
+            reached.SelectMany(method => method.Types.Select(type =>
+               (method.Method, $"{type.Replace("`1", "<U>", StringComparison.Ordinal).Replace("`2", "<U, V>", StringComparison.Ordinal)}.Dispose()", method.Line))),
+            listed,
+            strict: true);
+         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (type, method.Method))), callers, strict: true);
+         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (type, method.Line, true))), references, strict: true);
+      }
+      finally
+      {
+         workspace.Dispose();
+      }
+   }
+
+   /// <summary>
+   /// X is held through IIn of an array of a type parameter, so X's type argument needs the array type to convert to
+   /// the type argument of its IIn. See ReferenceSearch.UnifyInArray, and ReferenceSearch.Substitute for the array in
+   /// Nested's IEnumerable.
+   /// </summary>
+   [Fact]
+   public async Task OutgoingCallsAndFindCallers_ContravariantConstraintOverAnArray_ReachOnlyTheTypesOfAConstructionThatCompiles()
+   {
+      var code = """
+using System;
+using System.Collections;
+using System.Collections.Generic;
+
+public interface IIn<in A> { }
+public interface IBox<A> { }
+public class Base { }
+public sealed class Sub : Base { }
+public class KSelf : Base, IIn<Base[]>, IDisposable { public void Dispose() { } }
+public sealed class KOther : IIn<Base[]>, IDisposable { public void Dispose() { } }
+public sealed class KObjects : IIn<object[]>, IDisposable { public void Dispose() { } }
+public sealed class KArray : IIn<Array>, IDisposable { public void Dispose() { } }
+public class KEnumSelf : Base, IIn<IEnumerable<Base>>, IDisposable { public void Dispose() { } }
+public sealed class KEnumOther : IIn<IEnumerable<Base>>, IDisposable { public void Dispose() { } }
+public sealed class KBox : IIn<IBox<Base>>, IDisposable { public void Dispose() { } }
+public sealed class KJagged : IIn<object[][]>, IDisposable { public void Dispose() { } }
+public class KRank2 : Base, IIn<Base[,]>, IDisposable { public void Dispose() { } }
+public sealed class KSubs : IIn<Sub[]>, IDisposable { public void Dispose() { } }
+public sealed class KInts : IIn<int[]>, IDisposable { public void Dispose() { } }
+public sealed class KList : IIn<IList>, IDisposable { public void Dispose() { } }
+public class KNested : Base, IIn<IEnumerable<Base[]>>, IDisposable { public void Dispose() { } }
+public sealed class KNestedOther : IIn<IEnumerable<Base[]>>, IDisposable { public void Dispose() { } }
+
+public static class Uses
+{
+    public static void Self<X>(X value) where X : IIn<X[]>, IDisposable { using (value) { } }
+    public static void Jagged<X>(X value) where X : IIn<X[][]>, IDisposable { using (value) { } }
+    public static void Rank2<X>(X value) where X : IIn<X[,]>, IDisposable { using (value) { } }
+    public static void Other<X, Y>(X value) where X : IIn<Y[]>, IDisposable where Y : Base { using (value) { } }
+    public static void Nested<X>(X value) where X : IIn<IEnumerable<X[]>>, IDisposable { using (value) { } }
+}
+""";
+      var (workspace, document) = TestHelpers.CreateWorkspaceWithCode(code);
+      try
+      {
+         var solution = workspace.CurrentSolution;
+         var reached = new (string Method, int Line, string[] Types)[]
+         {
+            ("Self", 26, ["KSelf", "KObjects", "KArray", "KEnumSelf", "KList"]),
+            ("Jagged", 27, ["KObjects", "KArray", "KJagged", "KList", "KNested"]),
+            ("Rank2", 28, ["KRank2", "KArray", "KList"]),
+
+            // Known difference dotlens-1f53, KJagged, KNested and KNestedOther: Y never gets a type argument, so its in
+            // conversion from object[] or Base[] holds, see ReferenceSearch.Resolve. No type argument for Y both derives
+            // from Base and converts to an array.
+            ("Other", 29, ["KSelf", "KOther", "KObjects", "KArray", "KEnumSelf", "KEnumOther", "KSubs", "KList", "KJagged", "KNested", "KNestedOther"]),
+            ("Nested", 30, ["KNested"]),
+         };
+         var listed = await ListInsertedCallsAsync(solution, document.Project, [.. reached.Select(method => ("Uses", method.Method))]);
+         var (callers, references) = await FindDisposeCallersAndReferencesAsync(
+            solution,
+            document.Project,
+            ["KSelf", "KOther", "KObjects", "KArray", "KEnumSelf", "KEnumOther", "KBox", "KJagged", "KRank2", "KSubs", "KInts", "KList", "KNested", "KNestedOther"]);
+
+         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (method.Method, $"{type}.Dispose()", method.Line))), listed, strict: true);
+         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (type, method.Method))), callers, strict: true);
+         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (type, method.Line, true))), references, strict: true);
       }
       finally
       {
@@ -3308,7 +3761,7 @@ public static class Uses
 
          var free = Assert.Single(uses.GetMembers("Free").OfType<IMethodSymbol>());
          var dispose = Assert.Single(compilation.GetSpecialType(SpecialType.System_IDisposable).GetMembers("Dispose"));
-         var unconstrained = await ReferenceSearch.FindInsertedCallTargetsAsync(dispose, [free.TypeParameters[0]], workspace.CurrentSolution, CT);
+         var unconstrained = await ReferenceSearch.FindInsertedCallTargetsAsync(dispose, [free.TypeParameters[0]], compilation, workspace.CurrentSolution, CT);
 
          Assert.Equal(
             [

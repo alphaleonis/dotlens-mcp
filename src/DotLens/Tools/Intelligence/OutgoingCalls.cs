@@ -441,7 +441,7 @@ internal static class OutgoingCalls
                var exact = kind == OutgoingCallKind.InterpolatedStringHandler;
                var key = (callee, $"{exact};{string.Join(";", receivers.Select(receiver => receiver.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)))}");
                if (!targetsByCall.TryGetValue(key, out var found))
-                  targetsByCall[key] = found = await ReferenceSearch.FindInsertedCallTargetsAsync(callee, receivers, solution, cancellationToken, exact);
+                  targetsByCall[key] = found = await ReferenceSearch.FindInsertedCallTargetsAsync(callee, receivers, model.Compilation, solution, cancellationToken, exact);
 
                targets = [.. found.Select(target => ToCompilation(target, model.Compilation, solution))];
             }

@@ -196,19 +196,23 @@ public class UsageAnalysisDispatchTests
       Assert.Equal(expected, used);
    }
 
-   // Nothing creates DeadRef, so only a call through IDisposable or IEnumerator can run its members.
+   // Nothing creates DeadRef, so only a call through IDisposable, IEnumerator or IHasEvent can run its members.
    private const string RefStructMembers = """
       using System;
       using System.Collections;
 
-      internal ref struct DeadRef : IDisposable, IEnumerator
+      public interface IHasEvent { event Action E; }
+
+      internal ref struct DeadRef : IDisposable, IEnumerator, IHasEvent
       {
          public object Current => 0;
          public bool MoveNext() => Stepped();
          public void Reset() { }
          public void Dispose() => Released();
+         public event Action E { add => Subscribed(); remove { } }
          private bool Stepped() => false;
          private void Released() { }
+         private void Subscribed() { }
       }
 
       public static class Live
@@ -230,6 +234,78 @@ public class UsageAnalysisDispatchTests
       string run, string memberName, bool expected)
    {
       var used = await UsageAnalysisSource.IsUsedAsync(RefStructMembers.Replace("{{run}}", run), "DeadRef", memberName);
+
+      Assert.Equal(expected, used);
+   }
+
+   /// <summary>
+   /// Live.Run names the member it calls. A ref struct converts to no interface, so only a type parameter that allows
+   /// ref structs holds DeadRef. See ReferenceSearch.CanHoldRefStruct.
+   /// </summary>
+   [Theory]
+   [InlineData("public static void Run(IDisposable value) => value.Dispose();", "Released", false)]
+   [InlineData("public static void Run(IDisposable? value) => value?.Dispose();", "Released", false)]
+   [InlineData("public static bool Run(IEnumerator value) => value.MoveNext();", "Stepped", false)]
+   [InlineData("public static void Run<T>(T value) where T : IDisposable => value.Dispose();", "Released", false)]
+   [InlineData("public static void Run<T>(T value) where T : IDisposable, allows ref struct => value.Dispose();", "Released", true)]
+   [InlineData("public static bool Run<T>(T value) where T : IEnumerator, allows ref struct => value.MoveNext();", "Stepped", true)]
+   [InlineData("public static void Run(IHasEvent value, Action handler) => value.E += handler;", "Subscribed", false)]
+   [InlineData("public static void Run<T>(T value, Action handler) where T : IHasEvent, allows ref struct => value.E += handler;", "Subscribed", true)]
+   public async Task IsUsed_RefStructMemberCalledExplicitly_CountsOnlyOnAReceiverThatCanHoldARefStruct(
+      string run, string memberName, bool expected)
+   {
+      var used = await UsageAnalysisSource.IsUsedAsync(RefStructMembers.Replace("{{run}}", run), "DeadRef", memberName);
+
+      Assert.Equal(expected, used);
+   }
+
+   // Nothing creates DeadRefList or DeadList, so only an access through IReadOnlyList can run their indexers.
+   private const string IndexerMembers = """
+      using System.Collections;
+      using System.Collections.Generic;
+
+      public interface IOtherList : IReadOnlyList<int> { }
+
+      internal ref struct DeadRefList : IReadOnlyList<int>
+      {
+         public int this[int index] => RefRead();
+         public int Count => 0;
+         public IEnumerator<int> GetEnumerator() => throw new System.NotSupportedException();
+         IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+         private int RefRead() => 0;
+      }
+
+      internal sealed class DeadList : IReadOnlyList<int>
+      {
+         public int this[int index] => Read();
+         public int Count => 0;
+         public IEnumerator<int> GetEnumerator() => throw new System.NotSupportedException();
+         IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+         private int Read() => 0;
+      }
+
+      public static class Live
+      {
+         {{run}}
+      }
+      """;
+
+   /// <summary>
+   /// Live.Run reads an element through IReadOnlyList, or after a <c>?</c>, which find-references reports apart from
+   /// other accesses. IOtherList holds neither type. See ReferenceSearch.FindDispatchedReferencesAsync.
+   /// </summary>
+   [Theory]
+   [InlineData("public static int Run(IReadOnlyList<int> values) => values[0];", "DeadRefList", "RefRead", false)]
+   [InlineData("public static int? Run(IReadOnlyList<int>? values) => values?[0];", "DeadRefList", "RefRead", false)]
+   [InlineData("public static int Run<T>(T values) where T : IReadOnlyList<int>, allows ref struct => values[0];", "DeadRefList", "RefRead", true)]
+   [InlineData("public static int Run(IReadOnlyList<int> values) => values[0];", "DeadList", "Read", true)]
+   [InlineData("public static int? Run(IReadOnlyList<int>? values) => values?[0];", "DeadList", "Read", true)]
+   [InlineData("public static int Run(IOtherList values) => values[0];", "DeadList", "Read", false)]
+   [InlineData("public static int? Run(IOtherList? values) => values?[0];", "DeadList", "Read", false)]
+   public async Task IsUsed_IndexerReadThroughAnInterface_CountsOnlyOnAReceiverThatCanHoldItsType(
+      string run, string typeName, string memberName, bool expected)
+   {
+      var used = await UsageAnalysisSource.IsUsedAsync(IndexerMembers.Replace("{{run}}", run), typeName, memberName);
 
       Assert.Equal(expected, used);
    }
