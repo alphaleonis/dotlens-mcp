@@ -217,3 +217,6 @@
 
 ## dotlens-7o4b (2026-11-23)
 - The nib guessed the quadratic cost was in dispatch; measuring first found a weak GetHashCode (kind + name) in a shared comparer. For "make X linear" tasks, brief "profile before designing" — it turned a feared rewrite into a 13-line change.
+
+## cxsy (2026-11-24)
+- A full-suite run piped through tail lost the name of a failing test; always save the full run output to a file and grep it, so a flaky failure can be identified.
