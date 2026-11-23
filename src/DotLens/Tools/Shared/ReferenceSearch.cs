@@ -86,6 +86,9 @@ internal static class ReferenceSearch
       }
 
       var definitions = referencedSymbols.Select(referenced => referenced.Definition).ToList();
+      foreach (var (document, _, location) in await FindPrimaryConstructorBaseCallsAsync(filter.Symbol, solution, cancellationToken))
+         references.Add(new SourceReference(FindCalledDefinition(definitions, filter.Symbol) ?? filter.Symbol, document, location, IsImplicit: false));
+
       foreach (var (call, bound) in await FindImplicitCallsInHierarchyAsync(filter, solution, cancellationToken))
          references.Add(new SourceReference(FindCalledDefinition(definitions, bound) ?? bound, call.Document, call.Location, IsImplicit: true));
 
@@ -2421,7 +2424,7 @@ internal static class ReferenceSearch
          }
       }
 
-      foreach (var (model, location) in await FindPrimaryConstructorBaseCallsAsync(symbol, solution, cancellationToken))
+      foreach (var (_, model, location) in await FindPrimaryConstructorBaseCallsAsync(symbol, solution, cancellationToken))
       {
          if (sites.Add(location) && GetCallingSymbol(model, location.SourceSpan.Start, cancellationToken) is { } callingSymbol)
             callers.Add(callingSymbol, [location]);
@@ -2440,21 +2443,21 @@ internal static class ReferenceSearch
    /// Returns the base calls of primary constructors that bind to <paramref name="symbol"/>.
    /// </summary>
    /// <returns>
-   /// Each call at the name of its base type, with the semantic model that holds it, or an empty list when the symbol is
-   /// no constructor of a class.
+   /// Each call at the name of its base type, with the document and the semantic model that hold it, or an empty list
+   /// when the symbol is no constructor of a class.
    /// </returns>
    /// <remarks>
-   /// SymbolFinder.FindCallersAsync lists none of these calls. Only a class that derives directly from the constructor's
-   /// type can call it from its base list. A call that does not resolve counts for its candidates, as in
-   /// <see cref="FindIndexerBindingsAsync"/>.
+   /// SymbolFinder.FindCallersAsync lists none of these calls, and SymbolFinder.FindReferencesAsync misses those that name
+   /// the base type through an alias. Only a class that derives directly from the constructor's type can call it from
+   /// its base list. A call that does not resolve counts for its candidates, as in <see cref="FindIndexerBindingsAsync"/>.
    /// </remarks>
-   private static async Task<List<(SemanticModel Model, Location Location)>> FindPrimaryConstructorBaseCallsAsync(
+   private static async Task<List<(Document Document, SemanticModel Model, Location Location)>> FindPrimaryConstructorBaseCallsAsync(
       ISymbol symbol, Solution solution, CancellationToken cancellationToken)
    {
       if (symbol is not IMethodSymbol { MethodKind: MethodKind.Constructor, ContainingType: { TypeKind: TypeKind.Class } type })
          return [];
 
-      var calls = new List<(SemanticModel Model, Location Location)>();
+      var calls = new List<(Document Document, SemanticModel Model, Location Location)>();
       foreach (var derived in await SymbolFinder.FindDerivedClassesAsync(type.OriginalDefinition, solution, transitive: false, cancellationToken: cancellationToken))
       {
          if (solution.GetProject(derived.ContainingAssembly, cancellationToken) is not { } project
@@ -2464,17 +2467,35 @@ internal static class ReferenceSearch
          foreach (var reference in derived.DeclaringSyntaxReferences)
          {
             if (await reference.GetSyntaxAsync(cancellationToken) is not TypeDeclarationSyntax { BaseList.Types: [PrimaryConstructorBaseTypeSyntax baseType, ..] }
-               || !compilation.ContainsSyntaxTree(reference.SyntaxTree))
+               || !compilation.ContainsSyntaxTree(reference.SyntaxTree)
+               || await FindDocumentAsync(project, reference.SyntaxTree, cancellationToken) is not { } document)
                continue;
 
             var model = compilation.GetSemanticModel(reference.SyntaxTree);
             var symbolInfo = model.GetSymbolInfo(baseType, cancellationToken);
             if ((symbolInfo.Symbol is { } resolved ? [resolved] : symbolInfo.CandidateSymbols).Any(bound => IsSameSymbol(bound, symbol)))
-               calls.Add((model, GetNameLocation(baseType.Type)));
+               calls.Add((document, model, GetNameLocation(baseType.Type)));
          }
       }
 
-      return calls;
+      // FindDerivedClassesAsync returns the classes in no fixed order.
+      return [.. calls
+         .OrderBy(call => call.Location.SourceTree?.FilePath, StringComparer.Ordinal)
+         .ThenBy(call => call.Location.SourceSpan.Start)];
+   }
+
+   private static async Task<Document?> FindDocumentAsync(Project project, SyntaxTree tree, CancellationToken cancellationToken)
+   {
+      if (project.GetDocument(tree) is { } document)
+         return document;
+
+      foreach (var generated in await project.GetSourceGeneratedDocumentsAsync(cancellationToken))
+      {
+         if (await generated.GetSyntaxTreeAsync(cancellationToken) == tree)
+            return generated;
+      }
+
+      return null;
    }
 
    private static Location GetNameLocation(TypeSyntax type) => type switch
@@ -2901,7 +2922,7 @@ internal static class ReferenceSearch
       if (declaration is not null && model.GetDeclaredSymbol(declaration, cancellationToken) is INamedTypeSymbol type)
       {
          return declaration.ParameterList is not null
-            ? type.InstanceConstructors.FirstOrDefault(constructor => constructor.DeclaringSyntaxReferences.Any(reference => reference.GetSyntax(cancellationToken) == declaration))
+            ? type.GetPrimaryConstructor(declaration, cancellationToken)
             : type.InstanceConstructors.FirstOrDefault(constructor => constructor is { IsImplicitlyDeclared: true, Parameters: [] });
       }
 

@@ -12,6 +12,17 @@ namespace DotLens.Tools.Shared;
 public static class RoslynSymbolExtensions
 {
    /// <summary>
+   /// Returns the primary constructor that the parameter list of <paramref name="declaration"/>, a declaration of the
+   /// type, declares.
+   /// </summary>
+   /// <returns>The constructor, or null when the declaration has no parameter list.</returns>
+   public static IMethodSymbol? GetPrimaryConstructor(this INamedTypeSymbol type, TypeDeclarationSyntax declaration, CancellationToken cancellationToken) =>
+      declaration.ParameterList is null
+         ? null
+         : type.InstanceConstructors.FirstOrDefault(constructor =>
+            constructor.DeclaringSyntaxReferences.Any(reference => reference.GetSyntax(cancellationToken) == declaration));
+
+   /// <summary>
    /// Converts a FileLinePositionSpan to a SourceSpan with formatted path.
    /// </summary>
    /// <param name="lineSpan">The Roslyn line span to convert.</param>

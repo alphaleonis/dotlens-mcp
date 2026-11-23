@@ -84,6 +84,8 @@ public class SymbolLookupService
       if (lookup is LookupByName byName)
       {
          results = PreferNonGeneric(results, SplitQualifiedName(byName.Name), GetProjectAssemblies(solution));
+         if (byName.ParameterTypes is null)
+            results = PreferDeclaredConstructors(results);
       }
 
       return results;
@@ -190,6 +192,28 @@ public class SymbolLookupService
          .Select(c => c.Result)
          .ToHashSet(ReferenceEqualityComparer.Instance);
       return results.Where(r => !dropped.Contains(r)).ToList();
+   }
+
+   /// <summary>
+   /// Drops each implicitly declared constructor whose type has a constructor among the results that its source declares,
+   /// such as a record's copy constructor or a struct's parameterless one beside a primary constructor.
+   /// </summary>
+   /// <remarks>
+   /// A name without parameter types stands for the constructors that the source declares.
+   /// </remarks>
+   private static List<SymbolLookupResult<TSymbol>> PreferDeclaredConstructors<TSymbol>(IReadOnlyList<SymbolLookupResult<TSymbol>> results)
+      where TSymbol : ISymbol
+   {
+      var declaringTypes = results
+         .Select(r => r.Symbol)
+         .OfType<IMethodSymbol>()
+         .Where(method => method is { MethodKind: MethodKind.Constructor, IsImplicitlyDeclared: false })
+         .Select(constructor => constructor.ContainingType)
+         .ToHashSet<ISymbol>(SymbolEqualityComparer.Default);
+      return results
+         .Where(r => r.Symbol is not IMethodSymbol { MethodKind: MethodKind.Constructor, IsImplicitlyDeclared: true } constructor
+            || !declaringTypes.Contains(constructor.ContainingType))
+         .ToList();
    }
 
    /// <summary>
@@ -416,7 +440,7 @@ public class SymbolLookupService
       {
          foreach (var n in node.AncestorsAndSelf())
          {
-            var declared = semanticModel.GetDeclaredSymbol(n, cancellationToken);
+            var declared = GetOwningPrimaryConstructor(semanticModel, n, cancellationToken) ?? semanticModel.GetDeclaredSymbol(n, cancellationToken);
             if (declared is TSymbol typedSymbol && (filter == null || filter(typedSymbol)))
             {
                symbol = typedSymbol;
@@ -447,7 +471,9 @@ public class SymbolLookupService
    /// </summary>
    /// <remarks>
    /// A record's positional parameter declares both the parameter and the property that the record synthesizes for it.
-   /// When both pass, the lookup returns the property, which search_symbols reports at that position.
+   /// When both pass, the lookup returns the property, which search_symbols reports at that position. The parentheses and
+   /// commas of a primary constructor's parameter list stand for both the constructor and its type, and the lookup
+   /// returns the constructor when both pass.
    /// </remarks>
    private async Task<IReadOnlyList<SymbolLookupResult<TSymbol>>> FindByPositionAsync<TSymbol>(
       LookupByPosition lookup,
@@ -492,8 +518,9 @@ public class SymbolLookupService
          return [];
       }
 
-      var typedSymbol = GetSynthesizedProperties(symbol, node)
-         .Append(symbol)
+      var primaryConstructor = node is ParameterListSyntax ? GetOwningPrimaryConstructor(semanticModel, node, cancellationToken) : null;
+      ISymbol?[] candidates = [primaryConstructor, .. GetSynthesizedProperties(symbol, node), symbol];
+      var typedSymbol = candidates
          .OfType<TSymbol>()
          .FirstOrDefault(candidate => filter == null || filter(candidate));
       if (typedSymbol is null)
@@ -512,6 +539,23 @@ public class SymbolLookupService
 
       return [result];
    }
+
+   /// <summary>
+   /// Returns the primary constructor that <paramref name="node"/> belongs to as its parameter list or its base call, or
+   /// null for any other node.
+   /// </summary>
+   private static IMethodSymbol? GetOwningPrimaryConstructor(SemanticModel model, SyntaxNode node, CancellationToken cancellationToken) =>
+      node switch
+      {
+         ParameterListSyntax { Parent: TypeDeclarationSyntax declaration } => GetPrimaryConstructor(model, declaration, cancellationToken),
+         PrimaryConstructorBaseTypeSyntax { Parent.Parent: TypeDeclarationSyntax declaration } => GetPrimaryConstructor(model, declaration, cancellationToken),
+         _ => null,
+      };
+
+   private static IMethodSymbol? GetPrimaryConstructor(SemanticModel model, TypeDeclarationSyntax declaration, CancellationToken cancellationToken) =>
+      model.GetDeclaredSymbol(declaration, cancellationToken) is INamedTypeSymbol type
+         ? type.GetPrimaryConstructor(declaration, cancellationToken)
+         : null;
 
    /// <summary>
    /// Returns the properties that a record synthesizes for <paramref name="symbol"/> when it is a positional parameter
@@ -727,6 +771,14 @@ public class SymbolLookupService
       Compilation compilation,
       string[] segments) where TSymbol : ISymbol
    {
+      // GetSymbolsWithName finds no constructor by its name, so a constructor resolves through its type.
+      if (segments[^1] is WellKnownMemberNames.InstanceConstructorName or WellKnownMemberNames.StaticConstructorName)
+      {
+         return ResolveProgressively<INamedTypeSymbol>(compilation, segments[..^1])
+            .SelectMany(type => GetMembersMatching(type, segments[^1]))
+            .OfType<TSymbol>();
+      }
+
       // Start resolution from global namespace
       var results = new List<ISymbol>();
       ResolveSegments(compilation.GlobalNamespace, segments, 0, results);
@@ -922,7 +974,7 @@ public class SymbolLookupService
 
    /// <summary>
    /// Splits a dotted name at the dots outside brackets, so <c>Holder.extension(Geometry.Grid).this[]</c> has three
-   /// segments.
+   /// segments, and <c>Holder..ctor</c> has the two segments <c>Holder</c> and <c>.ctor</c>.
    /// </summary>
    private static string[] SplitQualifiedName(string name)
    {
@@ -942,6 +994,11 @@ public class SymbolLookupService
             case '.' when depth == 0:
                segments.Add(name[start..i]);
                start = i + 1;
+
+               // A constructor's name starts with a dot, so it ends the name after the separator.
+               if (name.AsSpan(start) is WellKnownMemberNames.InstanceConstructorName or WellKnownMemberNames.StaticConstructorName)
+                  i = name.Length;
+
                break;
          }
       }
