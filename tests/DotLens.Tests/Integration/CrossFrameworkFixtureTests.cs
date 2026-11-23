@@ -1,3 +1,5 @@
+using DotLens.Infrastructure;
+using DotLens.Tools.Analysis;
 using DotLens.Tools.Intelligence;
 using DotLens.Tools.Shared;
 using Microsoft.CodeAnalysis;
@@ -6,8 +8,9 @@ using Xunit;
 namespace DotLens.Tests.Integration;
 
 /// <summary>
-/// Covers the dispatch entries of get_outgoing_calls for a net10.0 project whose calls reach overrides and
-/// implementations in a netstandard2.0 library, which declares object through another reference assembly.
+/// Covers the dispatch entries of get_outgoing_calls, and find_unused_code, for a net10.0 project and a netstandard2.0
+/// library whose calls reach each other's overrides and implementations, as each declares object through another
+/// reference assembly.
 /// </summary>
 public class CrossFrameworkFixtureTests : IClassFixture<CrossFrameworkFixtureWorkspace>
 {
@@ -25,11 +28,13 @@ public class CrossFrameworkFixtureTests : IClassFixture<CrossFrameworkFixtureWor
       ["Describe"] =
       [
          ("object.ToString()", 14, 57, OutgoingCallKind.Explicit),
+         ("CrossFrameworkLibrary.ReflectedNote.ToString()", 14, 57, OutgoingCallKind.Dispatch),
          ("CrossFrameworkLibrary.SharedNote.ToString()", 14, 57, OutgoingCallKind.Dispatch),
       ],
       ["Compare"] =
       [
          ("object.Equals(object?)", 16, 69, OutgoingCallKind.Explicit),
+         ("CrossFrameworkLibrary.ReflectedNote.Equals(object?)", 16, 69, OutgoingCallKind.Dispatch),
          ("CrossFrameworkLibrary.SharedNote.Equals(object?)", 16, 69, OutgoingCallKind.Dispatch),
       ],
       ["Start"] =
@@ -69,7 +74,7 @@ public class CrossFrameworkFixtureTests : IClassFixture<CrossFrameworkFixtureWor
          calls.AddRange((await OutgoingCalls.FindAsync(method, solution, CT)).Select(call => (method, call)));
 
       var callees = calls.Select(entry => entry.Call.Callee).Distinct(ReferenceSearch.DeclarationComparer.Instance).ToList();
-      Assert.Equal(7, callees.Count);
+      Assert.Equal(9, callees.Count);
       foreach (var callee in callees)
       {
          var listed = calls
@@ -85,6 +90,34 @@ public class CrossFrameworkFixtureTests : IClassFixture<CrossFrameworkFixtureWor
 
          Assert.True(listed.SequenceEqual(reported), $"{callee.ToDisplayString()}: get_outgoing_calls lists [{string.Join(", ", listed)}], find_callers lists [{string.Join(", ", reported)}]");
       }
+   }
+
+   /// <summary>
+   /// Nothing in source creates ReflectedNote or LocalNote. So only calls through object from the project of the other
+   /// target framework run the private helpers of their overrides. The public members that nothing calls are reported.
+   /// </summary>
+   [Fact]
+   public async Task FindUnusedCode_OverridesCalledThroughObjectAcrossTargetFrameworks_CountsTheirHelpersAsUsed()
+   {
+      var tool = new FindUnusedCodeTool(_fixture.Workspace);
+
+      var result = await tool.FindUnusedCodeAsync(verbosity: ToolResultVerbosity.Full, maxResults: 500, cancellationToken: CT);
+
+      Assert.Equivalent(
+         new[]
+         {
+            (typeof(ClassSymbolResponse), "LibraryCalls", "LibraryCalls.cs", 3),
+            (typeof(MethodSymbolResponse), "HashAny", "LibraryCalls.cs", 5),
+            (typeof(ClassSymbolResponse), "SharedNote", "SharedTypes.cs", 3),
+            (typeof(ClassSymbolResponse), "LibraryTask", "SharedTypes.cs", 17),
+            (typeof(ClassSymbolResponse), "LocalTask", "CrossUses.cs", 5),
+            (typeof(ClassSymbolResponse), "CrossUses", "CrossUses.cs", 12),
+            (typeof(MethodSymbolResponse), "Describe", "CrossUses.cs", 14),
+            (typeof(MethodSymbolResponse), "Compare", "CrossUses.cs", 16),
+            (typeof(MethodSymbolResponse), "Start", "CrossUses.cs", 18),
+         },
+         result.Data.UnusedSymbols.Select(s => (s.GetType(), s.Name, Path.GetFileName(s.Location?.FilePath), s.Location?.Line ?? 0)),
+         strict: true);
    }
 
    private static async Task<INamedTypeSymbol> GetUsesAsync(Solution solution)
