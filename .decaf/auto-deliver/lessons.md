@@ -214,3 +214,6 @@
 
 ## dotlens-clef (2026-11-23)
 - In find_unused_code, a test of "counted as used" on a type that the same code also constructs passes for the wrong reason (using the type counts its overrides); assert on the lower-level referrer lookup and confirm each half of a rule with a mutation.
+
+## dotlens-7o4b (2026-11-23)
+- The nib guessed the quadratic cost was in dispatch; measuring first found a weak GetHashCode (kind + name) in a shared comparer. For "make X linear" tasks, brief "profile before designing" — it turned a feared rewrite into a 13-line change.
