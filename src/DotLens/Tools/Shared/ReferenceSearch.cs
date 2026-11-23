@@ -147,7 +147,7 @@ internal static class ReferenceSearch
    /// all of them, see <see cref="MeetsConstraints"/>. An interface member dispatches through the type's implementation
    /// for each construction of the interface that converts to the receiver's, and a virtual or abstract class member
    /// through the type's nearest override. A call with no known receiver type can run every such member. Find-callers
-   /// lists such a call under more members: also those that the value's type overrides or does not inherit.
+   /// also lists such a call under each member that one of these members overrides or implements.
    /// </remarks>
    internal static async Task<List<ISymbol>> FindInsertedCallTargetsAsync(
       ISymbol member,
@@ -319,7 +319,7 @@ internal static class ReferenceSearch
    /// </summary>
    private enum DispatchRule
    {
-      /// <summary>The implicit uses through an interface member, as find-references and find-callers report them.</summary>
+      /// <summary>The implicit uses through a base or interface member, as find-references and find-callers report them.</summary>
       Implicit,
 
       /// <summary>
@@ -374,8 +374,7 @@ internal static class ReferenceSearch
             return await ReachesExplicitlyAsync(definition, reference.Document, reference.Location, cancellationToken);
 
          IReadOnlyList<ITypeSymbol> receivers = [];
-         if ((rule == DispatchRule.All || definition.ContainingType is { TypeKind: TypeKind.Interface })
-            && await reference.Document.GetSemanticModelAsync(cancellationToken) is { } model
+         if (await reference.Document.GetSemanticModelAsync(cancellationToken) is { } model
             && await reference.Document.GetSyntaxRootAsync(cancellationToken) is { } root)
             receivers = ImplicitCalls.GetReceiverTypes(model, root, reference.Location.SourceSpan, cancellationToken);
 
@@ -436,8 +435,7 @@ internal static class ReferenceSearch
 
       private async Task<bool> CanDispatchAsync(ISymbol called, ITypeSymbol receiver, CancellationToken cancellationToken)
       {
-         var isInterfaceMember = called.ContainingType is { TypeKind: TypeKind.Interface };
-         if (IsSameSymbol(called, Target) || (!isInterfaceMember && rule == DispatchRule.Implicit))
+         if (IsSameSymbol(called, Target))
             return true;
 
          if (await GetDispatchTypesAsync(cancellationToken) is not { } types)
@@ -448,13 +446,30 @@ internal static class ReferenceSearch
             if (!IsAssignableTo(type, receiver))
                continue;
 
-            var implementation = isInterfaceMember ? FindImplementation(type, called) : FindOverride(type, called);
-            if (implementation is not null && await IsInHierarchyAsync(implementation, cancellationToken))
-               return true;
+            IEnumerable<ISymbol?> implementations = called.ContainingType is { TypeKind: TypeKind.Interface } contract
+               ? GetDispatchConstructions(type, receiver, contract).SelectMany(construction => FindImplementations(type, called, construction))
+               : [FindOverride(type, called)];
+            foreach (var implementation in implementations.OfType<ISymbol>())
+            {
+               if (await IsInHierarchyAsync(implementation, cancellationToken))
+                  return true;
+            }
          }
 
          return false;
       }
+
+      /// <summary>
+      /// Returns the constructions of <paramref name="contract"/> through which a value of <paramref name="type"/>, held
+      /// as <paramref name="receiver"/>, runs a member of the contract, see <see cref="GetConstructions"/>.
+      /// </summary>
+      /// <remarks>
+      /// An object or dynamic receiver holds the value with each construction that the type implements.
+      /// </remarks>
+      private static List<INamedTypeSymbol> GetDispatchConstructions(INamedTypeSymbol type, ITypeSymbol receiver, INamedTypeSymbol contract) =>
+         receiver is { SpecialType: SpecialType.System_Object } or { TypeKind: TypeKind.Dynamic }
+            ? [.. type.AllInterfaces.Where(implemented => IsSameSymbol(implemented, contract))]
+            : GetConstructions(receiver, contract);
 
       /// <summary>
       /// Returns the types whose instances can run the searched member, or null when they cannot be listed, as for a
@@ -493,23 +508,6 @@ internal static class ReferenceSearch
    /// </summary>
    private static ISymbol GetMemberTarget(ISymbol member) =>
       member is IMethodSymbol { MethodKind: MethodKind.PropertyGet, AssociatedSymbol: IPropertySymbol property } ? property : GetCallTarget(member);
-
-   /// <summary>
-   /// Returns the member of <paramref name="type"/> that implements the interface member, or null when the type does
-   /// not implement it. The interface can be constructed with other type arguments in the type, as for a variant or
-   /// an open generic interface.
-   /// </summary>
-   private static ISymbol? FindImplementation(INamedTypeSymbol type, ISymbol interfaceMember)
-   {
-      foreach (var implemented in type.AllInterfaces.Where(candidate => IsSameSymbol(candidate, interfaceMember.ContainingType)))
-      {
-         if (implemented.GetMembers(interfaceMember.Name).FirstOrDefault(candidate => IsSameSymbol(candidate, interfaceMember)) is { } member
-            && type.FindImplementationForInterfaceMember(member) is { } implementation)
-            return implementation;
-      }
-
-      return null;
-   }
 
    /// <summary>
    /// Returns the member that a virtual use of <paramref name="classMember"/> runs on an instance of
@@ -649,12 +647,15 @@ internal static class ReferenceSearch
    /// unmanaged and new() constraints, whether it allows a ref struct, and each constraint type. A type parameter as type
    /// meets any constraints.
    /// </summary>
+   /// <param name="type">The type argument for the parameter.</param>
+   /// <param name="parameter">The type parameter.</param>
+   /// <param name="path">The type parameters whose constraints led to <paramref name="parameter"/>.</param>
    /// <remarks>
-   /// For a constraint that is a type parameter, the type only needs a conversion to that parameter's type argument. So
-   /// of that parameter's constraints only its constraint types apply, through each type parameter among them. A
-   /// constraint type that only contains a type parameter, such as IComparable&lt;T&gt;, passes.
+   /// A constraint that is a type parameter Y needs one type argument for Y that the type matches and that meets every
+   /// constraint of Y, see <see cref="GetMatchedTypes"/>. A constraint type that only contains a type parameter, such
+   /// as IComparable&lt;T&gt;, passes.
    /// </remarks>
-   private static bool MeetsConstraints(ITypeSymbol type, ITypeParameterSymbol parameter)
+   private static bool MeetsConstraints(ITypeSymbol type, ITypeParameterSymbol parameter, HashSet<ITypeParameterSymbol>? path = null)
    {
       if (type is ITypeParameterSymbol)
          return true;
@@ -667,23 +668,59 @@ internal static class ReferenceSearch
          || (type.IsRefLikeType && !parameter.AllowsRefLikeType))
          return false;
 
-      return MeetsConstraintTypes(type, parameter, new HashSet<ITypeParameterSymbol>(SymbolEqualityComparer.Default));
-   }
-
-   /// <summary>
-   /// Returns whether <paramref name="type"/> converts to each constraint type of <paramref name="parameter"/>, through
-   /// each type parameter among them, see <see cref="MeetsConstraints"/>.
-   /// </summary>
-   /// <param name="path">The type parameters whose constraints led to <paramref name="parameter"/>.</param>
-   private static bool MeetsConstraintTypes(ITypeSymbol type, ITypeParameterSymbol parameter, HashSet<ITypeParameterSymbol> path)
-   {
       // A constraint cycle is a compile error, and the search still runs on code with errors.
+      path ??= new HashSet<ITypeParameterSymbol>(SymbolEqualityComparer.Default);
       if (!path.Add(parameter))
          return true;
 
       var meets = parameter.ConstraintTypes.All(constraint => constraint is ITypeParameterSymbol bound
-         ? MeetsConstraintTypes(type, bound, path)
+         ? GetMatchedTypes(type).Any(argument => MeetsConstraints(argument, bound, path))
+            || (!type.IsRefLikeType && ObjectMeetsConstraints(bound, path))
          : ContainsTypeParameter(constraint) || IsAssignableTo(type, constraint));
+      path.Remove(parameter);
+      return meets;
+   }
+
+   /// <summary>
+   /// Returns the types, other than object, that a type argument of <paramref name="type"/> can meet as a constraint
+   /// type: the type itself, the classes it derives from and the interfaces it implements.
+   /// </summary>
+   /// <remarks>
+   /// A ref struct has no boxing conversion, so it meets only itself and its interfaces. A variant conversion adds no
+   /// type, because the interface that it converts from meets every constraint that its result meets.
+   /// </remarks>
+   private static IEnumerable<ITypeSymbol> GetMatchedTypes(ITypeSymbol type)
+   {
+      yield return type;
+      if (!type.IsRefLikeType)
+      {
+         for (var current = type.BaseType; current is { SpecialType: not SpecialType.System_Object }; current = current.BaseType)
+            yield return current;
+      }
+
+      // Nullable<T> implements no interface, so a nullable type argument meets no interface constraint (CS0313).
+      foreach (var implemented in type.AllInterfaces)
+         yield return implemented;
+   }
+
+   /// <summary>
+   /// Returns whether object meets the constraints of <paramref name="parameter"/>, see <see cref="MeetsConstraints"/>.
+   /// </summary>
+   /// <param name="path">The type parameters whose constraints led to <paramref name="parameter"/>.</param>
+   /// <remarks>
+   /// Object is a class with a public parameterless constructor, and it converts to no constraint type.
+   /// </remarks>
+   private static bool ObjectMeetsConstraints(ITypeParameterSymbol parameter, HashSet<ITypeParameterSymbol> path)
+   {
+      if (parameter.HasValueTypeConstraint || parameter.HasUnmanagedTypeConstraint)
+         return false;
+
+      if (!path.Add(parameter))
+         return true;
+
+      var meets = parameter.ConstraintTypes.All(constraint => constraint is ITypeParameterSymbol bound
+         ? ObjectMeetsConstraints(bound, path)
+         : ContainsTypeParameter(constraint) || constraint is { SpecialType: SpecialType.System_Object } or { TypeKind: TypeKind.Dynamic });
       path.Remove(parameter);
       return meets;
    }
@@ -692,32 +729,74 @@ internal static class ReferenceSearch
    /// Returns whether <paramref name="type"/> is unmanaged for some type arguments of the type parameters it contains.
    /// </summary>
    private static bool CanBeUnmanaged(ITypeSymbol type) =>
-      CanBeUnmanaged(type, new HashSet<ITypeParameterSymbol>(SymbolEqualityComparer.Default));
+      CanBeUnmanaged(type, new HashSet<ITypeParameterSymbol>(SymbolEqualityComparer.Default), enumType: null);
 
    /// <param name="path">The type parameters whose constraints led to <paramref name="type"/>.</param>
-   private static bool CanBeUnmanaged(ITypeSymbol type, HashSet<ITypeParameterSymbol> path) => type switch
+   /// <param name="enumType">An enum of the core library that stands for every enum, or null to leave enums out.</param>
+   /// <remarks>
+   /// A type parameter can be unmanaged when a struct or an enum meets its constraints. They are checked apart, as only
+   /// an enum converts to Enum, and an enum implements only the interfaces of Enum.
+   /// </remarks>
+   private static bool CanBeUnmanaged(ITypeSymbol type, HashSet<ITypeParameterSymbol> path, INamedTypeSymbol? enumType) => type switch
    {
-      ITypeParameterSymbol parameter => !parameter.HasReferenceTypeConstraint && CanBeStruct(parameter, path),
+      ITypeParameterSymbol parameter => !parameter.HasReferenceTypeConstraint
+         && (CanBeStruct(parameter, path) || (enumType is not null && MeetsConstraints(enumType, parameter, path))),
       IPointerTypeSymbol or IFunctionPointerTypeSymbol or { TypeKind: TypeKind.Enum } => true,
       INamedTypeSymbol { TypeKind: TypeKind.Struct } named when ContainsTypeParameterAtAnyLevel(named) => IsWitnessUnmanaged(named, path),
       _ => type.IsUnmanagedType,
    };
 
    /// <summary>
-   /// Returns whether a struct can convert to each constraint type of <paramref name="parameter"/>, through each type
-   /// parameter among them, see <see cref="MeetsConstraints"/>.
+   /// Returns whether a struct other than an enum, which the solution need not declare, can be the type argument of
+   /// <paramref name="parameter"/>: no constraint type is a class but ValueType, and each type parameter among them has
+   /// a type argument that the struct matches, see <see cref="CanMatchStruct"/>.
    /// </summary>
    /// <param name="path">The type parameters whose constraints led to <paramref name="parameter"/>.</param>
+   /// <remarks>
+   /// Such a struct can implement any interface.
+   /// </remarks>
    private static bool CanBeStruct(ITypeParameterSymbol parameter, HashSet<ITypeParameterSymbol> path)
    {
       // A constraint cycle is a compile error, and the search still runs on code with errors.
       if (!path.Add(parameter))
          return true;
 
-      // A struct derives from no class but System.Enum and System.ValueType.
       var canBe = parameter.ConstraintTypes.All(constraint => constraint is ITypeParameterSymbol bound
-         ? CanBeStruct(bound, path)
-         : constraint.TypeKind != TypeKind.Class || constraint.SpecialType is SpecialType.System_Enum or SpecialType.System_ValueType);
+         ? CanMatchStruct(bound, path)
+         : constraint.TypeKind != TypeKind.Class || constraint.SpecialType == SpecialType.System_ValueType);
+      path.Remove(parameter);
+      return canBe;
+   }
+
+   /// <summary>
+   /// Returns whether <paramref name="bound"/> has a type argument that a struct of <see cref="CanBeStruct"/> matches and
+   /// that meets every constraint of the bound: the struct itself, object, or an interface that the struct implements.
+   /// </summary>
+   /// <param name="path">The type parameters whose constraints led to <paramref name="bound"/>.</param>
+   /// <remarks>
+   /// ValueType adds no type argument: it is no valid constraint type, so object meets every constraint that it meets.
+   /// </remarks>
+   private static bool CanMatchStruct(ITypeParameterSymbol bound, HashSet<ITypeParameterSymbol> path) =>
+      (!bound.HasReferenceTypeConstraint && CanBeStruct(bound, path))
+      || ObjectMeetsConstraints(bound, path)
+      || CanBeInterface(bound, path);
+
+   /// <summary>
+   /// Returns whether an interface that the solution need not declare can be the type argument of
+   /// <paramref name="parameter"/>: one that extends every interface among the constraint types.
+   /// </summary>
+   /// <param name="path">The type parameters whose constraints led to <paramref name="parameter"/>.</param>
+   private static bool CanBeInterface(ITypeParameterSymbol parameter, HashSet<ITypeParameterSymbol> path)
+   {
+      if (parameter.HasConstructorConstraint || parameter.HasValueTypeConstraint || parameter.HasUnmanagedTypeConstraint)
+         return false;
+
+      if (!path.Add(parameter))
+         return true;
+
+      var canBe = parameter.ConstraintTypes.All(constraint => constraint is ITypeParameterSymbol bound
+         ? CanBeInterface(bound, path) || ObjectMeetsConstraints(bound, path)
+         : constraint.TypeKind == TypeKind.Interface);
       path.Remove(parameter);
       return canBe;
    }
@@ -738,6 +817,8 @@ internal static class ReferenceSearch
          || library.GetTypeByMetadataName("System.Object") is not { } managed)
          return true;
 
+      var enumType = library.GetTypeByMetadataName("System.DayOfWeek");
+
       var levels = new Stack<INamedTypeSymbol>();
       for (var current = type; current is not null; current = current.ContainingType)
          levels.Push(current);
@@ -753,7 +834,7 @@ internal static class ReferenceSearch
 
          witness = level.Arity == 0
             ? definition
-            : definition.Construct([.. level.TypeArguments.Select(argument => CanBeUnmanaged(argument, path) ? unmanaged : managed)]);
+            : definition.Construct([.. level.TypeArguments.Select(argument => CanBeUnmanaged(argument, path, enumType) ? unmanaged : managed)]);
       }
 
       return witness?.IsUnmanagedType ?? true;
@@ -911,7 +992,8 @@ internal static class ReferenceSearch
    /// </summary>
    /// <remarks>
    /// The search follows the inheritance hierarchy one way from <paramref name="symbol"/>, to the members it overrides
-   /// or implements and to the members that override or implement it.
+   /// or implements and to the members that override or implement it. A use that the compiler inserts counts only when
+   /// its receiver can run the searched member, see <see cref="DispatchFilter"/>.
    /// For an accessor, a reference counts only when it gets or sets the value with that accessor.
    /// A use in a file that several projects compile is listed once, under the calling symbol of the first project
    /// that reports it. A use in an initializer or in top-level statements counts under the member that declares it,
@@ -924,6 +1006,8 @@ internal static class ReferenceSearch
       foreach (var searched in WithExtensionBlockMember(symbol))
          callerInfos.AddRange(await SymbolFinder.FindCallersAsync(searched, solution, cancellationToken));
 
+      var filter = new DispatchFilter(symbol, solution, DispatchRule.Implicit);
+      var implicitReferences = await FindImplicitReferencesAsync(filter, callerInfos, solution, cancellationToken);
       var callers = new CallerList();
       var sites = new HashSet<Location>(SiteComparer.Instance);
       foreach (var callerInfo in callerInfos)
@@ -932,8 +1016,16 @@ internal static class ReferenceSearch
          var locations = new List<Location>();
          foreach (var location in callerInfo.Locations)
          {
-            if (location.IsInSource && !(isIndexer && await IsAtBindingAsync(location, cancellationToken)) && sites.Add(location))
-               locations.Add(location);
+            if (!location.IsInSource || sites.Contains(location) || (isIndexer && await IsAtBindingAsync(location, cancellationToken)))
+               continue;
+
+            // A site makes several calls, so one that the filter drops leaves the site to the others.
+            if (implicitReferences.TryGetValue(location, out var reference)
+               && !await filter.ReachesAsync(callerInfo.CalledSymbol, reference, cancellationToken))
+               continue;
+
+            sites.Add(location);
+            locations.Add(location);
          }
 
          if (locations.Count > 0)
@@ -955,13 +1047,54 @@ internal static class ReferenceSearch
          }
       }
 
-      foreach (var (call, _) in await FindImplicitCallsInHierarchyAsync(new DispatchFilter(symbol, solution, DispatchRule.Implicit), solution, cancellationToken))
+      foreach (var (call, _) in await FindImplicitCallsInHierarchyAsync(filter, solution, cancellationToken))
       {
          if (sites.Add(call.Location) && GetCallingSymbol(call.Model, call.Location.SourceSpan.Start, cancellationToken) is { } callingSymbol)
             callers.Add(callingSymbol, [call.Location]);
       }
 
       return callers.ToSourceOrderedList();
+   }
+
+   /// <summary>
+   /// Returns the implicit references among the uses that <paramref name="callerInfos"/> list through a member other
+   /// than the searched one, by site, as find-references reports them.
+   /// </summary>
+   /// <remarks>
+   /// Find-callers does not tell an implicit use from an explicit one, so find-references decides, in the documents
+   /// that hold such uses. A use at a name of the called member is explicit and needs no search. Only these implicit
+   /// uses depend on their receivers, see <see cref="DispatchRule.Implicit"/>.
+   /// </remarks>
+   private static async Task<Dictionary<Location, ReferenceLocation>> FindImplicitReferencesAsync(
+      DispatchFilter filter, IReadOnlyList<SymbolCallerInfo> callerInfos, Solution solution, CancellationToken cancellationToken)
+   {
+      var references = new Dictionary<Location, ReferenceLocation>(SiteComparer.Instance);
+      var documents = new HashSet<Document>();
+      foreach (var callerInfo in callerInfos.Where(callerInfo => !IsSameSymbol(GetMemberTarget(callerInfo.CalledSymbol), filter.Target)))
+      {
+         foreach (var location in callerInfo.Locations)
+         {
+            if (location.SourceTree is { } tree
+               && solution.GetDocument(tree) is { } document
+               && (await tree.GetRootAsync(cancellationToken)).FindToken(location.SourceSpan.Start) is var token
+               && !(token.IsKind(SyntaxKind.IdentifierToken) && token.ValueText == callerInfo.CalledSymbol.Name))
+               documents.Add(document);
+         }
+      }
+
+      if (documents.Count == 0)
+         return references;
+
+      foreach (var searched in WithExtensionBlockMember(filter.Symbol))
+      {
+         foreach (var referenced in await SymbolFinder.FindReferencesAsync(searched, solution, ImmutableHashSet.CreateRange(documents), cancellationToken))
+         {
+            foreach (var reference in referenced.Locations.Where(reference => reference.IsImplicit))
+               references.TryAdd(reference.Location, reference);
+         }
+      }
+
+      return references;
    }
 
    /// <summary>

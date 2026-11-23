@@ -1111,8 +1111,87 @@ public static class Uses
    }
 
    /// <summary>
-   /// R2 implements IRes for int?, which neither a struct nor an unmanaged type argument can be. The loops reach
-   /// find_callers' receiver check, which a using skips.
+   /// X is bound by a type parameter Y, directly or through a further type parameter. The new(), class or ref struct
+   /// rule of Y leaves some types no type argument that they match and that meets every constraint of Y. No class from
+   /// Leaf or GLeaf&lt;T&gt; up to Mid, and none from AbsLeaf up to AbsMid, has a public parameterless constructor. S12
+   /// and Ref12 implement I1 and I2 apart, and SBoth and RefBoth implement I12, which extends both. Each class
+   /// implements IDisposable with a Dispose of its own, so that each Dispose runs only on its own type.
+   /// </summary>
+   [Fact]
+   public async Task OutgoingCallsAndFindCallers_BoundWithoutOneTypeArgumentForEveryConstraint_DoNotReachTheType()
+   {
+      var code = @"
+using System;
+
+public interface I1 { }
+public interface I2 { }
+public interface I12 : I1, I2 { }
+public class Mid : IDisposable { public Mid(int value) { } public void Dispose() { } }
+public sealed class Leaf : Mid, IDisposable { public Leaf(int value) : base(value) { } public new void Dispose() { } }
+public class Mid2 : Mid, IDisposable { public Mid2() : base(0) { } public new void Dispose() { } }
+public sealed class Leaf2 : Mid2, IDisposable { public Leaf2(int value) { } public new void Dispose() { } }
+public abstract class AbsMid : IDisposable { public void Dispose() { } }
+public sealed class AbsLeaf : AbsMid, IDisposable { public AbsLeaf(int value) { } public new void Dispose() { } }
+public sealed class GLeaf<T> : Mid, IDisposable { public GLeaf(int value) : base(value) { } public new void Dispose() { } }
+public struct S12 : I1, I2, IDisposable { public void Dispose() { } }
+public struct SBoth : I12, IDisposable { public void Dispose() { } }
+public struct GS<T> : I1, I2, IDisposable { public void Dispose() { } }
+public sealed class C12 : I1, I2, IDisposable { public void Dispose() { } }
+public ref struct RefRes : IDisposable { public void Dispose() { } }
+public ref struct Ref12 : I1, I2, IDisposable { public void Dispose() { } }
+public ref struct RefBoth : I12, IDisposable { public void Dispose() { } }
+
+public static class Uses
+{
+    public static void NewRef<Y, X>(X value) where Y : new() where X : Y, IDisposable, allows ref struct { using (value) { } }
+    public static void NewRefDeep<Z, Y, X>(X value) where Z : IDisposable, new() where Y : Z, allows ref struct where X : Y, IDisposable, allows ref struct { using (value) { } }
+    public static void NewAfterInterface<Z, Y, X>(X value) where Z : new() where Y : Z where X : Y, IDisposable, allows ref struct { using (value) { } }
+    public static void NewClass<Y, X>(X value) where Y : Mid, new() where X : Y { using (value) { } }
+    public static void NewAbstract<Y, X>(X value) where Y : AbsMid, new() where X : Y { using (value) { } }
+    public static void NewClassDeep<Z, Y, X>(X value) where Z : Mid, new() where Y : Z where X : Y { using (value) { } }
+    public static void RefPair<Y, X>(X value) where Y : I1, I2 where X : Y, IDisposable, allows ref struct { using (value) { } }
+    public static void RefPairDeep<Z, Y, X>(X value) where Z : I1, I2 where Y : Z, allows ref struct where X : Y, IDisposable, allows ref struct { using (value) { } }
+    public static void ClassPair<Y, X>(X value) where Y : class, I1, I2 where X : Y, IDisposable { using (value) { } }
+    public static void ClassPairDeep<Z, Y, X>(X value) where Z : class, I1, I2 where Y : Z where X : Y, IDisposable { using (value) { } }
+    public static void ClassSplit<Z, Y, X>(X value) where Z : I1, I2 where Y : class, Z where X : Y, IDisposable { using (value) { } }
+}";
+      var (workspace, document) = TestHelpers.CreateWorkspaceWithCode(code);
+      try
+      {
+         var solution = workspace.CurrentSolution;
+         string[] methods = ["NewRef", "NewRefDeep", "NewAfterInterface", "NewClass", "NewAbstract", "NewClassDeep", "RefPair", "RefPairDeep", "ClassPair", "ClassPairDeep", "ClassSplit"];
+         var listed = await ListInsertedCallsAsync(solution, document.Project, [.. methods.Select(method => ("Uses", method))]);
+         var (callers, references) = await FindDisposeCallersAndReferencesAsync(solution, document.Project,
+            ["Mid", "Leaf", "Mid2", "Leaf2", "AbsLeaf", "GLeaf`1", "S12", "SBoth", "GS`1", "C12", "RefRes", "Ref12", "RefBoth"]);
+
+         string[] classes = ["Mid", "Leaf", "Mid2", "Leaf2", "AbsLeaf", "GLeaf`1", "C12"];
+         string[] structs = ["S12", "SBoth", "GS`1"];
+         var reached = new (string Method, int Line, string[] Types)[]
+         {
+            ("NewRef", 24, [.. classes, .. structs]),
+            ("NewRefDeep", 25, ["Mid2", "Leaf2", "C12", .. structs]),
+            ("NewAfterInterface", 26, [.. classes, .. structs, "RefRes", "Ref12", "RefBoth"]),
+            ("NewClass", 27, ["Mid2", "Leaf2"]),
+            ("NewAbstract", 28, []),
+            ("NewClassDeep", 29, ["Mid2", "Leaf2"]),
+            ("RefPair", 30, ["C12", .. structs, "RefBoth"]),
+            ("RefPairDeep", 31, ["C12", .. structs, "RefBoth"]),
+            ("ClassPair", 32, ["SBoth", "C12"]),
+            ("ClassPairDeep", 33, ["SBoth", "C12"]),
+            ("ClassSplit", 34, ["SBoth", "C12"]),
+         };
+         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (method.Method, $"{type.Replace("`1", "<T>")}.Dispose()", method.Line))), listed, strict: true);
+         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (type, method.Method))), callers, strict: true);
+         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (type, method.Line, true))), references, strict: true);
+      }
+      finally
+      {
+         workspace.Dispose();
+      }
+   }
+
+   /// <summary>
+   /// R2 implements IRes for int?, which neither a struct nor an unmanaged type argument can be.
    /// </summary>
    [Fact]
    public async Task OutgoingCallsAndFindCallers_StructAndUnmanagedConstraints_DoNotReachANullableTypeArgument()
@@ -1150,9 +1229,8 @@ public static class Uses
             },
             listed,
             strict: true);
-         // Known difference, tracked by dotlens-b2a5: find_callers also lists the usings under R2.
          Assert.Equivalent(
-            new[] { ("R1", "Struct"), ("R1", "Unmanaged"), ("R1", "StructLoop"), ("R1", "UnmanagedLoop"), ("R2", "Struct"), ("R2", "Unmanaged") },
+            new[] { ("R1", "Struct"), ("R1", "Unmanaged"), ("R1", "StructLoop"), ("R1", "UnmanagedLoop") },
             callers,
             strict: true);
          Assert.Equivalent(new[] { ("R1", 13, true), ("R1", 14, true), ("R1", 15, true), ("R1", 16, true) }, references, strict: true);
@@ -1161,6 +1239,417 @@ public static class Uses
       {
          workspace.Dispose();
       }
+   }
+
+   /// <summary>
+   /// RN implements IRes for int?, which meets only object, ValueType and its own type as a constraint type, so no
+   /// interface constraint of a bound, directly or through a further type parameter. RI implements IRes for int.
+   /// </summary>
+   [Fact]
+   public async Task OutgoingCallsAndFindCallers_NullableArgumentUnderABound_ReachesOnlyTheBoundsThatObjectOrItselfMeets()
+   {
+      var code = @"
+using System;
+
+public interface I1 { }
+public interface IRes<X> : IDisposable { }
+public sealed class RI : IRes<int> { public void Dispose() { } }
+public sealed class RN : IRes<int?> { public void Dispose() { } }
+
+public static class Uses
+{
+    public static void Comparable<Y, X>(IRes<X> value) where X : Y where Y : IComparable { using (value) { } }
+    public static void Reference<Y, X>(IRes<X> value) where X : Y where Y : class { using (value) { } }
+    public static void Creatable<Y, X>(IRes<X> value) where X : Y where Y : new() { using (value) { } }
+    public static void Free<Y, X>(IRes<X> value) where X : Y { using (value) { } }
+    public static void ComparableDeep<Z, Y, X>(IRes<X> value) where X : Y where Y : Z where Z : IComparable { using (value) { } }
+    public static void ReferenceDeep<Z, Y, X>(IRes<X> value) where X : Y where Y : Z where Z : class { using (value) { } }
+    public static void Marked<Y, X>(IRes<X> value) where X : Y where Y : I1 { using (value) { } }
+}";
+      var (workspace, document) = TestHelpers.CreateWorkspaceWithCode(code);
+      try
+      {
+         var solution = workspace.CurrentSolution;
+         string[] methods = ["Comparable", "Reference", "Creatable", "Free", "ComparableDeep", "ReferenceDeep", "Marked"];
+         var listed = await ListInsertedCallsAsync(solution, document.Project, [.. methods.Select(method => ("Uses", method))]);
+         var (callers, references) = await FindDisposeCallersAndReferencesAsync(solution, document.Project, ["RI", "RN"]);
+
+         var reached = new (string Method, int Line, string[] Types)[]
+         {
+            ("Comparable", 11, ["RI"]),
+            ("Reference", 12, ["RI", "RN"]),
+            ("Creatable", 13, ["RI", "RN"]),
+            ("Free", 14, ["RI", "RN"]),
+            ("ComparableDeep", 15, ["RI"]),
+            ("ReferenceDeep", 16, ["RI", "RN"]),
+            ("Marked", 17, []),
+         };
+         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (method.Method, $"{type}.Dispose()", method.Line))), listed, strict: true);
+         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (type, method.Method))), callers, strict: true);
+         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (type, method.Line, true))), references, strict: true);
+      }
+      finally
+      {
+         workspace.Dispose();
+      }
+   }
+
+   /// <summary>
+   /// The struct's X is bound by a type parameter Y, directly or through a further type parameter Z, so an unmanaged X
+   /// needs a type argument for Y that it matches and that meets every constraint of Y: itself, object, or an interface
+   /// it implements, and for an enum also System.Enum and its interfaces. A bound with class and new() leaves only
+   /// object, which meets no interface or Enum constraint, and an enum implements no I1. One, Both and Kind give each
+   /// reached struct an unmanaged construction.
+   /// </summary>
+   [Fact]
+   public async Task OutgoingCallsAndFindCallers_UnmanagedConstraintThroughABound_ReachOnlyTheStructsWhoseBoundAStructArgumentMeets()
+   {
+      var code = @"
+using System;
+
+public interface I1 { }
+public interface I2 { }
+public interface I12 : I1, I2 { }
+public struct One : I1 { }
+public struct Both : I12 { }
+public enum Kind { A }
+public struct QClass<X, Y> : IDisposable where X : Y where Y : class { private X _value; public void Dispose() { } }
+public struct QNew<X, Y> : IDisposable where X : Y where Y : new() { private X _value; public void Dispose() { } }
+public struct QClassNew<X, Y> : IDisposable where X : Y where Y : class, new() { private X _value; public void Dispose() { } }
+public struct QClassNewMarked<X, Y> : IDisposable where X : Y where Y : class, I1, new() { private X _value; public void Dispose() { } }
+public struct QMarked<X, Y> : IDisposable where X : Y where Y : I1 { private X _value; public void Dispose() { } }
+public struct QClassMarked<X, Y> : IDisposable where X : Y where Y : class, I1 { private X _value; public void Dispose() { } }
+public struct QClassPair<X, Y> : IDisposable where X : Y where Y : class, I1, I2 { private X _value; public void Dispose() { } }
+public struct QNewMarked<X, Y> : IDisposable where X : Y where Y : I1, new() { private X _value; public void Dispose() { } }
+public struct QDeepClassNewMarked<X, Y, Z> : IDisposable where X : Y where Y : Z where Z : class, I1, new() { private X _value; public void Dispose() { } }
+public struct QDeepSplit<X, Y, Z> : IDisposable where X : Y where Y : class, Z where Z : I1, new() { private X _value; public void Dispose() { } }
+public struct QDeepClassNew<X, Y, Z> : IDisposable where X : Y where Y : Z where Z : class, new() { private X _value; public void Dispose() { } }
+public struct QDeepClassMarked<X, Y, Z> : IDisposable where X : Y where Y : class, Z where Z : I1 { private X _value; public void Dispose() { } }
+public struct QEnum<X, Y> : IDisposable where X : Y where Y : Enum { private X _value; public void Dispose() { } }
+public struct QClassComparable<X, Y> : IDisposable where X : Y where Y : class, IComparable { private X _value; public void Dispose() { } }
+public struct QEnumClass<X, Y> : IDisposable where X : Y where Y : class, Enum { private X _value; public void Dispose() { } }
+public struct QEnumClassConvertible<X, Y> : IDisposable where X : Y where Y : class, Enum, IConvertible { private X _value; public void Dispose() { } }
+public struct QEnumClassMarked<X, Y> : IDisposable where X : Y where Y : class, Enum, I1 { private X _value; public void Dispose() { } }
+public struct QEnumNew<X, Y> : IDisposable where X : Y where Y : Enum, new() { private X _value; public void Dispose() { } }
+public struct QEnumClassNew<X, Y> : IDisposable where X : Y where Y : class, Enum, new() { private X _value; public void Dispose() { } }
+public struct QEnumDeep<X, Y, Z> : IDisposable where X : Y where Y : Z where Z : Enum { private X _value; public void Dispose() { } }
+public struct QClassThenEnum<X, Y, Z> : IDisposable where X : Y where Y : class, Z where Z : Enum { private X _value; public void Dispose() { } }
+public struct QDeepClassEnum<X, Y, Z> : IDisposable where X : Y where Y : Z where Z : class, Enum { private X _value; public void Dispose() { } }
+public struct QDeeperClassEnum<X, Y, W, Z> : IDisposable where X : Y where Y : W where W : Z where Z : class, Enum { private X _value; public void Dispose() { } }
+public struct QMarkedEnumBound<X, Y> : IDisposable where X : I1, Y where Y : class, Enum { private X _value; public void Dispose() { } }
+public struct QConvertibleEnumBound<X, Y> : IDisposable where X : IConvertible, Y where Y : class, Enum { private X _value; public void Dispose() { } }
+public struct QEnumMarked<X> : IDisposable where X : Enum, I1 { private X _value; public void Dispose() { } }
+public struct QEnumMarkedBound<X, Y> : IDisposable where X : Enum, Y where Y : class, I1 { private X _value; public void Dispose() { } }
+
+public static class Uses
+{
+    public static void M<T>(T value) where T : unmanaged, IDisposable { using (value) { } }
+}";
+      var (workspace, document) = TestHelpers.CreateWorkspaceWithCode(code);
+      try
+      {
+         var solution = workspace.CurrentSolution;
+         var listed = await ListInsertedCallsAsync(solution, document.Project, [("Uses", "M")]);
+         var (callers, references) = await FindDisposeCallersAndReferencesAsync(solution, document.Project,
+         [
+            "QClass`2",
+            "QNew`2",
+            "QClassNew`2",
+            "QClassNewMarked`2",
+            "QMarked`2",
+            "QClassMarked`2",
+            "QClassPair`2",
+            "QNewMarked`2",
+            "QDeepClassNewMarked`3",
+            "QDeepSplit`3",
+            "QDeepClassNew`3",
+            "QDeepClassMarked`3",
+            "QEnum`2",
+            "QClassComparable`2",
+            "QEnumClass`2",
+            "QEnumClassConvertible`2",
+            "QEnumClassMarked`2",
+            "QEnumNew`2",
+            "QEnumClassNew`2",
+            "QEnumDeep`3",
+            "QClassThenEnum`3",
+            "QDeepClassEnum`3",
+            "QDeeperClassEnum`4",
+            "QMarkedEnumBound`2",
+            "QConvertibleEnumBound`2",
+            "QEnumMarked`1",
+            "QEnumMarkedBound`2",
+         ]);
+
+         (string Type, string Display)[] reached =
+         [
+            ("QClass`2", "QClass<X, Y>"),
+            ("QNew`2", "QNew<X, Y>"),
+            ("QClassNew`2", "QClassNew<X, Y>"),
+            ("QMarked`2", "QMarked<X, Y>"),
+            ("QClassMarked`2", "QClassMarked<X, Y>"),
+            ("QClassPair`2", "QClassPair<X, Y>"),
+            ("QNewMarked`2", "QNewMarked<X, Y>"),
+            ("QDeepClassNew`3", "QDeepClassNew<X, Y, Z>"),
+            ("QDeepClassMarked`3", "QDeepClassMarked<X, Y, Z>"),
+            ("QEnum`2", "QEnum<X, Y>"),
+            ("QClassComparable`2", "QClassComparable<X, Y>"),
+            ("QEnumClass`2", "QEnumClass<X, Y>"),
+            ("QEnumClassConvertible`2", "QEnumClassConvertible<X, Y>"),
+            ("QEnumNew`2", "QEnumNew<X, Y>"),
+            ("QEnumDeep`3", "QEnumDeep<X, Y, Z>"),
+            ("QClassThenEnum`3", "QClassThenEnum<X, Y, Z>"),
+            ("QDeepClassEnum`3", "QDeepClassEnum<X, Y, Z>"),
+            ("QDeeperClassEnum`4", "QDeeperClassEnum<X, Y, W, Z>"),
+            ("QConvertibleEnumBound`2", "QConvertibleEnumBound<X, Y>"),
+         ];
+         Assert.Equivalent(reached.Select(type => ("M", $"{type.Display}.Dispose()", 40)), listed, strict: true);
+         Assert.Equivalent(reached.Select(type => (type.Type, "M")), callers, strict: true);
+         Assert.Equivalent(reached.Select(type => (type.Type, 40, true)), references, strict: true);
+      }
+      finally
+      {
+         workspace.Dispose();
+      }
+   }
+
+   /// <summary>
+   /// The loops, usings and awaits have receivers of interface, class, sealed class and type parameter types. The method
+   /// Explicit calls MoveNext in a foreach collection, a using resource and a collection initializer, at sites whose
+   /// own inserted calls cannot run on an En.
+   /// </summary>
+   [Fact]
+   public async Task OutgoingCallsAndFindCallers_InsertedCallsOnEachKindOfReceiver_ListOnlyTheReceiversThatCanRunTheMember()
+   {
+      var code = @"
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Threading.Tasks;
+
+public sealed class Item { }
+public sealed class Other { }
+public sealed class En : IEnumerator<Item> { public Item Current => new(); object IEnumerator.Current => Current; public bool MoveNext() => false; public void Reset() { } public void Dispose() { } }
+public sealed class Items : IEnumerable<Item> { public IEnumerator<Item> GetEnumerator() => new En(); IEnumerator IEnumerable.GetEnumerator() => GetEnumerator(); }
+public class Res : IDisposable { public virtual void Dispose() { } }
+public class DerivedRes : Res { public override void Dispose() { } }
+public sealed class SealedRes : Res { }
+public sealed class Waiter : INotifyCompletion { public bool IsCompleted => true; public void GetResult() { } public void OnCompleted(Action next) { } }
+public interface IWaitable { Waiter GetAwaiter(); }
+public interface ISubWaitable : IWaitable { }
+public sealed class Waitable : IWaitable { public Waiter GetAwaiter() => new(); }
+public sealed class OtherWaitable : ISubWaitable { public Waiter GetAwaiter() => new(); }
+
+public static class Uses
+{
+    public static void ItemLoop(IEnumerable<Item> items) { foreach (var item in items) { } }
+    public static void OtherLoop(IEnumerable<Other> others) { foreach (var other in others) { } }
+    public static void ObjectLoop(IEnumerable<object> values) { foreach (var value in values) { } }
+    public static void PlainLoop(IEnumerable values) { foreach (var value in values) { } }
+    public static void SealedLoop(Items items) { foreach (var item in items) { } }
+    public static void ItemParameterLoop<T>(T items) where T : IEnumerable<Item> { foreach (var item in items) { } }
+    public static void OtherParameterLoop<T>(T others) where T : IEnumerable<Other> { foreach (var other in others) { } }
+    public static void AnyRelease(IDisposable resource) { using (resource) { } }
+    public static void BaseRelease(Res resource) { using (resource) { } }
+    public static void SealedRelease(SealedRes resource) { using (resource) { } }
+    public static void DerivedRelease(DerivedRes resource) { using (resource) { } }
+    public static void SealedParameterRelease<T>(T resource) where T : SealedRes { using (resource) { } }
+    public static async Task Wait(IWaitable value) { await value; }
+    public static async Task WaitSub(ISubWaitable value) { await value; }
+    public static void Explicit(IEnumerable<Other> others, SealedRes resource, IEnumerator<Item> cursor)
+    {
+        foreach (var other in Pick(cursor.MoveNext(), others)) { }
+        using (Pick(cursor.MoveNext(), resource)) { }
+        var flags = new List<bool> { cursor.MoveNext() };
+    }
+
+    private static T Pick<T>(bool flag, T value) => value;
+}";
+      var (workspace, document) = TestHelpers.CreateWorkspaceWithCode(code);
+      try
+      {
+         var solution = workspace.CurrentSolution;
+         var compilation = await document.Project.GetCompilationAsync(CT) ?? throw new InvalidOperationException("The project compiles");
+         var uses = compilation.GetTypeByMetadataName("Uses") ?? throw new InvalidOperationException("The code declares Uses");
+         string[] members = ["En.MoveNext()", "DerivedRes.Dispose()", "Waitable.GetAwaiter()"];
+         var inserted = new List<(string Callee, string Method, int Line, int Column)>();
+         foreach (var method in uses.GetMembers().OfType<IMethodSymbol>().Where(method => method.MethodKind == MethodKind.Ordinary))
+         {
+            inserted.AddRange((await OutgoingCalls.FindAsync(method, solution, CT))
+               .Where(call => call.Kind != OutgoingCallKind.Explicit && members.Contains(call.Callee.ToDisplayString()))
+               .Select(call => (call.Callee.ToDisplayString(), method.Name, Line(call.Location), Column(call.Location))));
+         }
+
+         var reported = new List<(string Callee, string Method, int Line, int Column)>();
+         var implicitReferences = new List<(string Callee, int Line, int Column)>();
+         foreach (var (type, name) in new[] { ("En", "MoveNext"), ("DerivedRes", "Dispose"), ("Waitable", "GetAwaiter") })
+         {
+            var member = Assert.Single(compilation.GetTypeByMetadataName(type)?.GetMembers(name) ?? []);
+            foreach (var caller in await ReferenceSearch.FindCallersAsync(member, solution, CT))
+               reported.AddRange(caller.Locations.Select(location => (member.ToDisplayString(), caller.CallingSymbol?.Name ?? "", Line(location), Column(location))));
+            implicitReferences.AddRange((await ReferenceSearch.FindReferencesAsync(member, solution, CT))
+               .Where(reference => reference.IsImplicit)
+               .Select(reference => (member.ToDisplayString(), Line(reference.Location), Column(reference.Location))));
+         }
+
+         (string Callee, string Method, int Line, int Column)[] reachable =
+         [
+            ("En.MoveNext()", "ItemLoop", 23, 60), ("En.MoveNext()", "ObjectLoop", 25, 65), ("En.MoveNext()", "PlainLoop", 26, 56),
+            ("En.MoveNext()", "SealedLoop", 27, 50), ("En.MoveNext()", "ItemParameterLoop", 28, 84),
+            ("DerivedRes.Dispose()", "AnyRelease", 30, 59), ("DerivedRes.Dispose()", "BaseRelease", 31, 52), ("DerivedRes.Dispose()", "DerivedRelease", 33, 62),
+            ("Waitable.GetAwaiter()", "Wait", 35, 54),
+         ];
+         Assert.Equivalent(reachable, inserted, strict: true);
+         Assert.Equivalent(reachable.Select(site => (site.Callee, site.Line, site.Column)), implicitReferences, strict: true);
+         Assert.Equivalent(
+            reachable.Concat([("En.MoveNext()", "Explicit", 39, 43), ("En.MoveNext()", "Explicit", 40, 28), ("En.MoveNext()", "Explicit", 41, 45)]),
+            reported,
+            strict: true);
+      }
+      finally
+      {
+         workspace.Dispose();
+      }
+   }
+
+   /// <summary>
+   /// The sites in the fixture project that use each member, as find_callers lists them, and whether each is implicit.
+   /// The loops over IEnumerable&lt;object&gt; and over IEnumerable&lt;T&gt; can run ParityOneCursor, through covariance and
+   /// with ParityOneItem for T. The other loops and the using on ParitySealedResource cannot.
+   /// </summary>
+   private static readonly Dictionary<string, (string Caller, string File, int Line, int Column, bool IsImplicit)[]> ReachingSites = new()
+   {
+      ["ParityOneCursor.MoveNext"] =
+      [
+         ("Loops", "CompilerInsertedDispatch.cs", 199, 7, true),
+         ("Count", "CompilerInsertedGenericReceivers.cs", 40, 7, true),
+         ("OneEnumerator", Fixture, 544, 7, true),
+      ],
+      ["ParityOneCursor.Current"] =
+      [
+         ("Loops", "CompilerInsertedDispatch.cs", 199, 7, true),
+         ("Count", "CompilerInsertedGenericReceivers.cs", 40, 7, true),
+         ("System.Collections.IEnumerator.Current", Fixture, 459, 34, false),
+         ("OneEnumerator", Fixture, 544, 7, true),
+      ],
+      ["ParityDerivedResource.Dispose"] =
+      [
+         ("Unsealed", Fixture, 558, 7, true),
+         ("Derived", Fixture, 565, 7, true),
+      ],
+   };
+
+   [Theory]
+   [InlineData("ParityOneCursor.MoveNext")]
+   [InlineData("ParityOneCursor.Current")]
+   [InlineData("ParityDerivedResource.Dispose")]
+   public async Task FindCallersAndFindReferences_InsertedCallThroughABaseOrInterfaceMember_ListOnlyTheSitesWhoseReceiverCanRunTheMember(string member)
+   {
+      var solution = _fixture.Workspace.EnsureSolutionLoaded();
+      var compilation = await solution.Projects.First().GetCompilationAsync(CT) ?? throw new InvalidOperationException("The fixture project compiles");
+      var symbol = FindMember(compilation, member);
+
+      var callers = await ReferenceSearch.FindCallersAsync(symbol, solution, CT);
+      var references = await ReferenceSearch.FindReferencesAsync(symbol, solution, CT);
+
+      Assert.Equivalent(
+         ReachingSites[member].Select(site => (site.Caller, site.File, site.Line, site.Column)),
+         callers.SelectMany(caller => caller.Locations.Select(location => (caller.CallingSymbol?.Name ?? "", FileName(location), Line(location), Column(location)))),
+         strict: true);
+      Assert.Equivalent(
+         ReachingSites[member].Where(site => site.IsImplicit).Select(site => (site.File, site.Line, site.Column)),
+         references.Where(reference => reference.IsImplicit).Select(reference => (FileName(reference.Location), Line(reference.Location), Column(reference.Location))),
+         strict: true);
+   }
+
+   /// <summary>
+   /// The callees of the inserted calls in the fixture methods, each with the sites inside those methods where
+   /// get_outgoing_calls lists it and where find_callers lists it. Find-callers also lists a site under each member
+   /// that a callee listed there overrides or implements.
+   /// </summary>
+   [Fact]
+   public async Task FindCallers_CalleesOfInsertedCalls_ListInTheFixtureMethodsExactlyTheSitesThatOutgoingCallsLists()
+   {
+      var solution = _fixture.Workspace.EnsureSolutionLoaded();
+      var service = new SymbolLookupService(_fixture.Workspace);
+      var callsByMethod = new List<(string Key, IMethodSymbol Method, List<OutgoingCall> Calls)>();
+      foreach (var key in ExpectedCalls.Keys)
+      {
+         var method = (await service.FindSingleAsync<IMethodSymbol>(Lookup(key), m => m.IsCallableMethod(), CT)).Symbol;
+         callsByMethod.Add((key, method.PartialImplementationPart ?? method, await OutgoingCalls.FindAsync(method, solution, CT)));
+      }
+
+      var callees = callsByMethod
+         .SelectMany(entry => entry.Calls)
+         .Where(call => call.Kind != OutgoingCallKind.Explicit)
+         .Select(call => call.Callee)
+         .Distinct(ReferenceSearch.DeclarationComparer.Instance)
+         .ToList();
+      Assert.NotEmpty(callees);
+      var differences = new List<string>();
+      foreach (var callee in callees)
+      {
+         var listed = callsByMethod
+            .SelectMany(entry => entry.Calls
+               .Where(call => ReferenceSearch.DeclarationComparer.Instance.Equals(call.Callee, callee))
+               .Select(call => (entry.Key, Line(call.Location), Column(call.Location))))
+            .Distinct()
+            .Order()
+            .ToList();
+         var reported = new List<(string Key, int Line, int Column)>();
+         foreach (var caller in await ReferenceSearch.FindCallersAsync(callee, solution, CT))
+         {
+            foreach (var (key, _, calls) in callsByMethod.Where(entry => IsDeclaredIn(caller.CallingSymbol, entry.Method)))
+            {
+               reported.AddRange(caller.Locations
+                  .Where(location => calls.Any(call => IsAt(call.Location, location) && ReferenceSearch.DeclarationComparer.Instance.Equals(call.Callee, callee))
+                     || !calls.Any(call => IsAt(call.Location, location) && OverridesOrImplements(call.Callee, callee)))
+                  .Select(location => (key, Line(location), Column(location))));
+            }
+         }
+
+         var found = reported.Distinct().Order().ToList();
+         if (!listed.SequenceEqual(found))
+            differences.Add($"{callee.ToDisplayString()}: get_outgoing_calls lists [{string.Join(", ", listed)}], find_callers lists [{string.Join(", ", found)}]");
+      }
+
+      Assert.True(differences.Count == 0, string.Join("\n", differences));
+   }
+
+   /// <summary>
+   /// Returns whether <paramref name="member"/> overrides or implements <paramref name="baseMember"/>, directly or
+   /// through other members, as the compiler binds them.
+   /// </summary>
+   private static bool OverridesOrImplements(ISymbol member, ISymbol baseMember)
+   {
+      var pending = new Stack<ISymbol>([member]);
+      var seen = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+      while (pending.TryPop(out var current))
+      {
+         if (!seen.Add(current.OriginalDefinition))
+            continue;
+
+         if (!ReferenceEquals(current, member) && ReferenceSearch.DeclarationComparer.Instance.Equals(current.OriginalDefinition, baseMember.OriginalDefinition))
+            return true;
+
+         IEnumerable<ISymbol?> declared = current switch
+         {
+            IMethodSymbol method => [method.OverriddenMethod, .. method.ExplicitInterfaceImplementations],
+            IPropertySymbol property => [property.OverriddenProperty, .. property.ExplicitInterfaceImplementations],
+            _ => [],
+         };
+         foreach (var candidate in declared.OfType<ISymbol>())
+            pending.Push(candidate);
+
+         var implemented = current.ContainingType.AllInterfaces
+            .SelectMany(contract => contract.GetMembers())
+            .Where(candidate => SymbolEqualityComparer.Default.Equals(current.ContainingType.FindImplementationForInterfaceMember(candidate)?.OriginalDefinition, current.OriginalDefinition));
+         foreach (var candidate in implemented)
+            pending.Push(candidate);
+      }
+
+      return false;
    }
 
    /// <summary>
@@ -1601,6 +2090,8 @@ public static class Uses
    private static int Line(Location location) => location.GetLineSpan().StartLinePosition.Line + 1;
 
    private static int Column(Location location) => location.GetLineSpan().StartLinePosition.Character + 1;
+
+   private static string FileName(Location location) => Path.GetFileName(location.SourceTree?.FilePath ?? "");
 
    private static string Describe(SymbolResponse symbol) =>
       $"{symbol.ContainingType}.{symbol.Name}".Replace("ReferenceSearchTestProject.", "");
