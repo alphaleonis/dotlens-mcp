@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using DotLens.Tools.Shared;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -451,6 +452,63 @@ public class ReferenceSearchTests
       Assert.False(SymbolEqualityComparer.Default.Equals(copies[0], copies[1]));
       Assert.True(ReferenceSearch.DeclarationComparer.Instance.Equals(copies[0], copies[1]));
       Assert.Equal(ReferenceSearch.DeclarationComparer.Instance.GetHashCode(copies[0]), ReferenceSearch.DeclarationComparer.Instance.GetHashCode(copies[1]));
+   }
+
+   /// <summary>
+   /// The inserted Dispose of a using on IThing can run the Dispose of each of 200, then 2000, implementing classes, so
+   /// a search that grows linearly takes about ten times as long for the second. The minimum of several warm rounds
+   /// keeps the ratio steady on a loaded machine.
+   /// </summary>
+   [Fact]
+   public async Task FindInsertedCallTargets_InterfaceWithTenTimesTheImplementations_TakesAboutTenTimesAsLong()
+   {
+      var cells = new List<(int Count, Func<Task<List<ISymbol>>> Find)>();
+      var workspaces = new List<AdhocWorkspace>();
+      try
+      {
+         foreach (var count in new[] { 200, 2000 })
+         {
+            var code = string.Join("\n", ["public interface IThing : System.IDisposable { }", .. Enumerable.Range(0, count).Select(index => $"public class C{index} : IThing {{ public void Dispose() {{ }} }}")]);
+            var (workspace, document) = TestHelpers.CreateWorkspaceWithCode(code);
+            workspaces.Add(workspace);
+            var compilation = await document.Project.GetCompilationAsync(CT) ?? throw new InvalidOperationException("The project compiles");
+            var thing = compilation.GetTypeByMetadataName("IThing") ?? throw new InvalidOperationException("The code declares IThing");
+            var dispose = Assert.Single(compilation.GetSpecialType(SpecialType.System_IDisposable).GetMembers("Dispose"));
+            cells.Add((count, () => ReferenceSearch.FindInsertedCallTargetsAsync(dispose, [thing], compilation, workspace.CurrentSolution, CT)));
+         }
+
+         for (var round = 0; round < 3; round++)
+         {
+            foreach (var (_, find) in cells)
+               await find();
+         }
+
+         var fastest = cells.Select(_ => TimeSpan.MaxValue).ToArray();
+         for (var round = 0; round < 7; round++)
+         {
+            for (var index = 0; index < cells.Count; index++)
+            {
+               var watch = Stopwatch.StartNew();
+               await cells[index].Find();
+               if (watch.Elapsed < fastest[index])
+                  fastest[index] = watch.Elapsed;
+            }
+         }
+
+         foreach (var (count, find) in cells)
+         {
+            Assert.Equal(
+               Enumerable.Range(0, count).Select(index => $"C{index}.Dispose()").Order(StringComparer.Ordinal),
+               (await find()).Select(target => target.ToDisplayString()).Order(StringComparer.Ordinal));
+         }
+
+         Assert.True(fastest[1] < fastest[0] * 20, $"200 classes took {fastest[0].TotalMilliseconds:F1} ms and 2000 took {fastest[1].TotalMilliseconds:F1} ms");
+      }
+      finally
+      {
+         foreach (var workspace in workspaces)
+            workspace.Dispose();
+      }
    }
 
    [Fact]

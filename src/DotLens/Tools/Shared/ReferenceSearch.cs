@@ -269,11 +269,17 @@ internal static class ReferenceSearch
             return types;
       }
 
-      foreach (var baseClass in types.Where(type => type is { TypeKind: TypeKind.Class, IsSealed: false }).ToList())
+      foreach (var baseClass in types.Where(type => type is { TypeKind: TypeKind.Class, IsSealed: false }).Distinct<INamedTypeSymbol>(SymbolEqualityComparer.Default).ToList())
          types.AddRange(await SearchProjectsAsync(solution, baseClass.OriginalDefinition, projects =>
             SymbolFinder.FindDerivedClassesAsync(baseClass.OriginalDefinition, solution, transitive: true, projects, cancellationToken), cancellationToken));
 
-      return [.. types.Where(type => type is { TypeKind: TypeKind.Class or TypeKind.Struct, IsAbstract: false } && IsAssignableTo(type, receiver, compilation, cancellationToken))];
+      // The searches return a class once for each of its bases in the list; each is checked and dispatched once.
+      return
+      [
+         .. types
+            .Distinct<INamedTypeSymbol>(SymbolEqualityComparer.Default)
+            .Where(type => type is { TypeKind: TypeKind.Class or TypeKind.Struct, IsAbstract: false } && IsAssignableTo(type, receiver, compilation, cancellationToken)),
+      ];
    }
 
    /// <summary>
@@ -2536,7 +2542,8 @@ internal static class ReferenceSearch
                   && first.GetDocumentationCommentId() == second.GetDocumentationCommentId()
                   && HaveSameDeclaration(first, second))));
 
-      public int GetHashCode(ISymbol symbol) => HashCode.Combine(symbol.Kind, symbol.Name);
+      // Equal symbols share a documentation ID, and the ID keeps apart the members of one name in many types.
+      public int GetHashCode(ISymbol symbol) => HashCode.Combine(symbol.Kind, symbol.Name, symbol.GetDocumentationCommentId());
    }
 
    /// <summary>
