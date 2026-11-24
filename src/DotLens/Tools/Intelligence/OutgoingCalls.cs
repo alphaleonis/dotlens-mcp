@@ -3,7 +3,8 @@ using Microsoft.CodeAnalysis.Operations;
 namespace DotLens.Tools.Intelligence;
 
 /// <summary>
-/// How a method calls a member: by naming it, or with code for which the compiler inserts the call.
+/// How a method calls a member: by naming it, with code for which the compiler inserts the call, or by handing over a
+/// method group.
 /// </summary>
 public enum OutgoingCallKind
 {
@@ -71,11 +72,16 @@ public enum OutgoingCallKind
    CollectionInitializer,
 
    /// <summary>
-   /// A call that names a virtual, abstract or interface member, as an override or implementation of that member,
-   /// abstract ones included, that find_callers lists the call under. The member that the call names has the kind
-   /// <see cref="Explicit"/> at the same site.
+   /// A call or method group that names a virtual, abstract or interface member, as an override or implementation of
+   /// that member, abstract ones included, that find_callers lists the site under. The member that the site names has
+   /// the kind <see cref="Explicit"/> or <see cref="MethodGroup"/> at the same site.
    /// </summary>
    Dispatch,
+
+   /// <summary>
+   /// A method group: a method that code hands over as a delegate or function pointer without calling it.
+   /// </summary>
+   MethodGroup,
 }
 
 /// <summary>
@@ -93,11 +99,11 @@ internal sealed record OutgoingCall(ISymbol Callee, Location Location, OutgoingC
 /// </summary>
 /// <remarks>
 /// The operation tree gives the calls that find-references reports itself, and <see cref="ImplicitCalls"/> the calls
-/// that the compiler inserts and find-references misses. A call that names its callee is listed under the member it
-/// binds to, whatever declares it, and under the overrides and implementations in source that find_callers lists it
-/// under, see <see cref="ReferenceSearch.NamedCallTargets"/>. Any other call is listed under the members in source
-/// that it can run, see <see cref="ReferenceSearch.FindInsertedCallTargetsAsync"/>, so the framework members that
-/// every await, async method or interpolated string calls stay out.
+/// that the compiler inserts and find-references misses. A call or method group that names its callee is listed under
+/// the member it binds to, whatever declares it, and under the overrides and implementations in source that
+/// find_callers lists it under, see <see cref="ReferenceSearch.NamedCallTargets"/>. Any other call is listed under the
+/// members in source that it can run, see <see cref="ReferenceSearch.FindInsertedCallTargetsAsync"/>, so the framework
+/// members that every await, async method or interpolated string calls stay out.
 /// </remarks>
 internal static class OutgoingCalls
 {
@@ -112,7 +118,8 @@ internal static class OutgoingCalls
    /// A partial method's calls are those of its implementation. A constructor's field initializers count under their
    /// fields, and its implicit base constructor call is not listed, as find_callers lists neither under the constructor.
    /// The calls of that base call's params collection are listed.
-   /// The operand of nameof, a method group and an attribute name a member without calling it.
+   /// The operand of nameof and an attribute name a member without calling it, so neither is listed. A method group is
+   /// listed with the kind <see cref="OutgoingCallKind.MethodGroup"/>, though handing it over calls nothing.
    /// </remarks>
    public static async Task<List<OutgoingCall>> FindAsync(IMethodSymbol method, Solution solution, CancellationToken cancellationToken)
    {
@@ -244,6 +251,9 @@ internal static class OutgoingCalls
             break;
          case IEventReferenceOperation { IsImplicit: false } reference:
             calls.Add(model, reference.Event, GetNameLocation(reference.Syntax), OutgoingCallKind.Explicit);
+            break;
+         case IMethodReferenceOperation { IsImplicit: false } reference:
+            calls.Add(model, reference.Method, GetNameLocation(reference.Syntax), OutgoingCallKind.MethodGroup);
             break;
          case IBinaryOperation { IsImplicit: false, OperatorMethod: { } method, Syntax: BinaryExpressionSyntax binary }:
             calls.Add(model, method, binary.OperatorToken.GetLocation(), OutgoingCallKind.Operator);
@@ -431,9 +441,9 @@ internal static class OutgoingCalls
       /// <see cref="OutgoingCallKind.Dispatch"/> entries, each part sorted by file path and then by position.
       /// </summary>
       /// <remarks>
-      /// A call that names its callee is listed under the member it binds to, whatever declares it, and under each member
-      /// of <see cref="ReferenceSearch.NamedCallTargets"/>. A call that the compiler inserts is listed under each member
-      /// in source that it can run, see <see cref="ReferenceSearch.FindInsertedCallTargetsAsync"/>. A user-defined conversion has the kind Conversion
+      /// A call or method group that names its callee is listed under the member it binds to, whatever declares it, and
+      /// under each member of <see cref="ReferenceSearch.NamedCallTargets"/>. A call that the compiler inserts is listed
+      /// under each member in source that it can run, see <see cref="ReferenceSearch.FindInsertedCallTargetsAsync"/>. A user-defined conversion has the kind Conversion
       /// whatever code inserts it, so both sources give a site one kind.
       /// <para>
       /// A call on an object member can reach every override in the solution, so the Dispatch entries come last and a
@@ -450,7 +460,7 @@ internal static class OutgoingCalls
             var kind = callee is IMethodSymbol { MethodKind: MethodKind.Conversion } ? OutgoingCallKind.Conversion : foundKind;
             IReadOnlyList<ISymbol> targets = [callee];
             IReadOnlyList<ISymbol> dispatched = [];
-            if (kind == OutgoingCallKind.Explicit)
+            if (kind is OutgoingCallKind.Explicit or OutgoingCallKind.MethodGroup)
             {
                var document = solution.GetDocument(model.SyntaxTree);
                dispatched = [.. (await _namedCallTargets.FindAsync(callee, document, location, cancellationToken)).Select(target => ToCompilation(target, model.Compilation, solution))];
