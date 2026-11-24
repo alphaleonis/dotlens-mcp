@@ -790,25 +790,45 @@ internal static class ReferenceSearch
          if (type.AllInterfaces.Any(known => IsSameSymbol(known, @interface)))
             return true;
 
-         // Types that implement another copy of a linked interface implement only that copy, so each copy is searched.
          var definition = @interface.OriginalDefinition;
          if (definition.GetDocumentationCommentId() is not { } id)
             return true;
 
-         if (!implementers.TryGetValue(id, out var types))
+         var key = GetDeclarationKey(definition, id);
+         if (key is null || !implementers.TryGetValue(key, out var types))
          {
-            types = null;
-            if (await FindDeclarationCopiesAsync(definition, solution, cancellationToken) is { } copies)
-            {
-               types = [];
-               foreach (var copy in copies.OfType<INamedTypeSymbol>())
-                  types.AddRange(await SymbolFinder.FindImplementationsAsync(copy, solution, transitive: true, cancellationToken: cancellationToken));
-            }
-
-            implementers[id] = types;
+            types = await FindImplementersAsync(definition);
+            if (key is not null)
+               implementers[key] = types;
          }
 
          return types is null || types.Any(implementer => DerivesFrom(implementer, type));
+      }
+
+      // Types that implement another copy of a linked interface implement only that copy, so each copy is searched. The
+      // other versions of an assembly need no search of their own, see the parity test
+      // FindReferencesAndFindCallers_SiblingThroughMetadataMember_FollowTheImplementersOfEachVersionOfAnInterface.
+      // The copies of a platform interface do, see FindMetadataCopiesAsync.
+      async Task<List<INamedTypeSymbol>?> FindImplementersAsync(INamedTypeSymbol definition)
+      {
+         List<ISymbol> copies;
+         if (IsInSource(definition))
+         {
+            if (await FindDeclarationCopiesAsync(definition, solution, cancellationToken) is not { } sourceCopies)
+               return null;
+
+            copies = sourceCopies;
+         }
+         else
+         {
+            copies = [definition, .. (await FindMetadataCopiesAsync(definition, solution, cancellationToken)).Select(entry => entry.Copy)];
+         }
+
+         var types = new List<INamedTypeSymbol>();
+         foreach (var copy in copies.OfType<INamedTypeSymbol>())
+            types.AddRange(await SymbolFinder.FindImplementationsAsync(copy, solution, transitive: true, cancellationToken: cancellationToken));
+
+         return types;
       }
 
       static bool CanBeOverridden(ISymbol member) =>
@@ -850,6 +870,31 @@ internal static class ReferenceSearch
       }
 
       return copies;
+   }
+
+   /// <summary>
+   /// Returns a key that the copies of one declaration share and that different declarations with one documentation ID
+   /// do not share.
+   /// </summary>
+   /// <param name="definition">The symbol's original definition.</param>
+   /// <param name="id">The definition's documentation ID.</param>
+   /// <returns>
+   /// For a symbol in source, the ID with the paths of the files that declare it, which
+   /// <see cref="FindDeclarationCopiesAsync"/> follows. For a symbol from metadata, the ID with its assembly's name, or with
+   /// none for a platform symbol, as <see cref="IsSameSymbol"/> matches symbols from metadata. Null when a declaration in
+   /// source has no file path.
+   /// </returns>
+   /// <remarks>Paths compare ignoring letter case, as in <see cref="HaveSameDeclaration"/>.</remarks>
+   private static string? GetDeclarationKey(ISymbol definition, string id)
+   {
+      if (!IsInSource(definition))
+         return IsPlatformSymbol(definition) ? $"{id}\0platform" : $"{id}\0assembly\0{definition.ContainingAssembly?.Identity.Name}";
+
+      var paths = definition.Locations.Where(location => location.IsInSource).Select(location => location.SourceTree?.FilePath).ToList();
+      if (paths.Any(path => string.IsNullOrEmpty(path)))
+         return null;
+
+      return string.Join('\0', [id, "source", .. paths.OfType<string>().Select(path => path.ToUpperInvariant()).Distinct().Order(StringComparer.Ordinal)]);
    }
 
    /// <summary>

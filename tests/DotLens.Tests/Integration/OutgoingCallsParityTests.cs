@@ -5080,6 +5080,255 @@ public static class U
       Assert.Equivalent(expectedSites, callers, strict: true);
    }
 
+   /// <summary>
+   /// First and Second each declare their own IClear in their own file, and Third refers to both. So
+   /// List&lt;int&gt;.Clear implements both interfaces' Clear, through a different C in each project.
+   /// </summary>
+   [Fact]
+   public async Task FindReferencesAndFindCallers_SiblingThroughMetadataMember_ListTheSameSitesForTwoUnrelatedSameNamedInterfaces()
+   {
+      var own = """
+using System.Collections.Generic;
+public interface IClear { void Clear(); }
+public sealed class C : List<int>, IClear { }
+public static class Uses
+{
+    public static void Run(C c, IClear m, List<int> l)
+    {
+        c.Clear();
+        m.Clear();
+        l.Clear();
+    }
+}
+""";
+      var third = """
+using System.Collections.Generic;
+public static class ThirdUses
+{
+    public static void Run(List<int> l)
+    {
+        l.Clear();
+    }
+}
+""";
+      using var workspace = new AdhocWorkspace();
+      var (solution, first) = AddProject(workspace.CurrentSolution, "First", "First", [], [("First.cs", own)]);
+      (solution, var second) = AddProject(solution, "Second", "Second", [], [("Second.cs", own)]);
+      (solution, _) = AddProject(solution, "Third", "Third", [], [("Third.cs", third)], [first, second]);
+      await AssertNoErrorsAsync(solution);
+
+      foreach (var (projectId, file) in new[] { (first, "First.cs"), (second, "Second.cs") })
+      {
+         var member = await GetMemberAsync(solution, projectId, "IClear", "Clear");
+
+         var references = await FindReferenceSitesAsync(member, solution);
+         var callers = await FindCallerSitesAsync(member, solution);
+
+         (string?, int, int)[] expected = [(file, 8, 11), (file, 9, 11), (file, 10, 11), ("Third.cs", 6, 11)];
+         Assert.Equivalent(expected, references, strict: true);
+         Assert.Equivalent(expected, callers, strict: true);
+      }
+   }
+
+   /// <summary>
+   /// The solution of <see cref="AddSameNamedInterfacesAsync"/>. find_callers lists only the calls that can run the
+   /// searched member.
+   /// </summary>
+   [Theory]
+   [InlineData("First", "IClear", new[] { "9:11", "11:14", "12:11", "14:12" })]
+   [InlineData("Second", "IClear", new[] { "10:11", "11:14", "13:11", "15:12" })]
+   [InlineData("Third", "Both", new[] { "11:14", "14:12", "15:12" })]
+   public async Task FindReferences_SiblingThroughMetadataMember_FollowsEachOfTwoSameNamedInterfacesThatOneClassImplements(
+      string project, string type, string[] callerSites)
+   {
+      using var workspace = new AdhocWorkspace();
+      var solution = await AddSameNamedInterfacesAsync(workspace.CurrentSolution);
+      var member = await GetMemberAsync(solution, solution.Projects.Single(candidate => candidate.Name == project).Id, type, "Clear");
+
+      var references = await FindReferenceSitesAsync(member, solution);
+      var callers = await FindCallerSitesAsync(member, solution);
+
+      Assert.Equivalent(SameNamedInterfaceSites, references.Select(site => $"{site.File}:{site.Line}:{site.Column}"), strict: true);
+      Assert.Equivalent(callerSites.Select(site => $"Third.cs:{site}"), callers.Select(site => $"{site.File}:{site.Line}:{site.Column}"), strict: true);
+   }
+
+   /// <summary>
+   /// The solution of <see cref="AddSameNamedInterfacesAsync"/>, through the tools that list the sites of find_references.
+   /// </summary>
+   [Theory]
+   [InlineData("First", "IClear.Clear")]
+   [InlineData("Second", "IClear.Clear")]
+   [InlineData("Third", "Both.Clear")]
+   public async Task FindReferencesAnalyzeChangeImpactAndAnalyzeMethod_SiblingThroughMetadataMember_ListEachOfTwoSameNamedInterfaces(string project, string name)
+   {
+      using var workspace = new AdhocWorkspace();
+      var solution = await AddSameNamedInterfacesAsync(workspace.CurrentSolution);
+      var document = solution.Projects.Single(candidate => candidate.Name == "Third").Documents.Single();
+      var view = FakeWorkspace(solution, document);
+      var lookup = new LookupByName { Name = name, Project = project };
+
+      var references = await new FindReferencesTool(view, new SymbolLookupService(view)).FindReferencesAsync(lookup, cancellationToken: CT);
+      var impact = await new AnalyzeChangeImpactTool(view, new SymbolLookupService(view)).AnalyzeChangeImpactAsync(lookup, ChangeType.Rename, "Renamed", cancellationToken: CT);
+      var analysis = await new AnalyzeMethodTool(view, new SymbolLookupService(view)).AnalyzeMethodAsync(lookup, cancellationToken: CT);
+
+      Assert.Equivalent(
+         SameNamedInterfaceSites,
+         (references.Data.References ?? throw new InvalidOperationException("Compact verbosity lists references")).Select(site => $"{Path.GetFileName(site.FilePath)}:{site.Line}:{site.Column}"),
+         strict: true);
+      Assert.Equal(7, references.Data.TotalReferences);
+      Assert.Equivalent(
+         SameNamedInterfaceSites,
+         (impact.Data.ImpactedLocations ?? throw new InvalidOperationException("Compact verbosity lists locations")).Select(site => $"{Path.GetFileName(site.FilePath)}:{site.Line}:{site.Column}"),
+         strict: true);
+      Assert.Equal(7, impact.Data.ReferenceCount);
+      Assert.Equivalent(
+         SameNamedInterfaceSites,
+         (analysis.Data.Callers ?? throw new InvalidOperationException("Compact verbosity lists callers")).Select(site => $"{Path.GetFileName(site.FilePath)}:{site.Line}:{site.Column}"),
+         strict: true);
+      Assert.Equal(7, analysis.Data.CallerCount);
+   }
+
+   /// <summary>
+   /// The calls in Third.cs of <see cref="AddSameNamedInterfacesAsync"/>, each as file, line and column. find_references
+   /// lists all of them for each IClear.Clear and for Both.Clear.
+   /// </summary>
+   private static readonly string[] SameNamedInterfaceSites =
+      ["Third.cs:9:11", "Third.cs:10:11", "Third.cs:11:14", "Third.cs:12:11", "Third.cs:13:11", "Third.cs:14:12", "Third.cs:15:12"];
+
+   /// <summary>
+   /// Returns the solution with the projects First and Second, which each declare their own IClear, and Third, which
+   /// implements both in Both through extern aliases. So each interface's Clear links through Both.Clear to the other's,
+   /// and on to the member from metadata that implements it: List&lt;int&gt;.Clear through C, and Queue&lt;int&gt;.Clear
+   /// through D.
+   /// </summary>
+   private static async Task<Solution> AddSameNamedInterfacesAsync(Solution solution)
+   {
+      var first = """
+using System.Collections.Generic;
+public interface IClear { void Clear(); }
+public sealed class C : List<int>, IClear { }
+""";
+      var second = """
+using System.Collections.Generic;
+public interface IClear { void Clear(); }
+public sealed class D : Queue<int>, IClear { }
+""";
+      var third = """
+extern alias AA;
+extern alias BB;
+using System.Collections.Generic;
+public sealed class Both : AA::IClear, BB::IClear { public void Clear() { } }
+public static class Uses
+{
+    public static void Run(AA::C c, BB::D d, Both both, List<int> l, Queue<int> q, AA::IClear am, BB::IClear bm)
+    {
+        c.Clear();
+        d.Clear();
+        both.Clear();
+        l.Clear();
+        q.Clear();
+        am.Clear();
+        bm.Clear();
+    }
+}
+""";
+      (solution, var firstId) = AddProject(solution, "First", "First", [], [("First.cs", first)]);
+      (solution, var secondId) = AddProject(solution, "Second", "Second", [], [("Second.cs", second)]);
+      (solution, var thirdId) = AddProject(solution, "Third", "Third", [], [("Third.cs", third)]);
+      solution = solution
+         .AddProjectReference(thirdId, new ProjectReference(firstId, aliases: ["AA"]))
+         .AddProjectReference(thirdId, new ProjectReference(secondId, aliases: ["BB"]));
+      await AssertNoErrorsAsync(solution);
+      return solution;
+   }
+
+   /// <summary>
+   /// First takes IClear from version 1 of the Contracts assembly, and Second from version 2. So List&lt;int&gt;.Clear
+   /// implements IClear.Clear through C1, and Queue&lt;int&gt;.Clear through C2, whichever version the search starts from.
+   /// </summary>
+   [Theory]
+   [InlineData("First")]
+   [InlineData("Second")]
+   public async Task FindReferencesAndFindCallers_SiblingThroughMetadataMember_FollowTheImplementersOfEachVersionOfAnInterface(string project)
+   {
+      var first = """
+using System.Collections.Generic;
+public sealed class C1 : List<int>, IClear { }
+public static class FirstUses
+{
+    public static void Run(C1 c, List<int> l, IClear m)
+    {
+        c.Clear();
+        l.Clear();
+        m.Clear();
+    }
+}
+""";
+      var second = """
+using System.Collections.Generic;
+public sealed class C2 : Queue<int>, IClear { }
+public static class SecondUses
+{
+    public static void Run(C2 c, Queue<int> q, IClear m)
+    {
+        c.Clear();
+        q.Clear();
+        m.Clear();
+    }
+}
+""";
+      using var workspace = new AdhocWorkspace();
+      var (solution, firstId) = AddProject(workspace.CurrentSolution, "First", "First", [], [("First.cs", first)]);
+      (solution, var secondId) = AddProject(solution, "Second", "Second", [], [("Second.cs", second)]);
+      solution = solution.AddMetadataReference(firstId, EmitContracts("1.0.0.0")).AddMetadataReference(secondId, EmitContracts("2.0.0.0"));
+      await AssertNoErrorsAsync(solution);
+      var member = await GetMemberAsync(solution, project == "First" ? firstId : secondId, "IClear", "Clear");
+
+      var references = await FindReferenceSitesAsync(member, solution);
+      var callers = await FindCallerSitesAsync(member, solution);
+
+      (string?, int, int)[] expected = [("First.cs", 7, 11), ("First.cs", 8, 11), ("First.cs", 9, 11), ("Second.cs", 7, 11), ("Second.cs", 8, 11), ("Second.cs", 9, 11)];
+      Assert.Equivalent(expected, references, strict: true);
+      Assert.Equivalent(expected, callers, strict: true);
+
+      static MetadataReference EmitContracts(string version)
+      {
+         var code = $$"""
+            [assembly: System.Reflection.AssemblyVersion("{{version}}")]
+            public interface IClear { void Clear(); }
+            """;
+         var compilation = CSharpCompilation.Create("Contracts", [CSharpSyntaxTree.ParseText(code, cancellationToken: CT)], TestHelpers.CoreReferences, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+         using var stream = new MemoryStream();
+         var result = compilation.Emit(stream, cancellationToken: CT);
+         Assert.True(result.Success, string.Join(Environment.NewLine, result.Diagnostics));
+         return MetadataReference.CreateFromImage(stream.ToArray());
+      }
+   }
+
+   private static async Task AssertNoErrorsAsync(Solution solution)
+   {
+      foreach (var project in solution.Projects)
+      {
+         var compilation = await project.GetCompilationAsync(CT) ?? throw new InvalidOperationException("The project compiles");
+         Assert.Empty(compilation.GetDiagnostics(CT).Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error));
+      }
+   }
+
+   private static async Task<ISymbol> GetMemberAsync(Solution solution, ProjectId projectId, string typeName, string memberName)
+   {
+      var compilation = await (solution.GetProject(projectId) ?? throw new InvalidOperationException("The solution holds the project")).GetCompilationAsync(CT)
+         ?? throw new InvalidOperationException("The project compiles");
+      return Assert.Single(compilation.GetTypeByMetadataName(typeName)?.GetMembers(memberName) ?? []);
+   }
+
+   private static async Task<List<(string? File, int Line, int Column)>> FindReferenceSitesAsync(ISymbol member, Solution solution) =>
+      [.. (await ReferenceSearch.FindReferencesAsync(member, solution, CT))
+         .Select(reference => (Path.GetFileName(reference.Location.SourceTree?.FilePath), Line(reference.Location), Column(reference.Location)))];
+
+   private static async Task<List<(string? File, int Line, int Column)>> FindCallerSitesAsync(ISymbol member, Solution solution) =>
+      [.. (await ReferenceSearch.FindCallersAsync(member, solution, CT))
+         .SelectMany(caller => caller.Locations.Select(location => (Path.GetFileName(location.SourceTree?.FilePath), Line(location), Column(location))))];
+
    private static IReadOnlyWorkspace FakeWorkspace(Solution solution, Document document)
    {
       var view = A.Fake<IReadOnlyWorkspace>();
