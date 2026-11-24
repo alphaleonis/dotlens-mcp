@@ -1,12 +1,22 @@
 {
-  "plan": "dotlens-sg6c",
+  "plan": "dotlens-nh23",
   "tracker": "nibs",
-  "integration_branch": "deliver/dotlens-sg6c",
+  "integration_branch": "deliver/dotlens-nh23",
   "current_phase": null,
-  "step": "SELECT",
+  "step": "EXECUTE",
+  "scope": [
+    "dotlens-h1xt",
+    "dotlens-akot",
+    "dotlens-9ga7",
+    "dotlens-6ks6",
+    "dotlens-3au2",
+    "dotlens-0p9a",
+    "dotlens-6xpu",
+    "dotlens-s1cd"
+  ],
   "review_spec": "bugs",
-  "note": "Complete 2026-11-24: dotlens-sg6c delivered in 6bf96da on deliver/dotlens-sg6c (branched off deliver/dotlens-nh23 at 0015f26; fast-forwards onto it). Review bugs APPROVED, 0 findings; full suite 3236/3236. Follow-up draft dotlens-e7v4 (project root). No open questions.",
-  "exit": "complete",
-  "started_at": "2026-11-24T08:10:30.125Z",
-  "updated_at": "2026-11-24T08:28:31.825Z"
+  "note": "Paused by the operator 2026-11-24 after 3au2. Committed on deliver/dotlens-nh23 (one commit per nib, full suite each): h1xt aa74dc1, akot 6eb381d, 9ga7 54d6e45, 6ks6 89a26d8, 3au2 (HEAD). Not started: 0p9a, 6xpu, s1cd (multi-target group, one implementer resumed across them). Then ONE review pass (auto-code-review, bugs) over ec870d3..HEAD; nibs close after it. y4tc excluded by the operator. Follow-ups filed: m1g6 (todo), 768s (todo), jr7f, zlrj, m515, 50fn (drafts). Open questions accumulate in phases/dotlens-nh23-batch/reflection.md.",
+  "exit": "paused",
+  "started_at": "2026-11-24T12:21:54Z",
+  "updated_at": "2026-11-24T13:40:28Z"
 }
