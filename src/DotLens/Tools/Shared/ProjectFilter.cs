@@ -8,11 +8,11 @@ namespace DotLens.Tools.Shared;
 public static class ProjectFilter
 {
    /// <summary>
-   /// Returns the projects whose name equals <paramref name="projectName"/>, ignoring case.
+   /// Returns the projects that <paramref name="projectName"/> names, ignoring case.
    /// </summary>
    /// <remarks>
-   /// A project that targets several frameworks loads once per target, named like <c>Name(net10.0)</c>, so its plain
-   /// name matches none of them.
+   /// A project file that targets several frameworks loads once per target, named like <c>Name(net10.0)</c>. The plain
+   /// name of the file selects every one of those projects, and a name with the framework selects only that one.
    /// </remarks>
    /// <param name="projectName">The project's name, or null or empty for every project.</param>
    /// <returns>The projects in solution order, at least one when a name is given.</returns>
@@ -23,7 +23,7 @@ public static class ProjectFilter
          return solution.Projects.ToList();
 
       var projects = solution.Projects
-         .Where(p => p.Name.Equals(projectName, StringComparison.OrdinalIgnoreCase))
+         .Where(p => p.Name.Equals(projectName, StringComparison.OrdinalIgnoreCase) || IsTargetFrameworkOf(p, projectName))
          .ToList();
 
       if (projects.Count == 0)
@@ -36,4 +36,9 @@ public static class ProjectFilter
 
       return projects;
    }
+
+   private static bool IsTargetFrameworkOf(Project project, string projectFileName) =>
+      project.FilePath is { } path
+      && EvaluatedCompileItems.TargetFrameworkFromName(project, path) is not null
+      && Path.GetFileNameWithoutExtension(path).Equals(projectFileName, StringComparison.OrdinalIgnoreCase);
 }

@@ -55,6 +55,8 @@ public class GetAttributesTool
       scope ??= new SolutionScope();
 
       var results = new List<SymbolResponse>();
+      // A project loaded once per target framework declares each symbol once per framework.
+      var listed = new HashSet<ISymbol>(ReferenceSearch.DeclarationComparer.Instance);
       var projects = solution.Projects.ToList();
 
       // Apply project scope filter
@@ -99,7 +101,7 @@ public class GetAttributesTool
                if (symbol == null)
                   continue;
 
-               if (RoslynHelpers.HasAttribute(symbol, attributeName))
+               if (RoslynHelpers.HasAttribute(symbol, attributeName) && listed.Add(symbol))
                {
                   results.Add(await RoslynHelpers.CreateSymbolResponseAsync(
                      symbol, verbosity, solution, _workspace.SolutionPath, _workspace.UseAbsolutePaths, cancellationToken));

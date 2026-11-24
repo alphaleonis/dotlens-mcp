@@ -185,6 +185,13 @@ public class FindSymbolsTool
          warning: warning);
    }
 
+   /// <summary>
+   /// Yields matching symbols lazily across the given projects, each declaration once.
+   /// </summary>
+   /// <remarks>
+   /// A project loaded once per target framework declares each symbol once per framework, so each build's copy after
+   /// the first is skipped.
+   /// </remarks>
    private static async IAsyncEnumerable<ISymbol> EnumerateMatchingSymbolsAsync(
       IReadOnlyList<Project> projects,
       FilterCriteria criteria,
@@ -193,6 +200,7 @@ public class FindSymbolsTool
       var nameMatcher = !string.IsNullOrEmpty(criteria.Name) ? new GlobMatcher(criteria.Name) : null;
       var namespaceMatcher = new GlobMatcher(criteria.NamespaceFilter);
       var needsConstructors = criteria.Kinds is null || criteria.Kinds.Contains(SymbolKindFilter.Constructor);
+      var listed = new HashSet<ISymbol>(ReferenceSearch.DeclarationComparer.Instance);
 
       foreach (var project in projects)
       {
@@ -220,12 +228,12 @@ public class FindSymbolsTool
             {
                foreach (var ctor in namedType.Constructors)
                {
-                  if (MatchesAllFilters(ctor, criteria, namespaceMatcher))
+                  if (MatchesAllFilters(ctor, criteria, namespaceMatcher) && listed.Add(ctor))
                      yield return ctor;
                }
             }
 
-            if (MatchesAllFilters(symbol, criteria, namespaceMatcher))
+            if (MatchesAllFilters(symbol, criteria, namespaceMatcher) && listed.Add(symbol))
                yield return symbol;
          }
       }

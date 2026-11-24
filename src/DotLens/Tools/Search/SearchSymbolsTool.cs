@@ -181,8 +181,12 @@ public class SearchSymbolsTool
    }
 
    /// <summary>
-   /// Yields matching symbols lazily across the given projects.
+   /// Yields matching symbols lazily across the given projects, each declaration once.
    /// </summary>
+   /// <remarks>
+   /// A project loaded once per target framework declares each symbol once per framework, so each build's copy after
+   /// the first is skipped.
+   /// </remarks>
    private static async IAsyncEnumerable<ISymbol> EnumerateMatchingSymbolsAsync(
       IReadOnlyList<Project> projects,
       string query,
@@ -197,6 +201,7 @@ public class SearchSymbolsTool
          ? new GlobMatcher(query).IsMatch
          : name => name.Contains(query, StringComparison.OrdinalIgnoreCase);
       var namespaceMatcher = new GlobMatcher(namespaceFilter);
+      var listed = new HashSet<ISymbol>(ReferenceSearch.DeclarationComparer.Instance);
 
       foreach (var proj in projects)
       {
@@ -238,7 +243,8 @@ public class SearchSymbolsTool
             if (!RoslynHelpers.IsExplicitSourceSymbol(symbol) || !SymbolFilterHelper.IsListedBySymbolSearch(symbol))
                continue;
 
-            yield return symbol;
+            if (listed.Add(symbol))
+               yield return symbol;
          }
       }
    }

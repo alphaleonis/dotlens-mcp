@@ -45,6 +45,8 @@ public class FindStringLiteralsTool
    {
       var solution = _workspace.EnsureSolutionLoaded();
       var results = new List<StringLiteralInfo>();
+      // A file compiled once per target framework holds the same literal in each framework's syntax tree.
+      var listed = new HashSet<Location>(ReferenceSearch.SiteComparer.Instance);
 
       var projects = ProjectFilter.Select(solution, projectName);
 
@@ -83,6 +85,9 @@ public class FindStringLiteralsTool
                         continue;
                   }
                }
+
+               if (!listed.Add(literal.GetLocation()))
+                  continue;
 
                // Get containing member
                var containingNode = literal.Parent;

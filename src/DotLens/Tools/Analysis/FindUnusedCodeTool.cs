@@ -89,6 +89,8 @@ public class FindUnusedCodeTool
       var usage = new UsageAnalysis(solution, new FrameworkEntryPoints(entryPointAttributes));
       var unusedSymbols = new List<SymbolResponse>();
       var countByKind = new Dictionary<string, int>();
+      // A project loaded once per target framework declares each symbol once per framework, so each is reported once.
+      var reported = new HashSet<ISymbol>(ReferenceSearch.DeclarationComparer.Instance);
 
       foreach (var project in projectsToAnalyze)
       {
@@ -106,7 +108,7 @@ public class FindUnusedCodeTool
             await AnalyzeTypesAsync(
                compilation, solution, usage, symbolKindFilter, modifiers,
                includePrivate, includeInternal,
-               unusedSymbols, countByKind, maxResults, verbosity,
+               unusedSymbols, countByKind, reported, maxResults, verbosity,
                cancellationToken);
          }
 
@@ -116,7 +118,7 @@ public class FindUnusedCodeTool
             await AnalyzeMembersAsync(
                compilation, solution, usage, symbolKindFilter, modifiers,
                includePrivate, includeInternal,
-               unusedSymbols, countByKind, maxResults, verbosity,
+               unusedSymbols, countByKind, reported, maxResults, verbosity,
                cancellationToken);
          }
 
@@ -126,7 +128,7 @@ public class FindUnusedCodeTool
             await AnalyzeConstructorsAsync(
                compilation, solution, usage, symbolKindFilter, modifiers,
                includePrivate, includeInternal,
-               unusedSymbols, countByKind, maxResults, verbosity,
+               unusedSymbols, countByKind, reported, maxResults, verbosity,
                cancellationToken);
          }
       }
@@ -179,6 +181,7 @@ public class FindUnusedCodeTool
       bool includeInternal,
       List<SymbolResponse> unusedSymbols,
       Dictionary<string, int> countByKind,
+      HashSet<ISymbol> reported,
       int maxResults,
       ToolResultVerbosity verbosity,
       CancellationToken cancellationToken)
@@ -211,8 +214,9 @@ public class FindUnusedCodeTool
          if (!includeInternal && typeSymbol.DeclaredAccessibility == Accessibility.Internal)
             continue;
 
-         if (!await usage.IsUsedAsync(typeSymbol, cancellationToken))
+         if (!reported.Contains(typeSymbol) && !await usage.IsUsedAsync(typeSymbol, cancellationToken))
          {
+            reported.Add(typeSymbol);
             // Use actual TypeKind, not SymbolKindDto (which incorrectly treats Record as separate kind)
             var kindName = typeSymbol.TypeKind.ToString();
             countByKind[kindName] = countByKind.GetValueOrDefault(kindName) + 1;
@@ -232,6 +236,7 @@ public class FindUnusedCodeTool
       bool includeInternal,
       List<SymbolResponse> unusedSymbols,
       Dictionary<string, int> countByKind,
+      HashSet<ISymbol> reported,
       int maxResults,
       ToolResultVerbosity verbosity,
       CancellationToken cancellationToken)
@@ -271,8 +276,9 @@ public class FindUnusedCodeTool
          if (!includeInternal && member.DeclaredAccessibility == Accessibility.Internal)
             continue;
 
-         if (!await usage.IsUsedAsync(member, cancellationToken))
+         if (!reported.Contains(member) && !await usage.IsUsedAsync(member, cancellationToken))
          {
+            reported.Add(member);
             // Use SymbolKind directly for members (Method, Property, Field, Event)
             var kindName = member.Kind.ToString();
             countByKind[kindName] = countByKind.GetValueOrDefault(kindName) + 1;
@@ -292,6 +298,7 @@ public class FindUnusedCodeTool
       bool includeInternal,
       List<SymbolResponse> unusedSymbols,
       Dictionary<string, int> countByKind,
+      HashSet<ISymbol> reported,
       int maxResults,
       ToolResultVerbosity verbosity,
       CancellationToken cancellationToken)
@@ -328,8 +335,9 @@ public class FindUnusedCodeTool
             if (!includeInternal && ctor.DeclaredAccessibility == Accessibility.Internal)
                continue;
 
-            if (!await usage.IsUsedAsync(ctor, cancellationToken))
+            if (!reported.Contains(ctor) && !await usage.IsUsedAsync(ctor, cancellationToken))
             {
+               reported.Add(ctor);
                const string kindName = "Constructor";
                countByKind[kindName] = countByKind.GetValueOrDefault(kindName) + 1;
 
