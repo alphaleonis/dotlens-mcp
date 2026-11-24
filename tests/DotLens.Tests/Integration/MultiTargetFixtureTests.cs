@@ -1,6 +1,7 @@
 using DotLens.Infrastructure;
 using DotLens.Infrastructure.SymbolLookup;
 using DotLens.Tools.Analysis;
+using DotLens.Tools.Search;
 using DotLens.Tools.Shared;
 using Microsoft.CodeAnalysis;
 using Xunit;
@@ -79,5 +80,72 @@ public class MultiTargetFixtureTests : IClassFixture<MultiTargetFixtureWorkspace
       var result = await tool.FindUnusedCodeAsync(verbosity: ToolResultVerbosity.Full, maxResults: 500, cancellationToken: CT);
 
       Assert.Empty(result.Data.UnusedSymbols.Where(s => s.Location?.FilePath == "Program.cs").Select(s => s.Name));
+   }
+
+   [Fact]
+   public async Task FindUnusedCode_TargetFrameworkProjectName_ReportsThatProjectOnly()
+   {
+      var tool = new FindUnusedCodeTool(_fixture.Workspace);
+
+      var result = await tool.FindUnusedCodeAsync(
+         projectName: "MultiTargetTestProject(net10.0)", includeInternal: true, verbosity: ToolResultVerbosity.Full, maxResults: 500, cancellationToken: CT);
+
+      Assert.Equal(
+         [
+            (typeof(ClassSymbolResponse), "InternalOnly", "InternalOnly.cs", 3),
+            (typeof(MethodSymbolResponse), "Outer", "InternalOnly.cs", 5),
+         ],
+         result.Data.UnusedSymbols.Select(s => (s.GetType(), s.Name, s.Location?.FilePath, s.Location?.Line ?? 0)));
+   }
+
+   [Fact]
+   public async Task FindUnusedCode_PlainNameOfMultiTargetProject_ThrowsProjectNotFound()
+   {
+      var tool = new FindUnusedCodeTool(_fixture.Workspace);
+
+      await AssertPlainNameNotFoundAsync(() => tool.FindUnusedCodeAsync(projectName: PlainName, cancellationToken: CT));
+   }
+
+   [Fact]
+   public async Task GetProjectPackages_PlainNameOfMultiTargetProject_ThrowsProjectNotFound()
+   {
+      var tool = new GetProjectPackagesTool(_fixture.Workspace);
+
+      await AssertPlainNameNotFoundAsync(() => tool.GetProjectPackagesAsync(CT, projectName: PlainName));
+   }
+
+   [Fact]
+   public async Task FindStringLiterals_PlainNameOfMultiTargetProject_ThrowsProjectNotFound()
+   {
+      var tool = new FindStringLiteralsTool(_fixture.Workspace);
+
+      await AssertPlainNameNotFoundAsync(() => tool.FindStringLiteralsAsync(projectName: PlainName, cancellationToken: CT));
+   }
+
+   [Fact]
+   public async Task SearchSymbols_PlainNameOfMultiTargetProject_ThrowsProjectNotFound()
+   {
+      var tool = new SearchSymbolsTool(_fixture.Workspace);
+
+      await AssertPlainNameNotFoundAsync(() => tool.SearchSymbolsAsync("InternalOnly", project: PlainName, cancellationToken: CT));
+   }
+
+   [Fact]
+   public async Task FindSymbols_PlainNameOfMultiTargetProject_ThrowsProjectNotFound()
+   {
+      var tool = new FindSymbolsTool(_fixture.Workspace);
+
+      await AssertPlainNameNotFoundAsync(() => tool.FindSymbolsAsync(kinds: [SymbolKindFilter.Class], project: PlainName, cancellationToken: CT));
+   }
+
+   private const string PlainName = "MultiTargetTestProject";
+
+   private static async Task AssertPlainNameNotFoundAsync(Func<Task> action)
+   {
+      var ex = await Assert.ThrowsAsync<ToolException>(action);
+
+      Assert.Equal(
+         (ErrorCodes.ProjectNotFound, $"Project not found: {PlainName}", "Available projects: MultiTargetTestProject(net10.0), MultiTargetTestProject(net11.0)"),
+         (ex.Code, ex.Message, ex.Hint));
    }
 }

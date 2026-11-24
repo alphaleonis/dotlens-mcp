@@ -87,12 +87,14 @@ public class FindSymbolsTool
          throw new ToolException(ErrorCodes.InvalidParameter, "At least one filter must be specified (name, kinds, accessibility, modifiers, namespaceFilter, type, returnType, attributes, parameterIncludes, or parameterExcludes).");
       }
 
+      var projects = ProjectFilter.Select(solution, project);
+
       // Sorting requires collecting all results first
       var requiresSorting = sortBy is SymbolSortBy.Name or SymbolSortBy.Kind;
 
       if (requiresSorting)
       {
-         return await SearchWithSortingAsync(solution, project, criteria, sortBy, verbosity, maxResults, offset, cancellationToken);
+         return await SearchWithSortingAsync(solution, projects, criteria, sortBy, verbosity, maxResults, offset, cancellationToken);
       }
 
       // Streaming approach: collect up to maxResults, check for hasMore
@@ -100,7 +102,7 @@ public class FindSymbolsTool
       var skipped = 0;
       var hasMore = false;
 
-      await foreach (var symbol in EnumerateMatchingSymbolsAsync(solution, project, criteria, cancellationToken))
+      await foreach (var symbol in EnumerateMatchingSymbolsAsync(projects, criteria, cancellationToken))
       {
          if (skipped < offset)
          {
@@ -130,7 +132,7 @@ public class FindSymbolsTool
 
    private async Task<ToolResult<PagedResponse<SymbolResponse>>> SearchWithSortingAsync(
       Solution solution,
-      string? project,
+      IReadOnlyList<Project> projects,
       FilterCriteria criteria,
       SymbolSortBy sortBy,
       ToolResultVerbosity verbosity,
@@ -142,7 +144,7 @@ public class FindSymbolsTool
       var allSymbols = new List<ISymbol>();
       var limitExceeded = false;
 
-      await foreach (var symbol in EnumerateMatchingSymbolsAsync(solution, project, criteria, cancellationToken))
+      await foreach (var symbol in EnumerateMatchingSymbolsAsync(projects, criteria, cancellationToken))
       {
          if (allSymbols.Count >= maxSortable)
          {
@@ -184,19 +186,13 @@ public class FindSymbolsTool
    }
 
    private static async IAsyncEnumerable<ISymbol> EnumerateMatchingSymbolsAsync(
-      Solution solution,
-      string? projectFilter,
+      IReadOnlyList<Project> projects,
       FilterCriteria criteria,
       [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
    {
       var nameMatcher = !string.IsNullOrEmpty(criteria.Name) ? new GlobMatcher(criteria.Name) : null;
       var namespaceMatcher = new GlobMatcher(criteria.NamespaceFilter);
       var needsConstructors = criteria.Kinds is null || criteria.Kinds.Contains(SymbolKindFilter.Constructor);
-
-      // Filter projects if specified
-      var projects = string.IsNullOrEmpty(projectFilter)
-         ? solution.Projects
-         : solution.Projects.Where(p => p.Name.Equals(projectFilter, StringComparison.OrdinalIgnoreCase));
 
       foreach (var project in projects)
       {

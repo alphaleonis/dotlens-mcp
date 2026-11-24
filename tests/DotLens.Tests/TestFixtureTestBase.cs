@@ -175,6 +175,21 @@ public abstract class TestFixtureTestBase : IAsyncLifetime
    }
 
    /// <summary>
+   /// Asserts that the action throws PROJECT_NOT_FOUND for the project name, with a hint that lists the fixture
+   /// solution's projects in load order.
+   /// </summary>
+   protected async Task AssertProjectNotFoundAsync(Func<Task> action, string projectName)
+   {
+      var ex = await AssertThrowsToolExceptionAsync(action, ErrorCodes.ProjectNotFound);
+      var projects = Workspace.EnsureSolutionLoaded().Projects.Select(p => p.Name).ToList();
+
+      Assert.Equivalent(new[] { "AnalyzerTestProject", "InheritanceTestProject", "CoreTestProject", "ConflictingTypesProject" }, projects, strict: true);
+      Assert.Equal(
+         ($"Project not found: {projectName}", $"Available projects: {string.Join(", ", projects)}"),
+         (ex.Message, ex.Hint));
+   }
+
+   /// <summary>
    /// Asserts that a response indicates failure with specific error.
    /// DEPRECATED: Use AssertThrowsToolExceptionAsync for typed tool responses.
    /// For legacy JSON responses only - typed ToolResult failures now throw ToolException.

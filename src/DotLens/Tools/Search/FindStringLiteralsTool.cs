@@ -46,12 +46,7 @@ public class FindStringLiteralsTool
       var solution = _workspace.EnsureSolutionLoaded();
       var results = new List<StringLiteralInfo>();
 
-      IEnumerable<Project> projects = solution.Projects;
-      if (!string.IsNullOrEmpty(projectName))
-      {
-         projects = projects.Where(p =>
-            p.Name.Equals(projectName, StringComparison.OrdinalIgnoreCase));
-      }
+      var projects = ProjectFilter.Select(solution, projectName);
 
       foreach (var project in projects)
       {

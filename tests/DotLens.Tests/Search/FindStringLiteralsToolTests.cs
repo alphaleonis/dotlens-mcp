@@ -217,16 +217,10 @@ public class FindStringLiteralsToolTests : TestFixtureTestBase
    }
 
    [Fact]
-   public async Task FindStringLiterals_NonExistentProject_ReturnsEmptyList()
+   public async Task FindStringLiterals_UnknownProject_ThrowsProjectNotFound()
    {
-      var result = await _tool.FindStringLiteralsAsync(
-         projectName: "NonExistentProject",
-         cancellationToken: CT);
-
-      AssertSuccess(result);
-      var data = GetData(result);
-      var literals = data.AsArray();
-      Assert.NotNull(literals);
-      Assert.Empty(literals!);
+      await AssertProjectNotFoundAsync(
+         () => _tool.FindStringLiteralsAsync(projectName: "NoSuchProject", cancellationToken: CT),
+         "NoSuchProject");
    }
 }

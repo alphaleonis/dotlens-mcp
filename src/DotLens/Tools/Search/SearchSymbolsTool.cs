@@ -56,6 +56,7 @@ public class SearchSymbolsTool
       CancellationToken cancellationToken = default)
    {
       var solution = _workspace.EnsureSolutionLoaded();
+      var projects = ProjectFilter.Select(solution, project);
 
       // Sorting requires collecting all results first; streaming only works for default/file order
       var requiresSorting = sortBy is SymbolSortBy.Name or SymbolSortBy.Kind;
@@ -63,7 +64,7 @@ public class SearchSymbolsTool
       if (requiresSorting)
       {
          return await SearchWithSortingAsync(
-            solution, query, kind, accessibility, modifiers, namespaceFilter, project,
+            solution, projects, query, kind, accessibility, modifiers, namespaceFilter,
             maxResults, offset, sortBy, verbosity, cancellationToken);
       }
 
@@ -74,7 +75,7 @@ public class SearchSymbolsTool
       var hasMore = false;
 
       await foreach (var symbol in EnumerateMatchingSymbolsAsync(
-         solution, query, kind, accessibility, modifiers, namespaceFilter, project, cancellationToken))
+         projects, query, kind, accessibility, modifiers, namespaceFilter, cancellationToken))
       {
          // Skip items before offset
          if (skipped < offset)
@@ -117,12 +118,12 @@ public class SearchSymbolsTool
    /// </summary>
    private async Task<ToolResult<PagedResponse<SymbolResponse>>> SearchWithSortingAsync(
       Solution solution,
+      IReadOnlyList<Project> projects,
       string query,
       SymbolKindFilter? kind,
       AccessibilityDto? accessibility,
       ModifierFilter[]? modifiers,
       string? namespaceFilter,
-      string? project,
       int maxResults,
       int offset,
       SymbolSortBy sortBy,
@@ -135,7 +136,7 @@ public class SearchSymbolsTool
       var limitExceeded = false;
 
       await foreach (var symbol in EnumerateMatchingSymbolsAsync(
-         solution, query, kind, accessibility, modifiers, namespaceFilter, project, cancellationToken))
+         projects, query, kind, accessibility, modifiers, namespaceFilter, cancellationToken))
       {
          if (allSymbols.Count >= maxSortable)
          {
@@ -180,16 +181,15 @@ public class SearchSymbolsTool
    }
 
    /// <summary>
-   /// Yields matching symbols lazily across all projects in the solution.
+   /// Yields matching symbols lazily across the given projects.
    /// </summary>
    private static async IAsyncEnumerable<ISymbol> EnumerateMatchingSymbolsAsync(
-      Solution solution,
+      IReadOnlyList<Project> projects,
       string query,
       SymbolKindFilter? kind,
       AccessibilityDto? accessibility,
       ModifierFilter[]? modifiers,
       string? namespaceFilter,
-      string? project,
       [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
    {
       bool isGlobPattern = query.Contains('*') || query.Contains('?');
@@ -197,11 +197,6 @@ public class SearchSymbolsTool
          ? new GlobMatcher(query).IsMatch
          : name => name.Contains(query, StringComparison.OrdinalIgnoreCase);
       var namespaceMatcher = new GlobMatcher(namespaceFilter);
-
-      // Filter projects if project parameter specified
-      var projects = string.IsNullOrEmpty(project)
-         ? solution.Projects
-         : solution.Projects.Where(p => p.Name.Equals(project, StringComparison.OrdinalIgnoreCase));
 
       foreach (var proj in projects)
       {

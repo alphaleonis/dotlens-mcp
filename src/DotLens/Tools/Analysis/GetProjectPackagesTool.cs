@@ -29,12 +29,7 @@ public class GetProjectPackagesTool
    {
       var solution = _workspaceManager.EnsureSolutionLoaded();
 
-      IEnumerable<Microsoft.CodeAnalysis.Project> projects = solution.Projects;
-      if (!string.IsNullOrEmpty(projectName))
-      {
-         projects = projects.Where(p =>
-            p.Name.Equals(projectName, StringComparison.OrdinalIgnoreCase));
-      }
+      var projects = ProjectFilter.Select(solution, projectName);
 
       var packageData = new List<(string Name, string Version, string Project)>();
       var parseErrors = new List<string>();

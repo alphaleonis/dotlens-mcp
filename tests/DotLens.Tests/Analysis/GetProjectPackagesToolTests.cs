@@ -85,18 +85,11 @@ public class GetProjectPackagesToolTests : TestFixtureTestBase
    }
 
    [Fact]
-   public async Task GetProjectPackages_NonexistentProject_ReturnsEmptyList()
+   public async Task GetProjectPackages_UnknownProject_ThrowsProjectNotFound()
    {
-      var result = await _tool.GetProjectPackagesAsync(CT, projectName: "NonexistentProject");
-
-      AssertSuccess(result);
-      var data = GetData(result);
-
-      Assert.Equal(0, data.GetIntOrNull("totalPackages"));
-
-      var packages = data["packages"]?.AsArray();
-      Assert.NotNull(packages);
-      Assert.Empty(packages);
+      await AssertProjectNotFoundAsync(
+         () => _tool.GetProjectPackagesAsync(CT, projectName: "NoSuchProject"),
+         "NoSuchProject");
    }
 
    [Fact]

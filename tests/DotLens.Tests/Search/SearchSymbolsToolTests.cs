@@ -215,5 +215,14 @@ public class SearchSymbolsToolTests : TestFixtureTestBase
       Assert.Equal("Task AsyncService.DoWorkAsync()", methodSymbol.GetString("signature"));
       Assert.Equal("System.Threading.Tasks.Task", methodSymbol.GetString("returnType"));
    }
-}
 
+   [Theory]
+   [InlineData(SymbolSortBy.Default)]
+   [InlineData(SymbolSortBy.Name)]
+   public async Task SearchSymbols_UnknownProject_ThrowsProjectNotFound(SymbolSortBy sortBy)
+   {
+      await AssertProjectNotFoundAsync(
+         () => _tool.SearchSymbolsAsync("Sample", project: "NoSuchProject", sortBy: sortBy, cancellationToken: CT),
+         "NoSuchProject");
+   }
+}

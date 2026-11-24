@@ -85,13 +85,10 @@ public class FindUnusedCodeTool
       }
 
       var solution = _workspaceManager.EnsureSolutionLoaded();
+      var projectsToAnalyze = ProjectFilter.Select(solution, projectName);
       var usage = new UsageAnalysis(solution, new FrameworkEntryPoints(entryPointAttributes));
       var unusedSymbols = new List<SymbolResponse>();
       var countByKind = new Dictionary<string, int>();
-
-      var projectsToAnalyze = string.IsNullOrEmpty(projectName)
-         ? solution.Projects
-         : solution.Projects.Where(p => p.Name == projectName);
 
       foreach (var project in projectsToAnalyze)
       {

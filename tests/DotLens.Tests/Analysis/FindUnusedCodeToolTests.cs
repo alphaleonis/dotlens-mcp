@@ -759,15 +759,23 @@ public class FindUnusedCodeToolTests : TestFixtureTestBase
    #region Edge Cases
 
    [Fact]
-   public async Task FindUnusedCode_InvalidProjectName_ReturnsEmptyResults()
+   public async Task FindUnusedCode_UnknownProject_ThrowsProjectNotFound()
    {
-      var result = await _tool.FindUnusedCodeAsync(
-         projectName: "NonExistentProject",
-         maxResults: 50,
-         cancellationToken: CT);
+      await AssertProjectNotFoundAsync(
+         () => _tool.FindUnusedCodeAsync(projectName: "NoSuchProject", cancellationToken: CT),
+         "NoSuchProject");
+   }
 
-      AssertSuccess(result);
-      Assert.Empty(result.Data!.UnusedSymbols);
+   [Fact]
+   public async Task FindUnusedCode_ProjectNameIgnoresCase()
+   {
+      var exact = await _tool.FindUnusedCodeAsync(projectName: "CoreTestProject", verbosity: ToolResultVerbosity.Full, maxResults: 500, cancellationToken: CT);
+      var lowerCase = await _tool.FindUnusedCodeAsync(projectName: "coretestproject", verbosity: ToolResultVerbosity.Full, maxResults: 500, cancellationToken: CT);
+
+      var expected = exact.Data.UnusedSymbols.Select(s => (s.GetType(), s.Name, s.Location?.FilePath, s.Location?.Line ?? 0)).ToList();
+      Assert.NotEmpty(expected);
+      Assert.Equal(expected, lowerCase.Data.UnusedSymbols.Select(s => (s.GetType(), s.Name, s.Location?.FilePath, s.Location?.Line ?? 0)));
+      Assert.Equal(exact.Data.CountByKind, lowerCase.Data.CountByKind);
    }
 
    [Fact]

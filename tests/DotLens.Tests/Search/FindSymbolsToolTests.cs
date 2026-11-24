@@ -969,21 +969,14 @@ public class FindSymbolsToolTests : TestFixtureTestBase
       Assert.NotEmpty(items!);
    }
 
-   [Fact]
-   public async Task FindSymbols_InvalidProjectName_ReturnsEmptyResults()
+   [Theory]
+   [InlineData(SymbolSortBy.Default)]
+   [InlineData(SymbolSortBy.Name)]
+   public async Task FindSymbols_UnknownProject_ThrowsProjectNotFound(SymbolSortBy sortBy)
    {
-      // Non-existent project name should return empty results (not throw)
-      var result = await _tool.FindSymbolsAsync(
-         kinds: [SymbolKindFilter.Class],
-         project: "NonExistentProject",
-         maxResults: 50,
-         cancellationToken: CT);
-
-      AssertSuccess(result);
-      var data = GetData(result);
-      var items = data.GetArrayOrNull("items");
-      Assert.NotNull(items);
-      Assert.Empty(items!);
+      await AssertProjectNotFoundAsync(
+         () => _tool.FindSymbolsAsync(kinds: [SymbolKindFilter.Class], project: "NoSuchProject", sortBy: sortBy, cancellationToken: CT),
+         "NoSuchProject");
    }
 
    [Fact]
