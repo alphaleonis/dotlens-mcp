@@ -171,6 +171,15 @@ See `.editorconfig` for formatting rules. Key points:
      "Supports wildcards: * (any chars), ? (single char).")]
   ```
 
+## When Executing Plans
+
+When working from a plan or work item:
+
+- **Auto-fix without asking:** bug fixes, type errors, missing imports, broken references, missing null checks, obvious error handling gaps
+- **Auto-add without asking:** necessary validation, missing error handling on external calls, required interface implementations
+- **Ask before doing:** new dependencies/packages, schema or data model changes, architectural decisions not covered in the plan, changes to public APIs or contracts (including tool output fields), anything that affects other projects or services, and any test change that removes a caller the last release listed
+- **Never without explicit approval:** delete or restructure files not mentioned in the plan, change build/CI configuration, modify security boundaries
+
 ## Tool Naming Conventions
 
 - Public API tools (e.g., `find_references`, `search_symbols`) are exposed to MCP clients for code analysis, navigation, refactoring, etc.
