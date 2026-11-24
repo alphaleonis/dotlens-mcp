@@ -305,9 +305,9 @@ public class RenameSymbolTool
    /// <remarks>
    /// A text diff leaves out the characters that an edit shares with the old text, so it can split one token's edit
    /// differently in each copy, as <c>M</c> to <c>base.MN</c> in one copy and to <c>MN</c> in another. Whole tokens make
-   /// such edits cover the same span, so <see cref="MergeCopiesAsync"/> compares them. An insertion between two tokens
-   /// widens to both. An edit inside text that an <c>#if</c> leaves out of the copy keeps its own bounds there, as that
-   /// text holds no tokens.
+   /// such edits cover the same span, so <see cref="MergeCopiesAsync"/> compares them. An insertion widens to the token
+   /// that ends where it starts and to the token that starts there. An edit keeps its own bound where it lies in trivia
+   /// or a directive, as text that an <c>#if</c> leaves out of the copy does, so a widened edit never reaches a directive.
    /// </remarks>
    /// <param name="text">The original text of the file.</param>
    /// <param name="root">The syntax root of the copy's original document, as its project parses it.</param>
@@ -317,10 +317,11 @@ public class RenameSymbolTool
       var groups = new List<(TextSpan Span, List<TextChange> Edits)>();
       foreach (var edit in edits.OrderBy(edit => edit.Span.Start))
       {
-         var firstPosition = edit.Span.IsEmpty ? Math.Max(edit.Span.Start - 1, 0) : edit.Span.Start;
-         var lastPosition = Math.Max(edit.Span.Start, edit.Span.End - 1);
-         var start = IsInDisabledText(root, new TextSpan(firstPosition, 0)) ? edit.Span.Start : root.FindToken(firstPosition, findInsideTrivia: true).Span.Start;
-         var end = IsInDisabledText(root, new TextSpan(lastPosition, 0)) ? edit.Span.End : root.FindToken(lastPosition, findInsideTrivia: true).Span.End;
+         var before = edit.Span.IsEmpty && edit.Span.Start > 0 ? root.FindToken(edit.Span.Start - 1, findInsideTrivia: true) : default;
+         var start = IsCode(before) && before.Span.End == edit.Span.Start
+            ? before.Span.Start
+            : GetCodeToken(root, edit.Span.Start)?.Span.Start ?? edit.Span.Start;
+         var end = GetCodeToken(root, edit.Span.IsEmpty ? edit.Span.Start : edit.Span.End - 1)?.Span.End ?? edit.Span.End;
          var span = TextSpan.FromBounds(Math.Min(edit.Span.Start, start), Math.Max(edit.Span.End, end));
          if (groups.Count > 0 && span.Start <= groups[^1].Span.End)
             groups[^1] = (TextSpan.FromBounds(groups[^1].Span.Start, Math.Max(groups[^1].Span.End, span.End)), [.. groups[^1].Edits, edit]);
@@ -345,6 +346,19 @@ public class RenameSymbolTool
 
       return widened;
    }
+
+   /// <summary>
+   /// Returns the token whose span holds <paramref name="position"/>, a token of a documentation comment included, or
+   /// null when the position lies in other trivia or in a directive.
+   /// </summary>
+   private static SyntaxToken? GetCodeToken(SyntaxNode root, int position)
+   {
+      var token = root.FindToken(position, findInsideTrivia: true);
+      return IsCode(token) && token.Span.Contains(position) ? token : null;
+   }
+
+   private static bool IsCode(SyntaxToken token) =>
+      !token.IsKind(SyntaxKind.None) && token.Parent?.FirstAncestorOrSelf<DirectiveTriviaSyntax>(ascendOutOfTrivia: false) is null;
 
    /// <summary>
    /// Returns whether <paramref name="span"/> lies inside text that an <c>#if</c> leaves out of the compilation of

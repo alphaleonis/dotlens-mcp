@@ -488,6 +488,116 @@ public class Derived : Base
    }
 
    /// <summary>
+   /// The call sits at column 0 on the first line of a branch that only one project compiles, so the rename's insertion
+   /// of A before M directly follows the directive's line ending.
+   /// </summary>
+   [Theory]
+   [InlineData("#if X\nM();\n#endif", false, true)]
+   [InlineData("#if X\nM();\n#endif", false, false)]
+   [InlineData("#if X\nM();\n#endif", true, true)]
+   [InlineData("#if X\nM();\n#endif", true, false)]
+   [InlineData("#if X\n#else\nM();\n#endif", false, true)]
+   [InlineData("#if X\n#else\nM();\n#endif", false, false)]
+   [InlineData("#if X\n#else\nM();\n#endif", true, true)]
+   [InlineData("#if X\n#else\nM();\n#endif", true, false)]
+   [InlineData("#if Y\n#elif X\nM();\n#endif", false, true)]
+   [InlineData("#if Y\n#elif X\nM();\n#endif", false, false)]
+   [InlineData("#if Y\n#elif X\nM();\n#endif", true, true)]
+   [InlineData("#if Y\n#elif X\nM();\n#endif", true, false)]
+   public async Task RenameSymbol_NameAtTheStartOfABranchThatOneProjectCompiles_RenamesBothCopies(string branch, bool crlf, bool preview)
+   {
+      var source = $$"""
+public class Base { public virtual void M() { } }
+public class Derived : Base
+{
+    public void Run()
+    {
+{{branch}}
+    }
+}
+
+""";
+      if (crlf)
+         source = source.Replace("\n", "\r\n", StringComparison.Ordinal);
+      var solution = AddProject(new AdhocWorkspace().CurrentSolution, "App(a)", [("Shared.cs", source)], assemblyName: "App", symbols: ["X"]).Solution;
+      solution = AddProject(solution, "App(b)", [("Shared.cs", source)], assemblyName: "App").Solution;
+
+      var renamed = await RenameCopiesAsync(solution, new LookupByName { Name = "Base.M" }, "AM", preview);
+
+      var expected = source.Replace("M(", "AM(", StringComparison.Ordinal);
+      Assert.Equal([("Shared.cs", expected), ("Shared.cs", expected)], renamed);
+   }
+
+   /// <summary>
+   /// The edit inserts A at column 0 on the first line of a branch. Where the project compiles the branch, it widens to
+   /// the token M and not back onto the directive. Where the project leaves the branch out, it keeps its own span.
+   /// </summary>
+   [Theory]
+   [InlineData("#if X\nM();\n#endif", true, false)]
+   [InlineData("#if X\nM();\n#endif", false, false)]
+   [InlineData("#if X\nM();\n#endif", true, true)]
+   [InlineData("#if X\nM();\n#endif", false, true)]
+   [InlineData("#if X\n#else\nM();\n#endif", true, false)]
+   [InlineData("#if X\n#else\nM();\n#endif", false, false)]
+   [InlineData("#if X\n#else\nM();\n#endif", true, true)]
+   [InlineData("#if X\n#else\nM();\n#endif", false, true)]
+   public void WidenToTokens_InsertionAtTheStartOfABranch_WidensOnlyToTheNameItPrecedes(string branch, bool defineX, bool crlf)
+   {
+      var source = $$"""
+class C
+{
+    void Run()
+    {
+{{branch}}
+    }
+}
+""";
+      if (crlf)
+         source = source.Replace("\n", "\r\n", StringComparison.Ordinal);
+      var text = SourceText.From(source);
+      var root = CSharpSyntaxTree.ParseText(text, new CSharpParseOptions(preprocessorSymbols: defineX ? ["X"] : [])).GetRoot(CT);
+      var name = source.IndexOf("M()", StringComparison.Ordinal);
+      var compiled = branch.Contains("#else", StringComparison.Ordinal) ? !defineX : defineX;
+
+      var widened = RenameSymbolTool.WidenToTokens(text, root, [new TextChange(new TextSpan(name, 0), "A")]);
+
+      Assert.Equal([compiled ? new TextChange(new TextSpan(name, 1), "AM") : new TextChange(new TextSpan(name, 0), "A")], widened);
+   }
+
+   /// <summary>
+   /// The edit inserts text at the start of the #endif line, which follows the last line of the block, whether or not
+   /// the project compiles the block.
+   /// </summary>
+   [Theory]
+   [InlineData(true, false)]
+   [InlineData(false, false)]
+   [InlineData(true, true)]
+   [InlineData(false, true)]
+   public void WidenToTokens_InsertionRightBeforeEndif_KeepsItsOwnSpan(bool defineX, bool crlf)
+   {
+      var source = """
+class C
+{
+    void Run()
+    {
+#if X
+        M();
+#endif
+    }
+}
+""";
+      if (crlf)
+         source = source.Replace("\n", "\r\n", StringComparison.Ordinal);
+      var text = SourceText.From(source);
+      var root = CSharpSyntaxTree.ParseText(text, new CSharpParseOptions(preprocessorSymbols: defineX ? ["X"] : [])).GetRoot(CT);
+      var endif = source.IndexOf("#endif", StringComparison.Ordinal);
+
+      var widened = RenameSymbolTool.WidenToTokens(text, root, [new TextChange(new TextSpan(endif, 0), "A")]);
+
+      Assert.Equal([new TextChange(new TextSpan(endif, 0), "A")], widened);
+   }
+
+   /// <summary>
    /// The edit of M inserts N after it. In compiled code it widens to the tokens on both sides, M and the parenthesis,
    /// and in text that an #if leaves out it keeps its own span.
    /// </summary>
