@@ -196,6 +196,46 @@ public class UsageAnalysisDispatchTests
       Assert.Equal(expected, used);
    }
 
+   // Nothing creates Bell, so only a subscription through a base or interface event can run its add accessor.
+   private const string OverrideEvents = """
+      using System;
+
+      public interface ISignal { event EventHandler? Raised; }
+
+      public class Signal : ISignal
+      {
+         public virtual event EventHandler? Raised;
+      }
+
+      internal sealed class Bell : Signal
+      {
+         public override event EventHandler? Raised { add => Rung(); remove { } }
+         private void Rung() { }
+      }
+
+      public sealed class Horn : Signal { }
+
+      public static class Live
+      {
+         {{run}}
+      }
+      """;
+
+   /// <summary>
+   /// Live.Run makes one subscription. See ReferenceSearch.FindDispatchedReferencesAsync.
+   /// </summary>
+   [Theory]
+   [InlineData("public static void Run(Signal signal, EventHandler handler) => signal.Raised += handler;", true)]
+   [InlineData("public static void Run<T>(T signal, EventHandler handler) where T : Signal => signal.Raised += handler;", true)]
+   [InlineData("public static void Run(ISignal signal, EventHandler handler) => signal.Raised += handler;", true)]
+   [InlineData("public static void Run(Horn horn, EventHandler handler) => horn.Raised += handler;", false)]
+   public async Task IsUsed_OverrideEventSubscribedThroughBaseEvent_CountsWhenReceiverCanHoldItsType(string run, bool expected)
+   {
+      var used = await UsageAnalysisSource.IsUsedAsync(OverrideEvents.Replace("{{run}}", run), "Bell", "Rung");
+
+      Assert.Equal(expected, used);
+   }
+
    // Nothing creates DeadRef, so only a call through IDisposable, IEnumerator or IHasEvent can run its members.
    private const string RefStructMembers = """
       using System;

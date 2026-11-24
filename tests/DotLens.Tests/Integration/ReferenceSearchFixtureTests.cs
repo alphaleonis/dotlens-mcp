@@ -18,6 +18,7 @@ public class ReferenceSearchFixtureTests : IClassFixture<ReferenceSearchFixtureW
    private const string GeneratedUses = "GeneratedUses.cs";
    private const string RefAndAttributeWrites = "RefAndAttributeWrites.cs";
    private const string InitializerUses = "InitializerUses.cs";
+   private const string DispatchedBaseEvents = "DispatchedBaseEvents.cs";
 
    private readonly ReferenceSearchFixtureWorkspace _fixture;
 
@@ -292,6 +293,39 @@ public class ReferenceSearchFixtureTests : IClassFixture<ReferenceSearchFixtureW
       Assert.Equal(
          [(15, 77), (15, 93)],
          caller.Locations.Select(l => (l.GetLineSpan().StartLinePosition.Line + 1, l.GetLineSpan().StartLinePosition.Character + 1)));
+   }
+
+   /// <summary>
+   /// TowerChimeSource.Chimed overrides ChimeSource.Chimed, which implements IChimeSource.Chimed. A DoorChimeSource
+   /// cannot hold a TowerChimeSource. find_unused_code counts these uses, see ReferenceSearch.FindDispatchedReferencesAsync.
+   /// </summary>
+   [Fact]
+   public async Task FindDispatchedReferences_UseOfABaseEventOnAValueThatCanHoldTheOverride_CountsForTheOverrideEvent()
+   {
+      var solution = _fixture.Workspace.EnsureSolutionLoaded();
+      var lookup = await new SymbolLookupService(_fixture.Workspace).FindSingleAsync<IEventSymbol>(new LookupByName { Name = "TowerChimeSource.Chimed" }, cancellationToken: CT);
+
+      var references = await ReferenceSearch.FindDispatchedReferencesAsync(lookup.Symbol, solution, CT);
+
+      Assert.Equivalent(
+         new[] { ("ReferenceSearchTestProject.ChimeSource.Chimed", DispatchedBaseEvents, 24, 87), ("ReferenceSearchTestProject.IChimeSource.Chimed", DispatchedBaseEvents, 26, 93) },
+         references.Select(r => (r.Definition.ToDisplayString(), Path.GetFileName(r.Location.SourceTree?.FilePath), r.Location.GetLineSpan().StartLinePosition.Line + 1, r.Location.GetLineSpan().StartLinePosition.Character + 1)),
+         strict: true);
+   }
+
+   /// <summary>
+   /// The same uses as in
+   /// <see cref="FindDispatchedReferences_UseOfABaseEventOnAValueThatCanHoldTheOverride_CountsForTheOverrideEvent"/>.
+   /// find_references keeps a use of the base event whatever its receiver.
+   /// </summary>
+   [Fact]
+   public async Task FindReferences_UseOfABaseEvent_ListsEachUseWhateverTheReceiver()
+   {
+      await AssertReferencesAsync(
+         new LookupByName { Name = "TowerChimeSource.Chimed" },
+         (DispatchedBaseEvents, 24, 87, ReferenceKind.Write),
+         (DispatchedBaseEvents, 26, 93, ReferenceKind.Write),
+         (DispatchedBaseEvents, 28, 89, ReferenceKind.Write));
    }
 
    // The workspace gives a generated document a path under the target's intermediate directory.
