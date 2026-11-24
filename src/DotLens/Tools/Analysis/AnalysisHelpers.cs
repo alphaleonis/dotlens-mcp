@@ -22,6 +22,8 @@ internal static class AnalysisHelpers
 {
    private static readonly ConditionalWeakTable<Compilation, RecursionCycles> RecursionCyclesByCompilation = new();
 
+   private static readonly ConditionalWeakTable<Compilation, StrongBox<bool>> ExtensionAddByCompilation = new();
+
    /// <summary>
    /// Normalizes a 1-based line range: converts to 0-based, swaps if needed, clamps to valid range.
    /// Returns the TextSpan and the normalized 0-based line numbers.
@@ -397,14 +399,21 @@ internal static class AnalysisHelpers
    /// are acyclic, so a cycle never leaves the compilation.
    /// </para>
    /// <para>
-   /// Besides explicit calls, a property or indexer access links to the accessors it calls, an event subscription to
-   /// its accessor, and foreach, await, deconstruction, positional patterns, collection expressions, spreads and with
-   /// expressions to the members they call. A spread links to the members it calls on its operand and the conversions
-   /// it applies to its values, see <see cref="ImplicitCalls.GetSpreadMembers"/>. A constructor links to its implicit
-   /// base constructor and to the calls in the instance initializers it runs, and a record's generated members link to
-   /// what the C# specification says they call. A delegate invocation, a method group, dynamic code and the awaits of
-   /// an await foreach link to nothing. Neither do the Dispose call of a using statement and the Add calls of a
-   /// collection expression, those at a spread included, because the operation tree does not hold their targets.
+   /// Besides explicit calls, a property or indexer access links to the accessors it calls, and an event subscription
+   /// to its accessor. A user-defined operator or conversion links to its method, the operator true or false of a
+   /// condition and of &amp;&amp; and || included. Query clauses and interpolated string handlers link to the methods
+   /// they call. Foreach, await foreach, await, using, await using, deconstruction, positional and list patterns, tuple
+   /// equality, fixed and with expressions link to the members they call, the awaits of await foreach and await using
+   /// included. A collection expression or params collection links to its constructor and to the Add of each element,
+   /// the Add at a spread included. A spread also links to the members it calls on its operand and the conversions it applies
+   /// to its values, see <see cref="ImplicitCalls.GetSpreadMembers"/>. An async function links to the members of its
+   /// async method builder. A constructor links to its implicit base constructor and to the calls in the instance
+   /// initializers it runs, and a record's generated members link to what the C# specification says they call. A
+   /// delegate invocation, a method group and dynamic code link to nothing.
+   /// </para>
+   /// <para>
+   /// The Dispose or DisposeAsync of a using or a foreach links to the static type's implementation of the interface
+   /// method that it names, see <see cref="GetDisposeTarget"/>.
    /// </para>
    /// <para>
    /// A call in a lambda belongs to the declaration around the lambda, and a call in a local function belongs to the
@@ -456,6 +465,9 @@ internal static class AnalysisHelpers
          new(SymbolEqualityComparer.Default);
       private readonly Dictionary<SyntaxTree, SemanticModel> _semanticModels = [];
 
+      // The implicit calls of each body that holds a using, read once for the body's local functions and initializers.
+      private readonly Dictionary<SyntaxNode, List<IInvocationOperation>> _disposeCalls = [];
+
       public HashSet<IMethodSymbol> FindMembers(IReadOnlyCollection<IMethodSymbol> methods, CancellationToken cancellationToken)
       {
          if (!methods.All(_finished.ContainsKey))
@@ -470,8 +482,9 @@ internal static class AnalysisHelpers
             }
             finally
             {
-               // The models hold what they bound, which no later search needs.
+               // The models and the implicit calls hold what was bound, which no later search needs.
                _semanticModels.Clear();
+               _disposeCalls.Clear();
                _gate.Exit();
             }
          }
@@ -565,7 +578,7 @@ internal static class AnalysisHelpers
                var semanticModel = GetSemanticModel(declaration.SyntaxTree);
                if (semanticModel.GetOperation(declaration, cancellationToken) is { } body)
                {
-                  foreach (var callee in AnalysisHelpers.GetCalledMethods(body, semanticModel, cancellationToken))
+                  foreach (var callee in AnalysisHelpers.GetCalledMethods(body, semanticModel, cancellationToken, _disposeCalls))
                      yield return callee;
                }
             }
@@ -650,7 +663,7 @@ internal static class AnalysisHelpers
                if (GetInstanceInitializer(initializer, semanticModel, cancellationToken) is var (initializedType, operation)
                   && SymbolEqualityComparer.Default.Equals(initializedType, type))
                {
-                  calls.AddRange(AnalysisHelpers.GetCalledMethods(operation, semanticModel, cancellationToken).OfType<IMethodSymbol>());
+                  calls.AddRange(AnalysisHelpers.GetCalledMethods(operation, semanticModel, cancellationToken, _disposeCalls).OfType<IMethodSymbol>());
                }
             }
          }
@@ -992,13 +1005,20 @@ internal static class AnalysisHelpers
    /// <summary>
    /// Returns the methods that the operation calls, outside the local functions declared in it.
    /// </summary>
-   internal static IEnumerable<IMethodSymbol?> GetCalledMethods(IOperation body, SemanticModel semanticModel, CancellationToken cancellationToken)
+   /// <param name="disposeCalls">The implicit calls of each body, see <see cref="ImplicitCalls.GetUsingDisposeCalls"/>. A
+   /// caller that reads several declarations of one body, such as its local functions, passes one for all of them.</param>
+   internal static IEnumerable<IMethodSymbol?> GetCalledMethods(
+      IOperation body,
+      SemanticModel semanticModel,
+      CancellationToken cancellationToken,
+      Dictionary<SyntaxNode, List<IInvocationOperation>>? disposeCalls = null)
    {
+      disposeCalls ??= [];
       var pending = new Stack<IOperation>();
       pending.Push(body);
       while (pending.TryPop(out var operation))
       {
-         foreach (var called in GetMethodsCalledBy(operation, semanticModel, cancellationToken))
+         foreach (var called in GetMethodsCalledBy(operation, semanticModel, disposeCalls, cancellationToken))
             yield return called;
 
          // The operand of nameof is only named, never evaluated.
@@ -1110,39 +1130,183 @@ internal static class AnalysisHelpers
    /// <summary>
    /// Returns the methods that one operation calls, without those of its child operations.
    /// </summary>
-   private static IEnumerable<IMethodSymbol?> GetMethodsCalledBy(IOperation operation, SemanticModel semanticModel, CancellationToken cancellationToken) => operation switch
+   /// <param name="disposeCalls">The implicit calls of each body, for the Dispose calls of usings, see
+   /// <see cref="ImplicitCalls.GetUsingDisposeCalls"/>.</param>
+   private static IEnumerable<IMethodSymbol?> GetMethodsCalledBy(
+      IOperation operation,
+      SemanticModel semanticModel,
+      Dictionary<SyntaxNode, List<IInvocationOperation>> disposeCalls,
+      CancellationToken cancellationToken)
    {
-      IInvocationOperation invocation => [invocation.TargetMethod],
-      IObjectCreationOperation creation => [creation.Constructor],
-      IBinaryOperation binary => [binary.OperatorMethod, GetShortCircuitOperator(binary)],
-      IUnaryOperation unary => [unary.OperatorMethod],
-      IConversionOperation conversion => [conversion.OperatorMethod],
-      ICompoundAssignmentOperation compoundAssignment => [compoundAssignment.OperatorMethod],
-      IIncrementOrDecrementOperation incrementOrDecrement => [incrementOrDecrement.OperatorMethod],
-      IPropertyReferenceOperation reference => GetAccessorsCalled(reference.Property, reference),
-      IImplicitIndexerReferenceOperation reference =>
-      [
-         (reference.LengthSymbol as IPropertySymbol)?.GetMethod,
-         .. reference.IndexerSymbol switch
+      return operation switch
+      {
+         IInvocationOperation invocation => [invocation.TargetMethod],
+         IObjectCreationOperation creation => [creation.Constructor],
+         IBinaryOperation binary => [binary.OperatorMethod, GetShortCircuitOperator(binary)],
+         IUnaryOperation unary => [unary.OperatorMethod],
+         IConversionOperation conversion => [conversion.OperatorMethod],
+         ICompoundAssignmentOperation compoundAssignment => [compoundAssignment.OperatorMethod],
+         IIncrementOrDecrementOperation incrementOrDecrement => [incrementOrDecrement.OperatorMethod],
+         IPropertyReferenceOperation reference => GetAccessorsCalled(reference.Property, reference),
+         IImplicitIndexerReferenceOperation reference =>
+         [
+            (reference.LengthSymbol as IPropertySymbol)?.GetMethod,
+            .. reference.IndexerSymbol switch
+            {
+               IPropertySymbol indexer => GetAccessorsCalled(indexer, reference),
+               IMethodSymbol slice => [slice],
+               _ => []
+            },
+         ],
+         IEventAssignmentOperation { EventReference: IEventReferenceOperation { Event: var @event } } assignment
+            => [assignment.Adds ? @event.AddMethod : @event.RemoveMethod],
+         IForEachLoopOperation { Syntax: CommonForEachStatementSyntax loop } => GetForEachCalls(loop, semanticModel),
+         IAwaitOperation { Syntax: AwaitExpressionSyntax awaitExpression } => GetAwaitCalls(semanticModel.GetAwaitExpressionInfo(awaitExpression)),
+         IDeconstructionAssignmentOperation { Syntax: AssignmentExpressionSyntax assignment }
+            => GetDeconstructionCalls(semanticModel.GetDeconstructionInfo(assignment)),
+         IUsingOperation { Syntax: UsingStatementSyntax statement } => GetUsingCalls(statement, semanticModel, disposeCalls, cancellationToken),
+         IUsingDeclarationOperation { Syntax: LocalDeclarationStatementSyntax statement } => GetUsingCalls(statement, semanticModel, disposeCalls, cancellationToken),
+         IRecursivePatternOperation pattern => [pattern.DeconstructSymbol as IMethodSymbol],
+         IListPatternOperation pattern => [AsCalledMethod(pattern.LengthSymbol), AsCalledMethod(pattern.IndexerSymbol)],
+         ISlicePatternOperation pattern => [AsCalledMethod(pattern.SliceSymbol)],
+         ITupleBinaryOperation { Syntax: BinaryExpressionSyntax binary } => FindImplicitCalls(binary, ImplicitCallShapes.TupleEquality, semanticModel, cancellationToken),
+         ICollectionExpressionOperation collection => [collection.ConstructMethod, .. GetCollectionAddCalls(collection, semanticModel, cancellationToken)],
+         ISpreadOperation spread => ImplicitCalls.GetSpreadMembers(semanticModel, spread, cancellationToken).Select(AsCalledMethod),
+         IWithOperation with => [with.CloneMethod],
+         // The operation of a fixed statement has no kind of its own.
+         { Kind: OperationKind.None, Syntax: FixedStatementSyntax statement } => FindImplicitCalls(statement, ImplicitCallShapes.Fixed, semanticModel, cancellationToken),
+         IMethodBodyOperation or ILocalFunctionOperation or IAnonymousFunctionOperation
+            when ImplicitCalls.IsCandidate(operation.Syntax, ImplicitCallShapes.AsyncMethodBuilder)
+            => FindImplicitCalls(operation.Syntax, ImplicitCallShapes.AsyncMethodBuilder, semanticModel, cancellationToken),
+         _ => []
+      };
+   }
+
+   /// <summary>
+   /// Returns the Add methods that a collection expression calls, see <see cref="ImplicitCalls.GetCollectionAddMethods"/>.
+   /// </summary>
+   /// <returns>The methods, or an empty list when none of them can be in the compilation.</returns>
+   /// <remarks>
+   /// Each element costs a speculative bind. The compiler looks Add up on the collection type and its base types, and
+   /// among extension methods. A type from a reference has only base types from references, so it finds an Add in the
+   /// compilation only through an extension method that the compilation declares.
+   /// </remarks>
+   private static IEnumerable<IMethodSymbol> GetCollectionAddCalls(
+      ICollectionExpressionOperation collection,
+      SemanticModel semanticModel,
+      CancellationToken cancellationToken)
+   {
+      var compilation = semanticModel.Compilation;
+      if (collection.Type is INamedTypeSymbol type
+         && !SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, compilation.Assembly)
+         && !DeclaresExtensionAdd(compilation, cancellationToken))
+         return [];
+
+      return ImplicitCalls.GetCollectionAddMethods(semanticModel, collection);
+   }
+
+   /// <summary>
+   /// Returns whether the compilation declares an extension method or extension block member named Add.
+   /// </summary>
+   private static bool DeclaresExtensionAdd(Compilation compilation, CancellationToken cancellationToken)
+      => ExtensionAddByCompilation.GetValue(compilation, key => new StrongBox<bool>(
+         key.GetSymbolsWithName("Add", SymbolFilter.Member, cancellationToken)
+            .Any(member => member is IMethodSymbol { IsExtensionMethod: true } || member.ContainingType is { IsExtension: true }))).Value;
+
+   /// <summary>
+   /// Returns the methods that <see cref="ImplicitCalls.Find"/> finds at one node for the kind of call.
+   /// </summary>
+   private static IEnumerable<IMethodSymbol?> FindImplicitCalls(
+      SyntaxNode node,
+      ImplicitCallShapes shape,
+      SemanticModel semanticModel,
+      CancellationToken cancellationToken)
+      => ImplicitCalls.Find(semanticModel, node, [node], shape, cancellationToken)
+         .Where(call => call.Shape == shape)
+         .Select(call => AsCalledMethod(call.Member));
+
+   /// <summary>
+   /// Returns the method that a call of the member runs: the member itself, or the getter of a property.
+   /// </summary>
+   private static IMethodSymbol? AsCalledMethod(ISymbol? member) => member as IMethodSymbol ?? (member as IPropertySymbol)?.GetMethod;
+
+   /// <summary>
+   /// Returns the Dispose or DisposeAsync that a using calls on each resource, see <see cref="GetDisposeTarget"/>, and
+   /// for await using, the awaiter members of its await.
+   /// </summary>
+   private static IEnumerable<IMethodSymbol?> GetUsingCalls(
+      StatementSyntax statement,
+      SemanticModel semanticModel,
+      Dictionary<SyntaxNode, List<IInvocationOperation>> disposeCalls,
+      CancellationToken cancellationToken)
+   {
+      var disposals = ImplicitCalls.GetUsingDisposeCalls(semanticModel, statement, disposeCalls, cancellationToken)
+         .Select(call => GetDisposeTarget(call.Method, call.Receiver));
+      AwaitExpressionInfo? info = statement switch
+      {
+         UsingStatementSyntax { AwaitKeyword.RawKind: (int)SyntaxKind.AwaitKeyword } @using => semanticModel.GetAwaitExpressionInfo(@using),
+         LocalDeclarationStatementSyntax { AwaitKeyword.RawKind: (int)SyntaxKind.AwaitKeyword } declaration => semanticModel.GetAwaitExpressionInfo(declaration),
+         _ => null
+      };
+
+      return info is { } awaited ? [.. disposals, .. GetAwaitCalls(awaited)] : disposals;
+   }
+
+   /// <summary>
+   /// Returns the method that an implicit Dispose or DisposeAsync call binds to on the static type of its receiver: the
+   /// type's implementation of the interface method that the call names, or the named method itself.
+   /// </summary>
+   /// <remarks>
+   /// A type parameter implements the interface method as its effective base class does. Like every call of the graph,
+   /// the call never links to an override in a derived type, see <see cref="FindRecursionCycleMembers"/>.
+   /// </remarks>
+   private static IMethodSymbol? GetDisposeTarget(IMethodSymbol? method, ITypeSymbol? receiver)
+   {
+      if (method is not { ContainingType.TypeKind: TypeKind.Interface })
+         return method;
+
+      var implementer = receiver is ITypeParameterSymbol parameter ? GetEffectiveBaseClass(parameter) : receiver;
+      return implementer?.FindImplementationForInterfaceMember(method) as IMethodSymbol ?? method;
+   }
+
+   /// <summary>
+   /// Returns the effective base class of a type parameter: the most derived of its class constraints and of the
+   /// effective base classes of the type parameters it is constrained to.
+   /// </summary>
+   /// <returns>The class, or null when no constraint names a class.</returns>
+   private static INamedTypeSymbol? GetEffectiveBaseClass(ITypeParameterSymbol parameter)
+   {
+      INamedTypeSymbol? baseClass = null;
+      var visited = new HashSet<ITypeParameterSymbol>(SymbolEqualityComparer.Default);
+      var pending = new Stack<ITypeParameterSymbol>([parameter]);
+      while (pending.TryPop(out var current))
+      {
+         // Code in error can constrain type parameters in a cycle, so the walk visits each type parameter once.
+         if (!visited.Add(current))
+            continue;
+
+         foreach (var constraint in current.ConstraintTypes)
          {
-            IPropertySymbol indexer => GetAccessorsCalled(indexer, reference),
-            IMethodSymbol slice => [slice],
-            _ => []
-         },
-      ],
-      IEventAssignmentOperation { EventReference: IEventReferenceOperation { Event: var @event } } assignment
-         => [assignment.Adds ? @event.AddMethod : @event.RemoveMethod],
-      IForEachLoopOperation { Syntax: CommonForEachStatementSyntax loop } => GetForEachCalls(loop, semanticModel),
-      IAwaitOperation { Syntax: AwaitExpressionSyntax awaitExpression } => GetAwaitCalls(semanticModel.GetAwaitExpressionInfo(awaitExpression)),
-      IDeconstructionAssignmentOperation { Syntax: AssignmentExpressionSyntax assignment }
-         => GetDeconstructionCalls(semanticModel.GetDeconstructionInfo(assignment)),
-      IRecursivePatternOperation pattern => [pattern.DeconstructSymbol as IMethodSymbol],
-      ICollectionExpressionOperation collection => [collection.ConstructMethod],
-      ISpreadOperation spread => ImplicitCalls.GetSpreadMembers(semanticModel, spread, cancellationToken)
-         .Select(member => member as IMethodSymbol ?? (member as IPropertySymbol)?.GetMethod),
-      IWithOperation with => [with.CloneMethod],
-      _ => []
-   };
+            if (constraint is ITypeParameterSymbol bound)
+               pending.Push(bound);
+            else if (constraint is INamedTypeSymbol { TypeKind: TypeKind.Class } @class && (baseClass is null || DerivesFrom(@class, baseClass)))
+               baseClass = @class;
+         }
+      }
+
+      return baseClass;
+
+      static bool DerivesFrom(INamedTypeSymbol type, INamedTypeSymbol baseType)
+      {
+         for (var current = type.BaseType; current is not null; current = current.BaseType)
+         {
+            if (SymbolEqualityComparer.Default.Equals(current, baseType))
+               return true;
+         }
+
+         return false;
+      }
+   }
 
    /// <summary>
    /// Returns the false operator that a user-defined &amp;&amp; calls, or the true operator that a user-defined || calls, or
@@ -1200,9 +1364,12 @@ internal static class AnalysisHelpers
          info.GetEnumeratorMethod,
          info.MoveNextMethod,
          info.CurrentProperty?.GetMethod,
-         info.DisposeMethod,
+         GetDisposeTarget(info.DisposeMethod, info.GetEnumeratorMethod?.ReturnType),
          info.CurrentConversion.MethodSymbol,
          info.ElementConversion.MethodSymbol,
+         .. loop.AwaitKeyword.IsKind(SyntaxKind.AwaitKeyword)
+            ? [.. GetAwaitCalls(info.MoveNextAwaitableInfo), .. GetAwaitCalls(info.DisposeAwaitableInfo)]
+            : Array.Empty<IMethodSymbol?>(),
       ];
 
       return loop is ForEachVariableStatementSyntax deconstruction

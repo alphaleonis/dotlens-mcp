@@ -301,6 +301,74 @@ public class CognitiveComplexityTests : TestFixtureTestBase
    }
 
    [Fact]
+   public async Task Cognitive_RecursionCycleRunsThroughUsingsPatternsAndBuilders()
+   {
+      Assert.Equal<(string, int?, int?)>(
+         [
+            ("ReleaseStatement", 9, 1),
+            ("Dispose", 16, 1),
+            ("ReleaseDeclaration", 22, 1),
+            ("System.IDisposable.Dispose", 27, 1),
+            ("ReleaseRefStruct", 33, 1),
+            ("Dispose", 40, 1),
+            ("ReleaseNullable", 46, 1),
+            ("Dispose", 53, 1),
+            ("ReleaseConstrained", 59, 1),
+            ("ReleaseUnconstrained", 67, 0),
+            ("Dispose", 75, 1),
+            ("Dispose", 81, 0),
+            ("ReleaseInterfaceAsync", 87, 1),
+            ("DisposeAsync", 94, 1),
+            ("ReleasePatternAsync", 100, 1),
+            ("DisposeAsync", 105, 0),
+            ("GetAwaiter", 111, 0),
+            ("GetResult", 119, 1),
+            ("OnCompleted", 122, 0),
+            ("GetEnumerator", 130, 0),
+            ("DrainDisposing", 133, 2),
+            ("MoveNext", 145, 0),
+            ("Dispose", 148, 1),
+            ("GetAsyncEnumerator", 155, 0),
+            ("DrainFlagsAsync", 158, 2),
+            ("MoveNextAsync", 170, 0),
+            ("DisposeAsync", 173, 0),
+            ("GetAwaiter", 180, 0),
+            ("GetResult", 188, 1),
+            ("OnCompleted", 194, 0),
+            ("MatchHead", 208, 1),
+            ("Slice", 211, 1),
+            ("CompareTuples", 220, 1),
+            ("ContrastTuples", 223, 1),
+            ("op_Equality", 226, 1),
+            ("op_Inequality", 229, 1),
+            ("Equals", 232, 0),
+            ("GetHashCode", 235, 0),
+            ("GetEnumerator", 241, 0),
+            ("System.Collections.IEnumerable.GetEnumerator", 244, 0),
+            ("FillCollection", 250, 1),
+            ("Add", 253, 1),
+            ("GatherParams", 259, 1),
+            ("TakeParams", 262, 0),
+            ("Add", 266, 1),
+            ("MergeSpread", 272, 1),
+            ("Add", 275, 1),
+            ("PinValue", 283, 1),
+            ("GetPinnableReference", 290, 1),
+            ("RunBuilt", 300, 1),
+            ("Create", 306, 0),
+            ("Start", 312, 1),
+            ("SetStateMachine", 319, 0),
+            ("SetResult", 323, 0),
+            ("SetException", 327, 0),
+            ("AwaitOnCompleted", 331, 0),
+            ("AwaitUnsafeOnCompleted", 337, 0),
+            ("FillQueue", 346, 1),
+            ("Add", 352, 1),
+         ],
+         await GetCognitiveComplexitiesAsync("Analysis/CognitiveUsingPatternRecursion.cs"));
+   }
+
+   [Fact]
    public async Task Cognitive_RecursionCycleRunsThroughTheCallsOfASpread()
    {
       Assert.Equal<(string, int?, int?)>(

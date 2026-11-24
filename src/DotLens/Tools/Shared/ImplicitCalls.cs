@@ -498,11 +498,8 @@ internal static class ImplicitCalls
          case CommonForEachStatementSyntax forEach:
             AddForEachCalls(model, forEach, add);
             break;
-         case UsingStatementSyntax @using:
-            AddUsingCalls(model, @using, @using.AwaitKeyword, @using.UsingKeyword, [@using.Expression, .. @using.Declaration?.Variables ?? []], disposeCalls, add, cancellationToken);
-            break;
-         case LocalDeclarationStatementSyntax declaration:
-            AddUsingCalls(model, declaration, declaration.AwaitKeyword, declaration.UsingKeyword, [.. declaration.Declaration.Variables], disposeCalls, add, cancellationToken);
+         case UsingStatementSyntax or LocalDeclarationStatementSyntax:
+            AddUsingCalls(model, node, disposeCalls, add, cancellationToken);
             break;
          case QueryClauseSyntax clause:
             AddQueryClauseCalls(model, clause, add, cancellationToken);
@@ -826,13 +823,11 @@ internal static class ImplicitCalls
    private static void AddUsingCalls(
       SemanticModel model,
       SyntaxNode statement,
-      SyntaxToken awaitKeyword,
-      SyntaxToken usingKeyword,
-      IReadOnlyList<SyntaxNode?> resources,
       Dictionary<SyntaxNode, List<IInvocationOperation>> disposeCalls,
       CallSites add,
       CancellationToken cancellationToken)
    {
+      var (awaitKeyword, usingKeyword, resources) = GetUsingParts(statement);
       if (awaitKeyword.IsKind(SyntaxKind.AwaitKeyword))
       {
          var info = statement is UsingStatementSyntax @using ? model.GetAwaitExpressionInfo(@using) : model.GetAwaitExpressionInfo((LocalDeclarationStatementSyntax)statement);
@@ -844,6 +839,33 @@ internal static class ImplicitCalls
          AddDisposeCalls(model, statement, usingKeyword, ImplicitCallShapes.TypeParameterUsing, resources, disposeCalls, add, cancellationToken, onTypeParameters: true);
       }
    }
+
+   /// <summary>
+   /// Returns the Dispose or DisposeAsync call that a using statement or declaration makes on each of its resources,
+   /// whatever the resource's type, with the static type of the resource.
+   /// </summary>
+   /// <param name="disposeCalls">The implicit calls of each body, which this fills and reuses, see <see cref="AddDisposeCalls"/>.</param>
+   public static IEnumerable<(IMethodSymbol Method, ITypeSymbol? Receiver)> GetUsingDisposeCalls(
+      SemanticModel model,
+      SyntaxNode statement,
+      Dictionary<SyntaxNode, List<IInvocationOperation>> disposeCalls,
+      CancellationToken cancellationToken)
+   {
+      var (awaitKeyword, usingKeyword, resources) = GetUsingParts(statement);
+      var (site, shape) = awaitKeyword.IsKind(SyntaxKind.AwaitKeyword)
+         ? (awaitKeyword, ImplicitCallShapes.AsyncUsing)
+         : (usingKeyword, ImplicitCallShapes.TypeParameterUsing);
+      var calls = new CallSites();
+      AddDisposeCalls(model, statement, site, shape, resources, disposeCalls, calls, cancellationToken);
+      return [.. calls.Sites.Where(call => call.Member is IMethodSymbol).Select(call => ((IMethodSymbol)call.Member, call.Receiver))];
+   }
+
+   private static (SyntaxToken AwaitKeyword, SyntaxToken UsingKeyword, IReadOnlyList<SyntaxNode?> Resources) GetUsingParts(SyntaxNode statement) => statement switch
+   {
+      UsingStatementSyntax @using => (@using.AwaitKeyword, @using.UsingKeyword, [@using.Expression, .. @using.Declaration?.Variables ?? []]),
+      LocalDeclarationStatementSyntax declaration => (declaration.AwaitKeyword, declaration.UsingKeyword, [.. declaration.Declaration.Variables]),
+      _ => throw new InvalidOperationException($"Unexpected using: {statement.Kind()}"),
+   };
 
    /// <summary>
    /// Adds the Dispose or DisposeAsync call of each resource of a using, at <paramref name="site"/>.
@@ -1453,6 +1475,16 @@ internal static class ImplicitCalls
          IInvocationOperation call => (writtenModel, call),
          _ => null,
       };
+   }
+
+   /// <summary>
+   /// Returns the Add methods that a collection expression or params collection calls, see <see cref="AddCollectionAddCalls"/>.
+   /// </summary>
+   public static IEnumerable<IMethodSymbol> GetCollectionAddMethods(SemanticModel model, ICollectionExpressionOperation collection)
+   {
+      var calls = new CallSites();
+      AddCollectionAddCalls(model, collection, calls);
+      return calls.Sites.Select(call => call.Member).OfType<IMethodSymbol>();
    }
 
    /// <summary>
