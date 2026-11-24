@@ -2,11 +2,11 @@
   "plan": "dotlens-nh23",
   "tracker": "nibs",
   "integration_branch": "deliver/dotlens-nh23",
-  "current_phase": "dotlens-hqng",
+  "current_phase": "dotlens-lsix",
   "step": "EXECUTE",
   "review_spec": "bugs",
-  "note": "Run 4 (2026-11-23). Done: e1e154e, 4e0dbbe, 2ff39ff, c674a43, 79a6972, 246e041, 3300217, 4c9f5e2, 861e15f, 91007b9, 4c0e50f, 7553887, c2997bd, fe21ba7, f4e323d. Operator decision B: constraint rule frozen. Now: dotlens-hqng (flaky test). Then lsix, o275, gyjx.",
+  "note": "Run 4 (2026-11-23). Done: e1e154e, 4e0dbbe, 2ff39ff, c674a43, 79a6972, 246e041, 3300217, 4c9f5e2, 861e15f, 91007b9, 4c0e50f, 7553887, c2997bd, fe21ba7, f4e323d, b452108. Operator decision B: constraint rule frozen. Now: lsix. Then o275, gyjx.",
   "exit": "",
   "started_at": "2026-11-23T07:37:52.072Z",
-  "updated_at": "2026-11-23T23:26:38.208Z"
+  "updated_at": "2026-11-24T00:09:17.665Z"
 }
