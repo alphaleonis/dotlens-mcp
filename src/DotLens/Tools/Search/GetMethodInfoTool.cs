@@ -36,7 +36,7 @@ public class GetMethodInfoTool
       // Find any matching method (we'll get all overloads from its containing type)
       var results = await _symbolLookup.FindAsync<IMethodSymbol>(
          target,
-         m => m.IsCallableMethod(),
+         LookupFilters.CallableMethod,
          cancellationToken);
 
       if (results.Count == 0)

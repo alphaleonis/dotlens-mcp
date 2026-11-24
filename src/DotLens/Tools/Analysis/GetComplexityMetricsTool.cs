@@ -151,7 +151,7 @@ public class GetComplexityMetricsTool
 
       var lookupResult = await _symbolLookup.FindSingleAsync<IMethodSymbol>(
          target,
-         m => m.IsCallableMethod(),
+         LookupFilters.CallableMethod,
          cancellationToken);
 
       if (lookupResult is not SourceSymbolResult<IMethodSymbol> sourceResult)

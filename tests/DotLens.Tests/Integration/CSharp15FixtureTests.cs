@@ -1065,7 +1065,7 @@ public class CSharp15FixtureTests : IClassFixture<CSharp15FixtureWorkspace>
       var ex = await Assert.ThrowsAsync<ToolException>(() => service.FindSingleAsync<ISymbol>(lookup, cancellationToken: CT));
 
       Assert.Equal(ErrorCodes.SymbolNotFound, ex.Code);
-      Assert.Equal($"No ISymbol found at {lookup.FilePath}:29:22", ex.Message);
+      Assert.Equal($"No symbol found at {lookup.FilePath}:29:22", ex.Message);
    }
 
    [Fact]

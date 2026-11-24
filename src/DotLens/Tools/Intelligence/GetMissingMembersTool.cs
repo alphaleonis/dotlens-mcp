@@ -36,7 +36,7 @@ public class GetMissingMembersTool
       // Find the type
       var lookupResult = await _symbolLookup.FindSingleAsync<INamedTypeSymbol>(
          target,
-         t => t.TypeKind is TypeKind.Class or TypeKind.Struct,
+         LookupFilters.ClassOrStruct,
          cancellationToken);
 
       var typeSymbol = lookupResult.Symbol;

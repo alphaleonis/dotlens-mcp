@@ -11,6 +11,12 @@ public static class ErrorCodes
    public const string FileNotInAnyProject = "FILE_NOT_IN_ANY_PROJECT";
    public const string ProjectNotFound = "PROJECT_NOT_FOUND";
    public const string SymbolNotFound = "SYMBOL_NOT_FOUND";
+
+   /// <summary>
+   /// A lookup found symbols, but none of a kind that the tool accepts.
+   /// </summary>
+   public const string WrongSymbolKind = "WRONG_SYMBOL_KIND";
+
    public const string SymbolInMetadata = "SYMBOL_IN_METADATA";
    public const string TypeNotFound = "TYPE_NOT_FOUND";
    public const string AmbiguousType = "AMBIGUOUS_TYPE";

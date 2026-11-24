@@ -50,6 +50,16 @@ public class SymbolLookupService
       typeQualificationStyle: SymbolDisplayTypeQualificationStyle.NameAndContainingTypesAndNamespaces,
       genericsOptions: SymbolDisplayGenericsOptions.IncludeTypeParameters);
 
+   /// <summary>
+   /// Format for a symbol's own name in a WRONG_SYMBOL_KIND error, with the parameter types of a method or indexer.
+   /// </summary>
+   private static readonly SymbolDisplayFormat KindErrorFormat = new(
+      typeQualificationStyle: SymbolDisplayTypeQualificationStyle.NameOnly,
+      genericsOptions: SymbolDisplayGenericsOptions.IncludeTypeParameters,
+      memberOptions: SymbolDisplayMemberOptions.IncludeParameters,
+      parameterOptions: SymbolDisplayParameterOptions.IncludeType | SymbolDisplayParameterOptions.IncludeParamsRefOut,
+      miscellaneousOptions: SymbolDisplayMiscellaneousOptions.UseSpecialTypes);
+
    public SymbolLookupService(IReadOnlyWorkspace workspaceManager)
    {
       _workspaceManager = workspaceManager;
@@ -59,10 +69,10 @@ public class SymbolLookupService
    /// Find all symbols matching the lookup criteria.
    /// Returns both source and metadata symbols.
    /// </summary>
-   /// <param name="filter">Optional result predicate, which also picks among the symbols a position declares.</param>
+   /// <param name="filter">Optional result restriction, which also picks among the symbols a position declares.</param>
    public async Task<IReadOnlyList<SymbolLookupResult<TSymbol>>> FindAsync<TSymbol>(
       SymbolLookup lookup,
-      Func<TSymbol, bool>? filter = null,
+      LookupFilter<TSymbol>? filter = null,
       CancellationToken cancellationToken = default) where TSymbol : ISymbol
    {
       var solution = _workspaceManager.EnsureSolutionLoaded();
@@ -78,7 +88,7 @@ public class SymbolLookupService
 
       if (filter != null && lookup is LookupByName)
       {
-         results = results.Where(r => filter(r.Symbol)).ToList();
+         results = results.Where(r => filter.Accepts(r.Symbol)).ToList();
       }
 
       if (lookup is LookupByName byName)
@@ -283,19 +293,21 @@ public class SymbolLookupService
    /// <summary>
    /// Find exactly one symbol. Throws if zero or multiple matches.
    /// </summary>
-   /// <param name="filter">Optional result predicate, which also picks among the symbols a position declares.</param>
+   /// <param name="filter">Optional result restriction, which also picks among the symbols a position declares.</param>
+   /// <exception cref="ToolException">
+   /// Thrown with WRONG_SYMBOL_KIND when the lookup finds only symbols that it does not accept, or SYMBOL_NOT_FOUND when
+   /// it finds none.
+   /// </exception>
    public async Task<SymbolLookupResult<TSymbol>> FindSingleAsync<TSymbol>(
       SymbolLookup lookup,
-      Func<TSymbol, bool>? filter = null,
+      LookupFilter<TSymbol>? filter = null,
       CancellationToken cancellationToken = default) where TSymbol : ISymbol
    {
-      var results = await FindAsync<TSymbol>(lookup, filter, cancellationToken);
+      var results = await FindAsync(lookup, filter, cancellationToken);
 
       if (results.Count == 0)
       {
-         throw new ToolException(
-            ErrorCodes.SymbolNotFound,
-            $"No {typeof(TSymbol).Name} found {FormatLookupForError(lookup)}");
+         throw await NotFoundErrorAsync(lookup, filter, cancellationToken);
       }
 
       if (results.Count > 1)
@@ -326,7 +338,7 @@ public class SymbolLookupService
    /// </summary>
    public async Task<IReadOnlyList<SourceSymbolResult<TSymbol>>> FindSourceSymbolsAsync<TSymbol>(
       SymbolLookup lookup,
-      Func<TSymbol, bool> filter,
+      LookupFilter<TSymbol> filter,
       CancellationToken cancellationToken) where TSymbol : ISymbol
    {
       var results = await FindAsync(lookup, filter, cancellationToken);
@@ -348,23 +360,20 @@ public class SymbolLookupService
    /// </summary>
    public Task<SourceSymbolResult<TSymbol>> FindSingleSourceSymbolAsync<TSymbol>(
       SymbolLookup lookup,
-      Func<TSymbol, bool> filter,
+      LookupFilter<TSymbol> filter,
       CancellationToken cancellationToken) where TSymbol : ISymbol
       => FindSingleSourceSymbolAsyncCore(lookup, filter, cancellationToken);
 
    private async Task<SourceSymbolResult<TSymbol>> FindSingleSourceSymbolAsyncCore<TSymbol>(
       SymbolLookup lookup,
-      Func<TSymbol, bool>? filter,
+      LookupFilter<TSymbol>? filter,
       CancellationToken cancellationToken) where TSymbol : ISymbol
    {
       var allResults = await FindAsync(lookup, filter, cancellationToken);
 
       if (allResults.Count == 0)
       {
-         var description = FormatLookupForError(lookup);
-         throw new ToolException(
-            ErrorCodes.SymbolNotFound,
-            $"No {typeof(TSymbol).Name} found {description}");
+         throw await NotFoundErrorAsync(lookup, filter, cancellationToken);
       }
 
       var sourceResults = allResults.OfType<SourceSymbolResult<TSymbol>>().ToList();
@@ -398,21 +407,8 @@ public class SymbolLookupService
    /// Find the enclosing symbol of the specified type at a position.
    /// Walks up the syntax tree to find a containing symbol (e.g., find the method containing a position).
    /// </summary>
-   public Task<SourceSymbolResult<TSymbol>> FindEnclosingSymbolAsync<TSymbol>(
-      LookupByPosition lookup,
-      CancellationToken cancellationToken) where TSymbol : ISymbol
-   {
-      return FindEnclosingSymbolAsync<TSymbol>(lookup, filter: null, cancellationToken);
-   }
-
-   /// <summary>
-   /// Find the enclosing symbol at a position with an optional filter predicate.
-   /// Walks up the syntax tree to find a containing symbol that matches both the type and filter.
-   /// </summary>
-   /// <param name="filter">Optional predicate to further filter which symbols are acceptable.</param>
    public async Task<SourceSymbolResult<TSymbol>> FindEnclosingSymbolAsync<TSymbol>(
       LookupByPosition lookup,
-      Func<TSymbol, bool>? filter,
       CancellationToken cancellationToken) where TSymbol : ISymbol
    {
       _workspaceManager.EnsureSolutionLoaded();
@@ -441,7 +437,7 @@ public class SymbolLookupService
          foreach (var n in node.AncestorsAndSelf())
          {
             var declared = GetOwningPrimaryConstructor(semanticModel, n, cancellationToken) ?? semanticModel.GetDeclaredSymbol(n, cancellationToken);
-            if (declared is TSymbol typedSymbol && (filter == null || filter(typedSymbol)))
+            if (declared is TSymbol typedSymbol)
             {
                symbol = typedSymbol;
                break;
@@ -453,7 +449,7 @@ public class SymbolLookupService
       {
          throw new ToolException(
             ErrorCodes.SymbolNotFound,
-            $"No enclosing {typeof(TSymbol).Name} found at {lookup.FilePath}:{lookup.Line}:{lookup.Column}",
+            $"No enclosing {NameSymbolType<TSymbol>()} found at {lookup.FilePath}:{lookup.Line}:{lookup.Column}",
             "Position must be within a symbol declaration of the requested type");
       }
 
@@ -477,7 +473,7 @@ public class SymbolLookupService
    /// </remarks>
    private async Task<IReadOnlyList<SymbolLookupResult<TSymbol>>> FindByPositionAsync<TSymbol>(
       LookupByPosition lookup,
-      Func<TSymbol, bool>? filter,
+      LookupFilter<TSymbol>? filter,
       CancellationToken cancellationToken) where TSymbol : ISymbol
    {
       if (string.IsNullOrWhiteSpace(lookup.FilePath))
@@ -522,7 +518,7 @@ public class SymbolLookupService
       ISymbol?[] candidates = [primaryConstructor, .. GetSynthesizedProperties(symbol, node), symbol];
       var typedSymbol = candidates
          .OfType<TSymbol>()
-         .FirstOrDefault(candidate => filter == null || filter(candidate));
+         .FirstOrDefault(candidate => filter == null || filter.Accepts(candidate));
       if (typedSymbol is null)
       {
          return [];
@@ -1155,11 +1151,161 @@ public class SymbolLookupService
       return (null, null, input);
    }
 
-   private static string FormatLookupForError(SymbolLookup lookup) => lookup switch
+   /// <summary>
+   /// Returns the error for a lookup that found nothing it accepts.
+   /// </summary>
+   /// <remarks>
+   /// The lookup runs again without its restriction to <typeparamref name="TSymbol"/> and the filter. When that finds
+   /// symbols, the error is WRONG_SYMBOL_KIND and names the accepted kinds and each symbol found. Otherwise it is
+   /// SYMBOL_NOT_FOUND.
+   /// </remarks>
+   private async Task<ToolException> NotFoundErrorAsync<TSymbol>(
+      SymbolLookup lookup,
+      LookupFilter<TSymbol>? filter,
+      CancellationToken cancellationToken) where TSymbol : ISymbol
    {
-      LookupByPosition pos => $"at {pos.FilePath}:{pos.Line}:{pos.Column}",
-      LookupByName name => $"'{name.Name}'",
-      _ => lookup.ToString() ?? "unknown"
+      if (filter is not null || typeof(TSymbol) != typeof(ISymbol))
+      {
+         var found = await FindAsync<ISymbol>(lookup, filter: null, cancellationToken);
+         if (found.Count > 0)
+         {
+            var expected = filter?.Description ?? WithArticle(NameSymbolType<TSymbol>());
+            return new ToolException(ErrorCodes.WrongSymbolKind, $"Expected {expected}, but {DescribeFound(lookup, found)}");
+         }
+      }
+
+      return new ToolException(ErrorCodes.SymbolNotFound, lookup switch
+      {
+         LookupByPosition position => $"No symbol found at {position.FilePath}:{position.Line}:{position.Column}",
+         LookupByName name => $"No symbol named '{name.Name}' found",
+         _ => throw new InvalidOperationException($"Unknown lookup type: {lookup.GetType().Name}")
+      });
+   }
+
+   /// <summary>
+   /// Returns the end of a WRONG_SYMBOL_KIND message, which says what the lookup found, such as "the symbol named 'M'
+   /// is the event 'C.M'". It lists the first five symbols and counts the rest.
+   /// </summary>
+   private static string DescribeFound(SymbolLookup lookup, IReadOnlyList<SymbolLookupResult<ISymbol>> found)
+   {
+      var described = found.Take(5).Select(r => $"the {NameKind(r.Symbol)} '{NameForKindError(r.Symbol)}'").ToList();
+      if (found.Count > 5)
+         described.Add($"{found.Count - 5} more");
+
+      var list = described.Count == 1 ? described[0] : $"{string.Join(", ", described.Take(described.Count - 1))} and {described[^1]}";
+      return lookup switch
+      {
+         LookupByPosition position => $"the symbol at {position.FilePath}:{position.Line}:{position.Column} is {list}",
+         LookupByName name when found.Count == 1 => $"the symbol named '{name.Name}' is {list}",
+         LookupByName name => $"the symbols named '{name.Name}' are {list}",
+         _ => throw new InvalidOperationException($"Unknown lookup type: {lookup.GetType().Name}")
+      };
+   }
+
+   /// <summary>
+   /// Returns the noun for the symbols that a lookup's type argument accepts, such as "method".
+   /// </summary>
+   private static string NameSymbolType<TSymbol>() where TSymbol : ISymbol => typeof(TSymbol) switch
+   {
+      var t when t == typeof(INamedTypeSymbol) || t == typeof(ITypeSymbol) => "type",
+      var t when t == typeof(IMethodSymbol) => "method",
+      var t when t == typeof(IPropertySymbol) => "property",
+      var t when t == typeof(IFieldSymbol) => "field",
+      var t when t == typeof(IEventSymbol) => "event",
+      var t when t == typeof(INamespaceSymbol) => "namespace",
+      var t when t == typeof(IParameterSymbol) => "parameter",
+      var t when t == typeof(ILocalSymbol) => "local variable",
+      var t when t == typeof(ITypeParameterSymbol) => "type parameter",
+      var t => throw new InvalidOperationException($"No noun names the symbols of type {t.Name}")
+   };
+
+   private static string WithArticle(string noun) => "aeiou".Contains(noun[0], StringComparison.Ordinal) ? $"an {noun}" : $"a {noun}";
+
+   /// <summary>
+   /// Returns the noun for the kind of a symbol, such as "record struct", "indexer" or "local function".
+   /// </summary>
+   private static string NameKind(ISymbol symbol) => symbol switch
+   {
+      INamedTypeSymbol type => NameTypeKind(type),
+      IMethodSymbol method => NameMethodKind(method),
+      IPropertySymbol property => property.IsIndexer ? "indexer" : "property",
+      IFieldSymbol { ContainingType.TypeKind: TypeKind.Enum } => "enum member",
+      IFieldSymbol field => field.IsConst ? "constant" : "field",
+      _ => symbol.Kind switch
+      {
+         SymbolKind.Alias => "alias",
+         SymbolKind.ArrayType => "array type",
+         SymbolKind.Assembly => "assembly",
+         SymbolKind.Discard => "discard",
+         SymbolKind.DynamicType => "type",
+         SymbolKind.ErrorType => "type",
+         SymbolKind.Event => "event",
+         SymbolKind.FunctionPointerType => "function pointer type",
+         SymbolKind.Label => "label",
+         SymbolKind.Local => "local variable",
+         SymbolKind.Namespace => "namespace",
+         SymbolKind.NetModule => "module",
+         SymbolKind.Parameter => "parameter",
+         SymbolKind.PointerType => "pointer type",
+         SymbolKind.Preprocessing => "preprocessing symbol",
+         SymbolKind.RangeVariable => "range variable",
+         SymbolKind.TypeParameter => "type parameter",
+         _ => throw new InvalidOperationException($"Unexpected symbol kind: {symbol.Kind}")
+      }
+   };
+
+   private static string NameTypeKind(INamedTypeSymbol type)
+   {
+      if (type.IsExtension)
+         return "extension block";
+      if (type.IsUnion)
+         return "union";
+
+      return type.TypeKind switch
+      {
+         TypeKind.Class => type.IsRecord ? "record" : "class",
+         TypeKind.Struct => type.IsRecord ? "record struct" : "struct",
+         TypeKind.Interface => "interface",
+         TypeKind.Enum => "enum",
+         TypeKind.Delegate => "delegate",
+         TypeKind.Module => "module",
+         TypeKind.Submission => "submission",
+         TypeKind.Error or TypeKind.Unknown or TypeKind.Dynamic or TypeKind.Array or TypeKind.Pointer
+            or TypeKind.FunctionPointer or TypeKind.TypeParameter or TypeKind.Extension => "type",
+         _ => throw new InvalidOperationException($"Unexpected type kind: {type.TypeKind}")
+      };
+   }
+
+   private static string NameMethodKind(IMethodSymbol method) => method.MethodKind switch
+   {
+      MethodKind.Ordinary or MethodKind.ReducedExtension or MethodKind.DelegateInvoke or MethodKind.DeclareMethod => "method",
+      MethodKind.Constructor => "constructor",
+      MethodKind.StaticConstructor => "static constructor",
+      MethodKind.Destructor => "destructor",
+      MethodKind.UserDefinedOperator or MethodKind.BuiltinOperator => "operator",
+      MethodKind.Conversion => "conversion operator",
+      MethodKind.ExplicitInterfaceImplementation => "explicit interface implementation",
+      MethodKind.PropertyGet or MethodKind.PropertySet => "property accessor",
+      MethodKind.EventAdd or MethodKind.EventRemove or MethodKind.EventRaise => "event accessor",
+      MethodKind.LocalFunction => "local function",
+      MethodKind.AnonymousFunction => "lambda",
+      MethodKind.FunctionPointerSignature => "function pointer signature",
+      _ => throw new InvalidOperationException($"Unexpected method kind: {method.MethodKind}")
+   };
+
+   /// <summary>
+   /// Returns the name of a symbol after the names of its containing types, without its namespace, with the parameter
+   /// types of a method or indexer, such as <c>Outer.Inner.Pick(int)</c>.
+   /// </summary>
+   private static string NameForKindError(ISymbol symbol) => symbol switch
+   {
+      INamespaceSymbol => symbol.ToDisplayString(),
+      INamedTypeSymbol { IsExtension: true } block when block.ContainingType is { } holder =>
+         $"{NameForKindError(holder)}.{RoslynHelpers.GetExtensionBlockName(block)}",
+      ITypeParameterSymbol or IParameterSymbol or ILocalSymbol or IRangeVariableSymbol or ILabelSymbol => symbol.Name,
+      _ when symbol.ContainingSymbol is INamedTypeSymbol container =>
+         $"{NameForKindError(container)}.{symbol.ToDisplayString(KindErrorFormat)}",
+      _ => symbol.ToDisplayString(KindErrorFormat)
    };
 
    /// <summary>

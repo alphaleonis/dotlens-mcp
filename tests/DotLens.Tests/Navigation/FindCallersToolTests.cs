@@ -165,11 +165,9 @@ public class FindCallersToolTests : TestFixtureTestBase
       var line = location?.GetIntOrNull("line") ?? 0;
       var col = location?.GetIntOrNull("column") ?? 0;
 
-      // SymbolLookupService filters by type, so finding a class when looking for method/property
-      // results in SYMBOL_NOT_FOUND
       await AssertThrowsToolExceptionAsync(
          () => FindCallersAsync(relativePath, line, col),
-         "SYMBOL_NOT_FOUND");
+         ErrorCodes.WrongSymbolKind);
    }
 
    #endregion

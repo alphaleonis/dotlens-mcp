@@ -98,7 +98,7 @@ public class OutgoingCallsBaseMemberTests : IClassFixture<ReferenceSearchFixture
    {
       var solution = _fixture.Workspace.EnsureSolutionLoaded();
       var method = (await new SymbolLookupService(_fixture.Workspace)
-         .FindSingleAsync<IMethodSymbol>(new LookupByName { Name = "BasedUses.Text" }, m => m.IsCallableMethod(), CT)).Symbol;
+         .FindSingleAsync<IMethodSymbol>(new LookupByName { Name = "BasedUses.Text" }, LookupFilters.CallableMethod, CT)).Symbol;
 
       var calls = await OutgoingCalls.FindAsync(method, solution, CT);
 

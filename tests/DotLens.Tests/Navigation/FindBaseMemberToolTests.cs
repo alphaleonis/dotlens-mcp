@@ -153,10 +153,9 @@ public class FindBaseMemberToolTests : TestFixtureTestBase
 
       var ex = await AssertThrowsToolExceptionAsync(
          () => _tool.FindBaseMemberAsync(CreateLookup(filePath, line, column), cancellationToken: CT));
-      // SymbolLookupService filter failure returns SymbolNotFound; FindBaseMemberTool guard returns NotAMethod
-      Assert.True(
-         ex.Code == ErrorCodes.SymbolNotFound || ex.Code == ErrorCodes.NotAMethod,
-         $"Expected SymbolNotFound or NotAMethod, got {ex.Code}: {ex.Message}");
+      Assert.Equal(
+         (ErrorCodes.WrongSymbolKind, $"Expected a method, property or event, but the symbol at {filePath}:{line}:{column} is the class 'SampleClass'"),
+         (ex.Code, ex.Message));
    }
 
    [Fact]

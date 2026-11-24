@@ -323,7 +323,10 @@ public class Plain
       Assert.Equal((ErrorCodes.NotSupported, "A primary constructor has no body to analyze"), (controlFlow.Code, controlFlow.Message));
       Assert.Equal((ErrorCodes.NotSupported, "A primary constructor has no body to analyze"), (dataFlow.Code, dataFlow.Message));
       Assert.Equal((ErrorCodes.NotSupported, "A primary constructor has no body to insert null checks into"), (nullChecks.Code, nullChecks.Message));
-      Assert.Equal(ErrorCodes.SymbolNotFound, overrides.Code);
+      var found = target is LookupByPosition position ? $"the symbol at {position.FilePath}:11:20" : "the symbol named 'Widget..ctor'";
+      Assert.Equal(
+         (ErrorCodes.WrongSymbolKind, $"Expected a method, property or event, but {found} is the constructor 'Widget.Widget(string)'"),
+         (overrides.Code, overrides.Message));
    }
 
    /// <summary>
@@ -359,14 +362,14 @@ public class Plain
       Assert.Equal("Type 'Shape' already implements all required members", implement.Message);
 
       var byName = new LookupByName { Name = "Shape..ctor" };
-      Assert.Equal(ErrorCodes.SymbolNotFound, (await Assert.ThrowsAsync<ToolException>(() => new GetTypeMembersTool(view, lookup).GetTypeMembersAsync(byName, cancellationToken: CT))).Code);
-      Assert.Equal(ErrorCodes.SymbolNotFound, (await Assert.ThrowsAsync<ToolException>(() => new GetTypeOverviewTool(view, lookup).GetTypeOverviewAsync(byName, cancellationToken: CT))).Code);
-      Assert.Equal(ErrorCodes.SymbolNotFound, (await Assert.ThrowsAsync<ToolException>(() => new GetTypeHierarchyTool(view, lookup).GetTypeHierarchyAsync(byName, cancellationToken: CT))).Code);
-      Assert.Equal(ErrorCodes.SymbolNotFound, (await Assert.ThrowsAsync<ToolException>(() => new GetDerivedTypesTool(view, lookup).GetDerivedTypesAsync(byName, cancellationToken: CT))).Code);
-      Assert.Equal(ErrorCodes.SymbolNotFound, (await Assert.ThrowsAsync<ToolException>(() => new FindImplementationsTool(view, lookup).FindImplementationsAsync(byName, cancellationToken: CT))).Code);
-      Assert.Equal(ErrorCodes.SymbolNotFound, (await Assert.ThrowsAsync<ToolException>(() => new GetInstantiationOptionsTool(lookup).GetInstantiationOptionsAsync(byName, cancellationToken: CT))).Code);
-      Assert.Equal(ErrorCodes.SymbolNotFound, (await Assert.ThrowsAsync<ToolException>(() => new GetMissingMembersTool(view, lookup).GetMissingMembersAsync(byName, cancellationToken: CT))).Code);
-      Assert.Equal(ErrorCodes.SymbolNotFound, (await Assert.ThrowsAsync<ToolException>(() => new ImplementMissingMembersTool(view, lookup).ImplementMissingMembersAsync(byName, cancellationToken: CT))).Code);
+      Assert.Equal(ErrorCodes.WrongSymbolKind, (await Assert.ThrowsAsync<ToolException>(() => new GetTypeMembersTool(view, lookup).GetTypeMembersAsync(byName, cancellationToken: CT))).Code);
+      Assert.Equal(ErrorCodes.WrongSymbolKind, (await Assert.ThrowsAsync<ToolException>(() => new GetTypeOverviewTool(view, lookup).GetTypeOverviewAsync(byName, cancellationToken: CT))).Code);
+      Assert.Equal(ErrorCodes.WrongSymbolKind, (await Assert.ThrowsAsync<ToolException>(() => new GetTypeHierarchyTool(view, lookup).GetTypeHierarchyAsync(byName, cancellationToken: CT))).Code);
+      Assert.Equal(ErrorCodes.WrongSymbolKind, (await Assert.ThrowsAsync<ToolException>(() => new GetDerivedTypesTool(view, lookup).GetDerivedTypesAsync(byName, cancellationToken: CT))).Code);
+      Assert.Equal(ErrorCodes.WrongSymbolKind, (await Assert.ThrowsAsync<ToolException>(() => new FindImplementationsTool(view, lookup).FindImplementationsAsync(byName, cancellationToken: CT))).Code);
+      Assert.Equal(ErrorCodes.WrongSymbolKind, (await Assert.ThrowsAsync<ToolException>(() => new GetInstantiationOptionsTool(lookup).GetInstantiationOptionsAsync(byName, cancellationToken: CT))).Code);
+      Assert.Equal(ErrorCodes.WrongSymbolKind, (await Assert.ThrowsAsync<ToolException>(() => new GetMissingMembersTool(view, lookup).GetMissingMembersAsync(byName, cancellationToken: CT))).Code);
+      Assert.Equal(ErrorCodes.WrongSymbolKind, (await Assert.ThrowsAsync<ToolException>(() => new ImplementMissingMembersTool(view, lookup).ImplementMissingMembersAsync(byName, cancellationToken: CT))).Code);
    }
 
    /// <summary>

@@ -183,7 +183,7 @@ public class OutgoingCallsMethodGroupTests : IClassFixture<ReferenceSearchFixtur
    /// </summary>
    private async Task AssertFindCallersListsEachCallAsync(SymbolLookup lookup)
    {
-      var method = (await new SymbolLookupService(_fixture.Workspace).FindSingleAsync<IMethodSymbol>(lookup, m => m.IsCallableMethod(), CT)).Symbol;
+      var method = (await new SymbolLookupService(_fixture.Workspace).FindSingleAsync<IMethodSymbol>(lookup, LookupFilters.CallableMethod, CT)).Symbol;
       var solution = _fixture.Workspace.EnsureSolutionLoaded();
 
       var calls = await OutgoingCalls.FindAsync(method, solution, CT);

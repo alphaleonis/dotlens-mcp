@@ -250,11 +250,9 @@ public class FindImplementationsToolTests : TestFixtureTestBase
       var line = location?.GetIntOrNull("line") ?? 0;
       var col = location?.GetIntOrNull("column") ?? 0;
 
-      // SymbolLookupService filters by type, so finding a method when looking for INamedTypeSymbol
-      // results in SYMBOL_NOT_FOUND rather than TYPE_MISMATCH
       await AssertThrowsToolExceptionAsync(
          () => FindImplementationsAsync(relativePath, line, col),
-         "SYMBOL_NOT_FOUND");
+         ErrorCodes.WrongSymbolKind);
    }
 
    #endregion

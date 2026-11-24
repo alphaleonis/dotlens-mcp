@@ -10,6 +10,7 @@ public class ErrorCodesTests
    {
       // Verify commonly used error codes exist and have expected values
       Assert.Equal("SYMBOL_NOT_FOUND", ErrorCodes.SymbolNotFound);
+      Assert.Equal("WRONG_SYMBOL_KIND", ErrorCodes.WrongSymbolKind);
       Assert.Equal("TYPE_NOT_FOUND", ErrorCodes.TypeNotFound);
       Assert.Equal("ANALYSIS_FAILED", ErrorCodes.AnalysisFailed);
       Assert.Equal("NO_SOLUTION_LOADED", ErrorCodes.NoSolutionLoaded);

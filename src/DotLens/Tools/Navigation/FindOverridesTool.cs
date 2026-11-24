@@ -55,13 +55,15 @@ public class FindOverridesTool
       // Find the symbol - must be a regular method, property, or event (not constructors)
       var lookupResult = await _symbolLookup.FindSingleAsync<ISymbol>(
          target,
-         s => s switch
-         {
-            IMethodSymbol m => m.MethodKind == MethodKind.Ordinary,
-            IPropertySymbol => true,
-            IEventSymbol => true,
-            _ => false
-         },
+         new LookupFilter<ISymbol>(
+            s => s switch
+            {
+               IMethodSymbol m => m.MethodKind == MethodKind.Ordinary,
+               IPropertySymbol => true,
+               IEventSymbol => true,
+               _ => false
+            },
+            "a method, property or event"),
          cancellationToken);
 
       var symbol = lookupResult.Symbol;

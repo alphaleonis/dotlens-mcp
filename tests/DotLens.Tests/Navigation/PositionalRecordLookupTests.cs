@@ -153,7 +153,7 @@ public class PositionalRecordLookupTests : TestFixtureTestBase
    public async Task FindSingle_ParameterAtPositionalParameter_ResolvesTheParameter(int line, int column, string expected)
    {
       var byType = await _symbolLookup.FindSingleAsync<IParameterSymbol>(Position(line, column), cancellationToken: CT);
-      var byFilter = await _symbolLookup.FindSingleAsync<ISymbol>(Position(line, column), s => s is IParameterSymbol, CT);
+      var byFilter = await _symbolLookup.FindSingleAsync<ISymbol>(Position(line, column), new LookupFilter<ISymbol>(s => s is IParameterSymbol, "a parameter"), CT);
 
       Assert.Equal(expected, byType.Symbol.Name);
       Assert.Equal(MethodKind.Constructor, Assert.IsAssignableFrom<IMethodSymbol>(byType.Symbol.ContainingSymbol).MethodKind);
@@ -174,17 +174,20 @@ public class PositionalRecordLookupTests : TestFixtureTestBase
    }
 
    [Theory]
-   [InlineData(32, 38)]
-   [InlineData(39, 43)]
-   [InlineData(41, 41)]
-   [InlineData(46, 43)]
-   public async Task FindCallers_AtPositionalParameterThatDeclaresNoProperty_ReportsSymbolNotFound(int line, int column)
+   [InlineData(32, 38, "ExplicitCode")]
+   [InlineData(39, 43, "TicketCode")]
+   [InlineData(41, 41, "primaryLength")]
+   [InlineData(46, 43, "primaryDepth")]
+   public async Task FindCallers_AtPositionalParameterThatDeclaresNoProperty_ReportsWrongSymbolKind(int line, int column, string parameter)
    {
       var tool = new FindCallersTool(Workspace, _symbolLookup);
+      var position = Position(line, column);
 
-      var exception = await Assert.ThrowsAsync<ToolException>(() => tool.FindCallersAsync(Position(line, column), cancellationToken: CT));
+      var exception = await Assert.ThrowsAsync<ToolException>(() => tool.FindCallersAsync(position, cancellationToken: CT));
 
-      Assert.Equal(ErrorCodes.SymbolNotFound, exception.Code);
+      Assert.Equal(
+         (ErrorCodes.WrongSymbolKind, $"Expected a method or property, but the symbol at {position.FilePath}:{line}:{column} is the parameter '{parameter}'"),
+         (exception.Code, exception.Message));
    }
 
    private async Task<List<(string Name, int Line, int Column)>> SearchFixturePropertiesAsync()

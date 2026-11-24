@@ -106,10 +106,9 @@ public class FindOverridesToolTests : TestFixtureTestBase
       var line = location.GetIntOrNull("line")!.Value;
       var column = location.GetIntOrNull("column")!.Value;
 
-      // With SymbolLookupService filter, this returns SymbolNotFound
       await AssertThrowsToolExceptionAsync(
          () => _tool.FindOverridesAsync(CreateLookup(filePath, line, column), cancellationToken: CT),
-         ErrorCodes.SymbolNotFound);
+         ErrorCodes.WrongSymbolKind);
    }
 
    [Fact]

@@ -34,6 +34,24 @@ public class ImplementMissingMembersToolTests : IsolatedProjectTestBase
    }
 
    [Fact]
+   public async Task ImplementMissingMembers_Interface_ReportsWrongSymbolKind()
+   {
+      var filePath = GetCoreTestProjectPath("Types/EventOverrides.cs");
+
+      var byPosition = await Assert.ThrowsAsync<ToolException>(() =>
+         _tool.ImplementMissingMembersAsync(new LookupByPosition { FilePath = filePath, Line = 6, Column = 18 }, cancellationToken: CT));
+      var byName = await Assert.ThrowsAsync<ToolException>(() =>
+         _tool.ImplementMissingMembersAsync(new LookupByName { Name = "IEventSource" }, cancellationToken: CT));
+
+      Assert.Equal(
+         (ErrorCodes.WrongSymbolKind, $"Expected a class or struct, but the symbol at {filePath}:6:18 is the interface 'IEventSource'"),
+         (byPosition.Code, byPosition.Message));
+      Assert.Equal(
+         (ErrorCodes.WrongSymbolKind, "Expected a class or struct, but the symbol named 'IEventSource' is the interface 'IEventSource'"),
+         (byName.Code, byName.Message));
+   }
+
+   [Fact]
    public async Task ImplementMissingMembers_TypeByName_OnCompleteClass_ThrowsNotSupported()
    {
       // SampleClass doesn't implement interfaces or inherit abstract members
@@ -101,7 +119,7 @@ public class ImplementMissingMembersToolTests : IsolatedProjectTestBase
       // The type filter in the tool only allows Class or Struct
       await AssertThrowsToolExceptionAsync(
          () => _tool.ImplementMissingMembersAsync(lookup, cancellationToken: CT),
-         ErrorCodes.SymbolNotFound); // Filter rejects interfaces, so "no match found"
+         ErrorCodes.WrongSymbolKind);
    }
 
    #endregion

@@ -72,7 +72,7 @@ public class FindCallersTool
       // Find the symbol - must be a method or property
       var lookupResult = await _symbolLookup.FindSingleAsync<ISymbol>(
          target,
-         s => s is IMethodSymbol or IPropertySymbol,
+         new LookupFilter<ISymbol>(s => s is IMethodSymbol or IPropertySymbol, "a method or property"),
          cancellationToken);
 
       var symbol = lookupResult.Symbol;

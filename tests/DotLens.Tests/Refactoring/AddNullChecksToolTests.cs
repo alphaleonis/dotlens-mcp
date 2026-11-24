@@ -53,11 +53,31 @@ public class AddNullChecksToolTests : IsolatedProjectTestBase
    public async Task AddNullChecks_PositionMode_NonMethodPosition_ThrowsToolException()
    {
       var filePath = GetCoreTestProjectPath("Types/Classes.cs");
-      // Position on empty line (not a method) - line 4 is empty
+      // Line 4 is empty, and its line break is trivia of the next token, which belongs to SampleClass's declaration.
       var target = new LookupByPosition { FilePath = filePath, Line = 4, Column = 1 };
-      await AssertThrowsToolExceptionAsync(
-         () => _tool.AddNullChecksAsync(target, cancellationToken: CT),
-         "SYMBOL_NOT_FOUND");
+      var ex = await AssertThrowsToolExceptionAsync(() => _tool.AddNullChecksAsync(target, cancellationToken: CT));
+      Assert.Equal(
+         (ErrorCodes.WrongSymbolKind, $"Expected a method, but the symbol at {filePath}:4:1 is the class 'SampleClass'"),
+         (ex.Code, ex.Message));
+   }
+
+   [Fact]
+   public async Task AddNullChecks_Event_ReportsWrongSymbolKind()
+   {
+      var filePath = GetCoreTestProjectPath("Types/EventOverrides.cs");
+      const string Event = "ConcreteEventSource.StateChanged";
+
+      var byPosition = await Assert.ThrowsAsync<ToolException>(() =>
+         _tool.AddNullChecksAsync(new LookupByPosition { FilePath = filePath, Line = 31, Column = 40 }, cancellationToken: CT));
+      var byName = await Assert.ThrowsAsync<ToolException>(() =>
+         _tool.AddNullChecksAsync(new LookupByName { Name = Event }, cancellationToken: CT));
+
+      Assert.Equal(
+         (ErrorCodes.WrongSymbolKind, $"Expected a method, but the symbol at {filePath}:31:40 is the event '{Event}'"),
+         (byPosition.Code, byPosition.Message));
+      Assert.Equal(
+         (ErrorCodes.WrongSymbolKind, $"Expected a method, but the symbol named '{Event}' is the event '{Event}'"),
+         (byName.Code, byName.Message));
    }
 
    #endregion

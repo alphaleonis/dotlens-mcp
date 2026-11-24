@@ -46,7 +46,7 @@ public class AnalyzeMethodTool
    {
       var lookupResult = await _symbolLookup.FindSingleAsync<IMethodSymbol>(
          target,
-         m => m.IsCallableMethod(),
+         LookupFilters.CallableMethod,
          cancellationToken);
 
       var method = lookupResult.Symbol;

@@ -71,7 +71,10 @@ public class FindBaseMemberTool
       var solution = _workspace.EnsureSolutionLoaded();
 
       // Find the symbol - must be a method, property, or event
-      var lookupResult = await _symbolLookup.FindSingleAsync<ISymbol>(target, s => s is IMethodSymbol or IPropertySymbol or IEventSymbol, cancellationToken);
+      var lookupResult = await _symbolLookup.FindSingleAsync<ISymbol>(
+         target,
+         new LookupFilter<ISymbol>(s => s is IMethodSymbol or IPropertySymbol or IEventSymbol, "a method, property or event"),
+         cancellationToken);
 
       var symbol = lookupResult.Symbol;
 

@@ -475,7 +475,7 @@ public class OutgoingCallsParityTests : IClassFixture<ReferenceSearchFixtureWork
    public async Task OutgoingCalls_DeclarationsAndNested_LambdaAndLocalFunctionCallsAreTheMethods()
    {
       var lookup = new LookupByName { Name = "ParityUses.Nested" };
-      var method = (await new SymbolLookupService(_fixture.Workspace).FindSingleAsync<IMethodSymbol>(lookup, m => m.IsCallableMethod(), CT)).Symbol;
+      var method = (await new SymbolLookupService(_fixture.Workspace).FindSingleAsync<IMethodSymbol>(lookup, LookupFilters.CallableMethod, CT)).Symbol;
       var solution = _fixture.Workspace.EnsureSolutionLoaded();
 
       var calls = await OutgoingCalls.FindAsync(method, solution, CT);
@@ -3764,7 +3764,7 @@ public static class Uses
       var callsByMethod = new List<(string Key, IMethodSymbol Method, List<OutgoingCall> Calls)>();
       foreach (var key in ExpectedCalls.Keys)
       {
-         var method = (await service.FindSingleAsync<IMethodSymbol>(Lookup(key), m => m.IsCallableMethod(), CT)).Symbol;
+         var method = (await service.FindSingleAsync<IMethodSymbol>(Lookup(key), LookupFilters.CallableMethod, CT)).Symbol;
          callsByMethod.Add((key, method.PartialImplementationPart ?? method, await OutgoingCalls.FindAsync(method, solution, CT)));
       }
 
@@ -3921,7 +3921,7 @@ public static class Uses
    {
       var lookup = new LookupByName { Name = method };
       var solution = _fixture.Workspace.EnsureSolutionLoaded();
-      var symbol = (await new SymbolLookupService(_fixture.Workspace).FindSingleAsync<IMethodSymbol>(lookup, m => m.IsCallableMethod(), CT)).Symbol;
+      var symbol = (await new SymbolLookupService(_fixture.Workspace).FindSingleAsync<IMethodSymbol>(lookup, LookupFilters.CallableMethod, CT)).Symbol;
 
       var calls = await OutgoingCalls.FindAsync(symbol, solution, CT);
       var result = await new AnalyzeMethodTool(_fixture.Workspace, new SymbolLookupService(_fixture.Workspace))
@@ -5654,7 +5654,7 @@ public static class Uses
    /// </summary>
    private async Task AssertFindCallersListsEachCallAsync(SymbolLookup lookup)
    {
-      var method = (await new SymbolLookupService(_fixture.Workspace).FindSingleAsync<IMethodSymbol>(lookup, m => m.IsCallableMethod(), CT)).Symbol;
+      var method = (await new SymbolLookupService(_fixture.Workspace).FindSingleAsync<IMethodSymbol>(lookup, LookupFilters.CallableMethod, CT)).Symbol;
       var caller = method.PartialImplementationPart ?? method;
       var solution = _fixture.Workspace.EnsureSolutionLoaded();
 
