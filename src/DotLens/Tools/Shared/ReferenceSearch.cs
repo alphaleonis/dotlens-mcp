@@ -3241,6 +3241,109 @@ internal static class ReferenceSearch
    }
 
    /// <summary>
+   /// Returns the siblings of the searched member, see <see cref="FindImplicitUsesThroughSiblingsAsync"/>, with the
+   /// members that they override or implement in turn.
+   /// </summary>
+   /// <remarks>
+   /// A member below the searched member adds the member it overrides and the interface members that its own type, or a
+   /// class derived from that type, maps to it. <see cref="GetInterfaceMapsAsync"/> holds the classes in source. A member
+   /// from metadata also takes the search of SymbolFinder.FindImplementedInterfaceMembersAsync, which covers the classes
+   /// in metadata derived from its type. Only these new members take a <see cref="GetBaseMembersAsync"/> walk, as the
+   /// walk of each member below costs a search of the solution.
+   /// </remarks>
+   private static async Task<List<ISymbol>> FindSiblingsAsync(DispatchFilter filter, Solution solution, CancellationToken cancellationToken)
+   {
+      var hierarchy = await FindHierarchyMembersAsync(filter.Target, solution, cancellationToken);
+      var below = hierarchy.Where(member => !IsSameSymbol(member, filter.Target)).ToList();
+      if (below.Count == 0)
+         return [];
+
+      // IsSameSymbol matches only symbols with one documentation ID, so each is compared within its ID's group.
+      var belowById = below.ToLookup(member => member.GetDocumentationCommentId() ?? "", StringComparer.Ordinal);
+      var direct = new List<ISymbol>();
+      foreach (var member in below)
+      {
+         if (GetOverriddenMember(member) is { } overridden)
+            direct.Add(overridden);
+
+         if (member.ContainingType?.OriginalDefinition is { } type)
+            direct.AddRange(type.AllInterfaces.SelectMany(@interface => @interface.GetMembers()).Where(interfaceMember => ImplementsBelow(type, interfaceMember)));
+
+         if (!IsInSource(member))
+            direct.AddRange(await SymbolFinder.FindImplementedInterfaceMembersAsync(member, solution, cancellationToken: cancellationToken));
+      }
+
+      var maps = await GetInterfaceMapsAsync(solution, cancellationToken);
+      foreach (var name in below.Select(member => member.Name).Distinct(StringComparer.Ordinal))
+         direct.AddRange((maps.GetValueOrDefault(name) ?? []).Where(entry => ImplementsBelow(entry.Type, entry.Member)).Select(entry => entry.Member));
+
+      var bases = await filter.GetTargetBasesAsync(cancellationToken);
+      var baseMembers = new Dictionary<ISymbol, List<ISymbol>>(SymbolEqualityComparer.Default);
+      var siblings = new List<ISymbol>();
+      foreach (var candidate in direct)
+      {
+         if (IsAmong(candidate, hierarchy) || IsAmong(candidate, bases) || IsAmong(candidate, siblings))
+            continue;
+
+         siblings.Add(candidate);
+         foreach (var baseMember in await GetBaseMembersAsync(candidate, baseMembers, solution, cancellationToken))
+         {
+            if (!IsAmong(baseMember, hierarchy) && !IsAmong(baseMember, bases) && !IsAmong(baseMember, siblings))
+               siblings.Add(baseMember);
+         }
+      }
+
+      return siblings;
+
+      bool ImplementsBelow(INamedTypeSymbol type, ISymbol interfaceMember) =>
+         type.FindImplementationForInterfaceMember(interfaceMember)?.OriginalDefinition is { } implementation
+         && belowById[implementation.GetDocumentationCommentId() ?? ""].Any(member => IsSameSymbol(member, implementation));
+   }
+
+   /// <summary>
+   /// Returns the members of the interfaces that each type in source implements, by member name, each with the type,
+   /// cached for each solution snapshot.
+   /// </summary>
+   private static async Task<Dictionary<string, List<(INamedTypeSymbol Type, ISymbol Member)>>> GetInterfaceMapsAsync(
+      Solution solution, CancellationToken cancellationToken)
+   {
+      if (InterfaceMaps.TryGetValue(solution, out var known))
+         return known;
+
+      var maps = new Dictionary<string, List<(INamedTypeSymbol Type, ISymbol Member)>>(StringComparer.Ordinal);
+      foreach (var project in solution.Projects.Where(project => project.SupportsCompilation))
+      {
+         if (await project.GetCompilationAsync(cancellationToken) is not { } compilation)
+            continue;
+
+         foreach (var type in GetTypes(compilation.Assembly.GlobalNamespace))
+         {
+            foreach (var member in type.AllInterfaces.SelectMany(@interface => @interface.GetMembers()))
+            {
+               if (!maps.TryGetValue(member.Name, out var entries))
+                  maps[member.Name] = entries = [];
+
+               entries.Add((type, member));
+            }
+         }
+      }
+
+      InterfaceMaps.AddOrUpdate(solution, maps);
+      return maps;
+
+      static IEnumerable<INamedTypeSymbol> GetTypes(INamespaceOrTypeSymbol container) =>
+         container.GetMembers().SelectMany(member => member switch
+         {
+            INamespaceSymbol @namespace => GetTypes(@namespace),
+            INamedTypeSymbol type => [type, .. GetTypes(type)],
+            _ => [],
+         });
+   }
+
+   /// <summary>The result of <see cref="GetInterfaceMapsAsync"/> for each solution snapshot.</summary>
+   private static readonly ConditionalWeakTable<Solution, Dictionary<string, List<(INamedTypeSymbol Type, ISymbol Member)>>> InterfaceMaps = new();
+
+   /// <summary>
    /// Returns the implicit uses that find-references reports through a sibling of the searched member: a member that an
    /// override or implementation of the searched member overrides or implements, and that the searched member's own
    /// hierarchy does not hold. Each use comes with the sibling it binds to.
@@ -3253,19 +3356,7 @@ internal static class ReferenceSearch
    private static async Task<List<(ISymbol Definition, ReferenceLocation Reference)>> FindImplicitUsesThroughSiblingsAsync(
       DispatchFilter filter, Solution solution, CancellationToken cancellationToken)
    {
-      var hierarchy = await FindHierarchyMembersAsync(filter.Target, solution, cancellationToken);
-      var bases = await filter.GetTargetBasesAsync(cancellationToken);
-      var baseMembers = new Dictionary<ISymbol, List<ISymbol>>(SymbolEqualityComparer.Default);
-      var siblings = new List<ISymbol>();
-      foreach (var member in hierarchy.Where(member => !IsSameSymbol(member, filter.Target)))
-      {
-         foreach (var baseMember in await GetBaseMembersAsync(member, baseMembers, solution, cancellationToken))
-         {
-            if (!IsAmong(baseMember, hierarchy) && !IsAmong(baseMember, bases) && !IsAmong(baseMember, siblings))
-               siblings.Add(baseMember);
-         }
-      }
-
+      var siblings = await FindSiblingsAsync(filter, solution, cancellationToken);
       if (siblings.Count == 0)
          return [];
 

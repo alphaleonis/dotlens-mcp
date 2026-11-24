@@ -5163,13 +5163,18 @@ public static class U
    }
 
    /// <summary>
-   /// First and Second each declare their own IClear in their own file, and Third refers to both. So
-   /// List&lt;int&gt;.Clear implements both interfaces' Clear, through a different C in each project.
+   /// First and Second each declare their own IClear in their own file, and Third refers to both. List&lt;int&gt;.Clear
+   /// implements both interfaces' Clear, through First's C and Second's C, so a search of First's IClear.Clear links to
+   /// Second's, and on to Queue&lt;int&gt;.Clear, which implements only Second's, through D. find_callers lists only the
+   /// calls that can run the searched member, so q.Clear() is no caller of First's IClear.Clear. The uses in First.cs
+   /// and Second.cs stay out of the other project's search, as neither project sees the other's IClear.
    /// </summary>
-   [Fact]
-   public async Task FindReferencesAndFindCallers_SiblingThroughMetadataMember_ListTheSameSitesForTwoUnrelatedSameNamedInterfaces()
+   [Theory]
+   [InlineData("First", new[] { 6 })]
+   [InlineData("Second", new[] { 6, 7 })]
+   public async Task FindReferencesAndFindCallers_SiblingThroughMetadataMember_FollowTheOtherSameNamedInterfaceToItsOwnImplementers(string project, int[] callerLines)
    {
-      var own = """
+      var first = """
 using System.Collections.Generic;
 public interface IClear { void Clear(); }
 public sealed class C : List<int>, IClear { }
@@ -5183,33 +5188,35 @@ public static class Uses
     }
 }
 """;
+      var second = first + """
+
+public sealed class D : Queue<int>, IClear { }
+""";
       var third = """
 using System.Collections.Generic;
 public static class ThirdUses
 {
-    public static void Run(List<int> l)
+    public static void Run(List<int> l, Queue<int> q)
     {
         l.Clear();
+        q.Clear();
     }
 }
 """;
       using var workspace = new AdhocWorkspace();
-      var (solution, first) = AddProject(workspace.CurrentSolution, "First", "First", [], [("First.cs", own)]);
-      (solution, var second) = AddProject(solution, "Second", "Second", [], [("Second.cs", own)]);
-      (solution, _) = AddProject(solution, "Third", "Third", [], [("Third.cs", third)], [first, second]);
+      var (solution, firstId) = AddProject(workspace.CurrentSolution, "First", "First", [], [("First.cs", first)]);
+      (solution, var secondId) = AddProject(solution, "Second", "Second", [], [("Second.cs", second)]);
+      (solution, _) = AddProject(solution, "Third", "Third", [], [("Third.cs", third)], [firstId, secondId]);
       await AssertNoErrorsAsync(solution);
+      var member = await GetMemberAsync(solution, project == "First" ? firstId : secondId, "IClear", "Clear");
 
-      foreach (var (projectId, file) in new[] { (first, "First.cs"), (second, "Second.cs") })
-      {
-         var member = await GetMemberAsync(solution, projectId, "IClear", "Clear");
+      var references = await FindReferenceSitesAsync(member, solution);
+      var callers = await FindCallerSitesAsync(member, solution);
 
-         var references = await FindReferenceSitesAsync(member, solution);
-         var callers = await FindCallerSitesAsync(member, solution);
-
-         (string?, int, int)[] expected = [(file, 8, 11), (file, 9, 11), (file, 10, 11), ("Third.cs", 6, 11)];
-         Assert.Equivalent(expected, references, strict: true);
-         Assert.Equivalent(expected, callers, strict: true);
-      }
+      var file = $"{project}.cs";
+      (string?, int, int)[] own = [(file, 8, 11), (file, 9, 11), (file, 10, 11)];
+      Assert.Equivalent(own.Concat([("Third.cs", 6, 11), ("Third.cs", 7, 11)]), references, strict: true);
+      Assert.Equivalent(own.Concat(callerLines.Select(line => ((string?)"Third.cs", line, 11))), callers, strict: true);
    }
 
    /// <summary>
@@ -5385,6 +5392,57 @@ public static class SecondUses
          Assert.True(result.Success, string.Join(Environment.NewLine, result.Diagnostics));
          return MetadataReference.CreateFromImage(stream.ToArray());
       }
+   }
+
+   /// <summary>
+   /// A library, referenced as metadata, maps the searched member's implementation or override to IDisposable.Dispose
+   /// only through X. X derives from B and implements IClose, or derives from O, which overrides V.Dispose. So the using
+   /// of an IDisposable reaches the searched member only through a class in metadata.
+   /// </summary>
+   [Theory]
+   [InlineData("""
+      using System;
+      public interface IClose { void Dispose(); }
+      public class B { public void Dispose() { } }
+      public class X : B, IDisposable, IClose { }
+      public static class F { public static IDisposable Make() => new X(); }
+      """, "IClose")]
+   [InlineData("""
+      using System;
+      public class V { public virtual void Dispose() { } }
+      public class O : V { public override void Dispose() { } }
+      public class X : O, IDisposable { }
+      public static class F { public static IDisposable Make() => new X(); }
+      """, "V")]
+   public async Task FindReferencesAndFindCallers_SiblingThroughMetadataMember_FollowAClassInMetadataThatMapsAnInterfaceToAMemberBelow(string library, string type)
+   {
+      var code = """
+using System;
+public static class Uses
+{
+    public static void Run()
+    {
+        using (var x = new X()) { }
+        using (IDisposable y = F.Make()) { }
+    }
+}
+""";
+      var compilation = CSharpCompilation.Create("Library", [CSharpSyntaxTree.ParseText(library, cancellationToken: CT)], TestHelpers.CoreReferences, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+      using var stream = new MemoryStream();
+      var result = compilation.Emit(stream, cancellationToken: CT);
+      Assert.True(result.Success, string.Join(Environment.NewLine, result.Diagnostics));
+      using var workspace = new AdhocWorkspace();
+      var (solution, projectId) = AddProject(workspace.CurrentSolution, "Uses", "Uses", [], [("Uses.cs", code)]);
+      solution = solution.AddMetadataReference(projectId, MetadataReference.CreateFromImage(stream.ToArray()));
+      await AssertNoErrorsAsync(solution);
+      var member = await GetMemberAsync(solution, projectId, type, "Dispose");
+
+      var references = await FindReferenceSitesAsync(member, solution);
+      var callers = await FindCallerSitesAsync(member, solution);
+
+      (string?, int, int)[] expected = [("Uses.cs", 6, 9), ("Uses.cs", 7, 9)];
+      Assert.Equivalent(expected, references, strict: true);
+      Assert.Equivalent(expected, callers, strict: true);
    }
 
    private static async Task AssertNoErrorsAsync(Solution solution)
