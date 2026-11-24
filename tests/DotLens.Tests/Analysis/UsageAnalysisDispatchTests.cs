@@ -236,6 +236,38 @@ public class UsageAnalysisDispatchTests
       Assert.Equal(expected, used);
    }
 
+   // Nothing creates Pool, and Pool.Dispose overrides PoolBase.Dispose and implements IDisposable.Dispose.
+   private const string InterfaceOfAnOverride = """
+      using System;
+
+      public class PoolBase { public virtual void Dispose() { } }
+
+      public sealed class Pool : PoolBase, IDisposable { public override void Dispose() { } }
+
+      public sealed class Handle : IDisposable { public void Dispose() { } }
+
+      public static class Live
+      {
+         {{run}}
+      }
+      """;
+
+   /// <summary>
+   /// Live.Run makes at most one using. A using that can run Pool.Dispose counts for PoolBase.Dispose, as a call bound to
+   /// Pool.Dispose does. See ReferenceSearch.FindDispatchedReferencesAsync.
+   /// </summary>
+   [Theory]
+   [InlineData("public static void Run(IDisposable resource) { using (resource) { } }", true)]
+   [InlineData("public static void Run(Pool pool) { using (pool) { } }", true)]
+   [InlineData("public static void Run(Handle handle) { using (handle) { } }", false)]
+   [InlineData("public static void Run() { }", false)]
+   public async Task IsUsed_BaseMemberWhoseOverrideImplementsAnInterface_CountsAUsingThatCanRunTheOverride(string run, bool expected)
+   {
+      var used = await UsageAnalysisSource.IsUsedAsync(InterfaceOfAnOverride.Replace("{{run}}", run), "PoolBase", "Dispose");
+
+      Assert.Equal(expected, used);
+   }
+
    // Nothing creates DeadRef, so only a call through IDisposable, IEnumerator or IHasEvent can run its members.
    private const string RefStructMembers = """
       using System;

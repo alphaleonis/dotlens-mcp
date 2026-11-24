@@ -4791,8 +4791,8 @@ public static class U
    /// <summary>
    /// Handle.Dispose and Lease.Dispose implement IDisposable.Dispose, as MemoryStream's Dispose does in metadata.
    /// Pool.Dispose overrides PoolBase.Dispose and implements IDisposable.Dispose, so PoolBase.Dispose keeps the explicit
-   /// call of IDisposable.Dispose whatever its receiver. The using is no use of a base member of PoolBase.Dispose. The
-   /// calls sit in an adhoc project, as each implementation of IDisposable.Dispose in the fixture project would list them.
+   /// call of IDisposable.Dispose whatever its receiver, and the using of an IDisposable, which can be a Pool. The calls
+   /// sit in an adhoc project, as each implementation of IDisposable.Dispose in the fixture project would list them.
    /// </summary>
    [Fact]
    public async Task FindReferences_SiblingThroughMetadataMember_KeepsTheCallsOfTheInterfaceMember()
@@ -4842,9 +4842,91 @@ public static class U
       }
 
       Assert.Equivalent(
-         new[] { ("Handle", 23, 16), ("Handle", 27, 31), ("Handle", 28, 9), ("PoolBase", 25, 14), ("PoolBase", 27, 31) },
+         new[] { ("Handle", 23, 16), ("Handle", 27, 31), ("Handle", 28, 9), ("PoolBase", 25, 14), ("PoolBase", 27, 31), ("PoolBase", 28, 9) },
          uses,
          strict: true);
+   }
+
+   /// <summary>
+   /// Pool.Dispose overrides PoolBase.Dispose and implements IDisposable.Dispose. So the using of an IDisposable can run
+   /// Pool.Dispose, and find_callers lists it under PoolBase.Dispose too, as it does a using of a Pool, see
+   /// ReferenceSearch.FindInsertedCallTargetsAsync. A Handle cannot be a Pool. find_callers on PoolBase.Dispose follows
+   /// the hierarchy one way, so the explicit call of IDisposable.Dispose is not its caller.
+   /// </summary>
+   [Theory]
+   [InlineData("PoolBase", new[] { "9:14", "10:9" })]
+   [InlineData("Pool", new[] { "9:14", "10:9", "12:33" })]
+   public async Task FindReferencesAndFindCallers_UsingThroughTheInterfaceThatAnOverrideImplements_ReachesEachMemberOfTheOverride(string type, string[] callerSites)
+   {
+      using var workspace = new AdhocWorkspace();
+      var solution = AddInterfaceOfAnOverride(workspace.CurrentSolution, out _);
+      await AssertNoErrorsAsync(solution);
+      var member = await GetMemberAsync(solution, solution.Projects.Single().Id, type, "Dispose");
+
+      var references = await FindReferenceSitesAsync(member, solution);
+      var callers = await FindCallerSitesAsync(member, solution);
+
+      Assert.Equivalent(new[] { "9:14", "10:9", "12:33" }, references.Select(site => $"{site.Line}:{site.Column}"), strict: true);
+      Assert.Equivalent(callerSites, callers.Select(site => $"{site.Line}:{site.Column}"), strict: true);
+   }
+
+   /// <summary>
+   /// The sites of <see cref="FindReferencesAndFindCallers_UsingThroughTheInterfaceThatAnOverrideImplements_ReachesEachMemberOfTheOverride"/>
+   /// for PoolBase.Dispose, through the tools that list them.
+   /// </summary>
+   [Fact]
+   public async Task Tools_UsingThroughTheInterfaceThatAnOverrideImplements_ListTheUsingUnderTheBaseMember()
+   {
+      using var workspace = new AdhocWorkspace();
+      var solution = AddInterfaceOfAnOverride(workspace.CurrentSolution, out var document);
+      var view = FakeWorkspace(solution, document);
+      var lookup = new LookupByName { Name = "PoolBase.Dispose" };
+
+      var references = await new FindReferencesTool(view, new SymbolLookupService(view)).FindReferencesAsync(lookup, cancellationToken: CT);
+      var callers = await new FindCallersTool(view, new SymbolLookupService(view)).FindCallersAsync(lookup, cancellationToken: CT);
+      var impact = await new AnalyzeChangeImpactTool(view, new SymbolLookupService(view)).AnalyzeChangeImpactAsync(lookup, ChangeType.Rename, "Release", cancellationToken: CT);
+      var analysis = await new AnalyzeMethodTool(view, new SymbolLookupService(view)).AnalyzeMethodAsync(lookup, cancellationToken: CT);
+
+      string[] referenceSites = ["9:14", "10:9", "12:33"];
+      Assert.Equivalent(referenceSites, (references.Data.References ?? throw new InvalidOperationException("Compact verbosity lists references")).Select(site => $"{site.Line}:{site.Column}"), strict: true);
+      Assert.Equal(3, references.Data.TotalReferences);
+      Assert.Equivalent(
+         new[] { "Release@9:14", "Release@10:9" },
+         (callers.Data.Callers ?? throw new InvalidOperationException("Compact verbosity lists callers")).Select(caller => $"{caller.CallingSymbol?.Name}@{caller.Location.Line}:{caller.Location.Column}"),
+         strict: true);
+      Assert.Equal(2, callers.Data.TotalCallers);
+      Assert.Equivalent(referenceSites, (impact.Data.ImpactedLocations ?? throw new InvalidOperationException("Compact verbosity lists locations")).Select(site => $"{site.Line}:{site.Column}"), strict: true);
+      Assert.Equal(3, impact.Data.ReferenceCount);
+      Assert.Equivalent(referenceSites, (analysis.Data.Callers ?? throw new InvalidOperationException("Compact verbosity lists callers")).Select(site => $"{site.Line}:{site.Column}"), strict: true);
+      Assert.Equal(3, analysis.Data.CallerCount);
+   }
+
+   /// <summary>
+   /// Returns the solution with one project in which Pool.Dispose overrides PoolBase.Dispose and implements
+   /// IDisposable.Dispose, and U.Release calls Dispose directly, through a using of an IDisposable and of a Handle, and
+   /// through IDisposable.
+   /// </summary>
+   private static Solution AddInterfaceOfAnOverride(Solution solution, out Document document)
+   {
+      var code = """
+using System;
+public sealed class Handle : IDisposable { public void Dispose() { } }
+public class PoolBase { public virtual void Dispose() { } }
+public sealed class Pool : PoolBase, IDisposable { public override void Dispose() { } }
+public static class U
+{
+    public static void Release(Pool pool, IDisposable resource, Handle handle)
+    {
+        pool.Dispose();
+        using (resource) { }
+        using (handle) { }
+        ((IDisposable)resource).Dispose();
+    }
+}
+""";
+      (solution, var projectId) = AddProject(solution, "Pools", "Pools", [], [("Pools.cs", code)]);
+      document = (solution.GetProject(projectId) ?? throw new InvalidOperationException("The solution holds the project")).Documents.Single();
+      return solution;
    }
 
    /// <summary>

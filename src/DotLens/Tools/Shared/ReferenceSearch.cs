@@ -1076,7 +1076,9 @@ internal static class ReferenceSearch
       /// Returns whether the reference of find-references to <paramref name="definition"/> reaches the searched member.
       /// </summary>
       /// <remarks>
-      /// The rule only applies between members, as find-references cascades from a type to its constructors.
+      /// The rule only applies between members, as find-references cascades from a type to its constructors. A use
+      /// through a member outside the searched member's hierarchy counts when a value of its receiver runs a member of
+      /// the hierarchy, as a using of an IDisposable runs an override that implements IDisposable.Dispose.
       /// </remarks>
       public async Task<bool> ReachesAsync(ISymbol definition, ReferenceLocation reference, CancellationToken cancellationToken)
       {
@@ -1091,7 +1093,7 @@ internal static class ReferenceSearch
          if (model is not null && await reference.Document.GetSyntaxRootAsync(cancellationToken) is { } root)
             receivers = ImplicitCalls.GetReceiverTypes(model, root, reference.Location.SourceSpan, cancellationToken);
 
-         return await FindReachedAsync(definition, receivers, ReceiverValues.Converted, model?.Compilation, cancellationToken) is not null;
+         return await FindReachedAsync(definition, Target, receivers, ReceiverValues.Converted, model?.Compilation, cancellationToken, cascades: true) is not null;
       }
 
       /// <summary>
@@ -3132,7 +3134,9 @@ internal static class ReferenceSearch
    /// </summary>
    /// <remarks>
    /// The search follows the inheritance hierarchy one way from <paramref name="symbol"/>, to the members it overrides
-   /// or implements and to the members that override or implement it. A use that the compiler inserts counts only when
+   /// or implements and to the members that override or implement it. Only a use that the compiler inserts also
+   /// counts through the other members that those below it override or implement, see
+   /// <see cref="FindImplicitUsesThroughSiblingsAsync"/>. A use that the compiler inserts counts only when
    /// its receiver can run the searched member, see <see cref="DispatchFilter"/>, and so does an explicit use when only
    /// ref structs run the searched member, see <see cref="DispatchRule.Implicit"/>. A use through base or of a member
    /// that only hides the searched member counts as <see cref="DispatchFilter.ReachesExplicitlyAsync"/> says.
@@ -3213,7 +3217,72 @@ internal static class ReferenceSearch
             callers.Add(callingSymbol, [call.Location]);
       }
 
+      foreach (var (definition, reference) in await FindImplicitUsesThroughSiblingsAsync(filter, solution, cancellationToken))
+      {
+         if (sites.Contains(reference.Location)
+            || !await filter.ReachesAsync(definition, reference, cancellationToken)
+            || await reference.Document.GetSemanticModelAsync(cancellationToken) is not { } model)
+            continue;
+
+         if (sites.Add(reference.Location) && GetCallingSymbol(model, reference.Location.SourceSpan.Start, cancellationToken) is { } callingSymbol)
+            callers.Add(callingSymbol, [reference.Location]);
+      }
+
       return callers.ToSourceOrderedList();
+   }
+
+   /// <summary>
+   /// Returns the implicit uses that find-references reports through a sibling of the searched member: a member that an
+   /// override or implementation of the searched member overrides or implements, and that the searched member's own
+   /// hierarchy does not hold. Each use comes with the sibling it binds to.
+   /// </summary>
+   /// <remarks>
+   /// A using of an IDisposable is such a use for a virtual Dispose whose override implements IDisposable.Dispose.
+   /// SymbolFinder.FindCallersAsync follows the hierarchy one way from the searched member, so it misses these uses. The
+   /// copies of a sibling from metadata are searched too, see <see cref="FindMetadataCopiesAsync"/>.
+   /// </remarks>
+   private static async Task<List<(ISymbol Definition, ReferenceLocation Reference)>> FindImplicitUsesThroughSiblingsAsync(
+      DispatchFilter filter, Solution solution, CancellationToken cancellationToken)
+   {
+      var hierarchy = await FindHierarchyMembersAsync(filter.Target, solution, cancellationToken);
+      var bases = await filter.GetTargetBasesAsync(cancellationToken);
+      var baseMembers = new Dictionary<ISymbol, List<ISymbol>>(SymbolEqualityComparer.Default);
+      var siblings = new List<ISymbol>();
+      foreach (var member in hierarchy.Where(member => !IsSameSymbol(member, filter.Target)))
+      {
+         foreach (var baseMember in await GetBaseMembersAsync(member, baseMembers, solution, cancellationToken))
+         {
+            if (!IsAmong(baseMember, hierarchy) && !IsAmong(baseMember, bases) && !IsAmong(baseMember, siblings))
+               siblings.Add(baseMember);
+         }
+      }
+
+      if (siblings.Count == 0)
+         return [];
+
+      var uses = new List<(ISymbol Definition, ReferenceLocation Reference)>();
+      foreach (var searched in WithExtensionBlockMember(filter.Symbol))
+      {
+         foreach (var referenced in await SymbolFinder.FindReferencesAsync(searched, solution, cancellationToken))
+         {
+            if (IsAmong(referenced.Definition, siblings))
+               uses.AddRange(referenced.Locations.Where(reference => reference.IsImplicit).Select(reference => (referenced.Definition, reference)));
+         }
+      }
+
+      foreach (var sibling in siblings)
+      {
+         foreach (var (copy, documents) in await FindMetadataCopiesAsync(sibling, solution, cancellationToken))
+         {
+            foreach (var referenced in await SymbolFinder.FindReferencesAsync(copy, solution, documents, cancellationToken))
+            {
+               if (IsSameSymbol(referenced.Definition, copy))
+                  uses.AddRange(referenced.Locations.Where(reference => reference.IsImplicit).Select(reference => (referenced.Definition, reference)));
+            }
+         }
+      }
+
+      return uses;
    }
 
    /// <summary>
