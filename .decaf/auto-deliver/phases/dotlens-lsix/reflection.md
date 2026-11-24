@@ -8,7 +8,7 @@
 
 Commit 5d925fd. Review: bugs APPROVED, 1 Medium (gate untested closed) + 1 Low (cache) → fixed; two leads (CFG on error code; using in a base-argument lambda) checked, not real, pinned by tests; fix-verifier ADDRESSED.
 
-## Open questions
+## Open questions (filed: dotlens-u0ov)
 
 ### The recursion call graph remarks match its behavior
 - **Kind:** manual-check

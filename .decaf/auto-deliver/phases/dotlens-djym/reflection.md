@@ -7,7 +7,7 @@
 
 Commit 7553887. Reviews: bugs APPROVED, 2 Medium (abstract overrides; dispatch crowding limits) → fixed; bugs re-review: 1 High (hiding members listed) + 1 Low → fixed; bugs roster=3: APPROVED, no findings. Three pre-existing tests changed expectations; the first review checked each against the compiler and confirmed them as correct behavior.
 
-## Open questions
+## Open questions (filed: dotlens-u0ov)
 
 ### How get_outgoing_calls and analyze_method mark calls reached by dispatch
 - **Kind:** confirm

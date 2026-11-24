@@ -8,7 +8,7 @@
 
 Commit 4c0e50f. Review: bugs APPROVED, 1 Medium (acceptance wording, below). Cost measured on DotLens.slnx: find_unused_code +1%.
 
-## Open questions
+## Open questions (filed: dotlens-u0ov)
 
 ### analyze_method at a primary constructor's base argument list analyzes the base constructor
 - **Kind:** confirm

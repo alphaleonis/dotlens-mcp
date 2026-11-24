@@ -14,7 +14,7 @@ Commit e1e154e. Reviews: bugs (NEEDS_CHANGES: 1 High — a Nullable<T> interface
 - DispatchRule.Implicit now filters base-class members too, not only interface members: the ParitySealedResource using binds a class member, so b2a5's acceptance could not pass otherwise. find_references changes with it.
 - Interface dispatch in DispatchFilter now follows the receiver's construction of the interface (IParityFeed<int> was listed for a StringFeed loop).
 
-## Open questions
+## Open questions (filed: dotlens-u0ov)
 
 ### Implicit-call filter now also covers base-class members, which changes find_references
 - **Kind:** confirm

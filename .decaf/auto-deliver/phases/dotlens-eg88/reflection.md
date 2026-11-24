@@ -14,7 +14,7 @@ Commit c674a43. The known regression against main from 2ff39ff (eg88) is closed.
 - The differential oracle is ClassifyConversion over a finite pool, not full compilation; accepts were confirmed by compiling, rejections only within the pool.
 - When the step budget runs out, the result can depend on type-parameter declaration order (permissive side only).
 
-## Open questions
+## Open questions (filed: dotlens-u0ov)
 
 ### The step budget's size was chosen without measurement on real solutions
 - **Kind:** confirm
