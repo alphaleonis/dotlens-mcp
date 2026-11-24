@@ -306,12 +306,14 @@ public static class Uses
 
    /// <summary>
    /// Two projects compile one file, as the projects of a multi-targeted project do, and only one defines X. Each copy
-   /// of the file gets the rename that the copy which compiles the #if block gets.
+   /// of the file gets the edits of both projects, so the #if block is renamed in the copy that leaves it out too.
    /// </summary>
    [Theory]
-   [InlineData(false)]
-   [InlineData(true)]
-   public async Task RenameSymbol_FileThatTwoProjectsCompileWithAHidingMemberUseInAnIfBlock_RenamesEachCopyAlike(bool firstDefinesX)
+   [InlineData(false, true)]
+   [InlineData(true, true)]
+   [InlineData(false, false)]
+   [InlineData(true, false)]
+   public async Task RenameSymbol_FileThatTwoProjectsCompileWithAHidingMemberUseInAnIfBlock_RenamesTheBlockInEachCopy(bool firstDefinesX, bool preview)
    {
       const string source = """
 public class Base
@@ -338,32 +340,217 @@ public static class Uses
       var solution = AddProject(new AdhocWorkspace().CurrentSolution, "App(a)", [("Shared.cs", source)], assemblyName: "App", symbols: firstDefinesX ? ["X"] : []).Solution;
       solution = AddProject(solution, "App(b)", [("Shared.cs", source)], assemblyName: "App", symbols: firstDefinesX ? [] : ["X"]).Solution;
 
-      var renamed = await RenameCopiesAsync(solution, new LookupByName { Name = "Base.M" }, "Renamed");
+      var renamed = await RenameCopiesAsync(solution, new LookupByName { Name = "Base.M" }, "Renamed", preview);
 
-      var referenceSource = source
-         .Replace("public new virtual void M()", "public new virtual void N()", StringComparison.Ordinal)
-         .Replace("h.M();", "h.N();", StringComparison.Ordinal);
-      var reference = AddProject(new AdhocWorkspace().CurrentSolution, "App(a)", [("Shared.cs", referenceSource)], assemblyName: "App", symbols: firstDefinesX ? ["X"] : []);
-      var referenceSolution = AddProject(reference.Solution, "App(b)", [("Shared.cs", referenceSource)], assemblyName: "App", symbols: firstDefinesX ? [] : ["X"]).Solution;
-      var compilation = await (referenceSolution.GetProject(reference.Project) ?? throw new InvalidOperationException("The solution holds the project")).GetCompilationAsync(CT)
-         ?? throw new InvalidOperationException("The project compiles");
-      var hidden = Assert.Single(compilation.GetTypeByMetadataName("Base")?.GetMembers("M") ?? []);
-      var plain = await Renamer.RenameSymbolAsync(referenceSolution, hidden, new SymbolRenameOptions(), "Renamed", CT);
-      var expected = new List<(string File, string Text)>();
-      foreach (var project in plain.Projects)
-      {
-         var text = (await project.Documents.Single().GetTextAsync(CT)).ToString();
-         expected.Add(("Shared.cs", text.Replace("void N()", "void M()", StringComparison.Ordinal).Replace("h.N();", "h.M();", StringComparison.Ordinal)));
-      }
+      var expected = source
+         .Replace("public virtual void M()", "public virtual void Renamed()", StringComparison.Ordinal)
+         .Replace("b.M();", "b.Renamed();", StringComparison.Ordinal);
+      Assert.Equal([("Shared.cs", expected), ("Shared.cs", expected)], renamed);
+   }
 
-      Assert.Equal(expected.Select(copy => copy.File), renamed.Select(copy => copy.File));
-      Assert.Equal(expected[0].Text, renamed[0].Text);
-      Assert.Equal(expected[1].Text, renamed[1].Text);
+   /// <summary>
+   /// Only App(a) defines X, so Roslyn renames the call in the #if X block in App(a)'s copy and the call in the #if !X
+   /// block in App(b)'s copy.
+   /// </summary>
+   [Theory]
+   [InlineData(true)]
+   [InlineData(false)]
+   public async Task RenameSymbol_FileThatTwoProjectsCompileWithACallInEachIfBlock_RenamesEveryBlockInEachCopy(bool preview)
+   {
+      const string source = """
+public class Base
+{
+    public virtual void M() { }
+}
+public static class Uses
+{
+    public static void Run(Base b)
+    {
+        b.M();
+#if X
+        b.M();
+#endif
+#if !X
+        b.M();
+#endif
+    }
+}
+
+""";
+      var solution = AddProject(new AdhocWorkspace().CurrentSolution, "App(a)", [("Shared.cs", source)], assemblyName: "App", symbols: ["X"]).Solution;
+      solution = AddProject(solution, "App(b)", [("Shared.cs", source)], assemblyName: "App").Solution;
+
+      var renamed = await RenameCopiesAsync(solution, new LookupByName { Name = "Base.M" }, "Renamed", preview);
+
+      var expected = source.Replace("M()", "Renamed()", StringComparison.Ordinal);
+      Assert.Equal([("Shared.cs", expected), ("Shared.cs", expected)], renamed);
+   }
+
+   /// <summary>
+   /// Only App(a) defines X, so the local there takes the new name of the method, and Roslyn qualifies the call in
+   /// App(a)'s copy only. The two copies edit the call differently. A new name that starts with the old one makes a text
+   /// diff split the two edits differently.
+   /// </summary>
+   [Theory]
+   [InlineData("M", "N", true)]
+   [InlineData("M", "N", false)]
+   [InlineData("M", "MN", true)]
+   [InlineData("M", "MN", false)]
+   [InlineData("Value", "ValueX", true)]
+   [InlineData("Value", "ValueX", false)]
+   public async Task RenameSymbol_FileWhoseCopiesTheRenameEditsDifferently_RefusesTheRename(string name, string newName, bool preview)
+   {
+      var source = $$"""
+public class Base { public virtual void {{name}}() { } }
+public class Derived : Base
+{
+    public void Run()
+    {
+#if X
+        int {{newName}} = 0;
+#endif
+        {{name}}();
+    }
+}
+
+""";
+      var solution = AddProject(new AdhocWorkspace().CurrentSolution, "App(a)", [("Shared.cs", source)], assemblyName: "App", symbols: ["X"]).Solution;
+      solution = AddProject(solution, "App(b)", [("Shared.cs", source)], assemblyName: "App").Solution;
+      var workspace = FakeWorkspace(solution);
+
+      var exception = await Assert.ThrowsAsync<ToolException>(() => new RenameSymbolTool(workspace, new SymbolLookupService(workspace))
+         .RenameSymbolAsync(new LookupByName { Name = $"Base.{name}" }, newName, preview, cancellationToken: CT));
+
+      Assert.Equal(ErrorCodes.NotSupported, exception.Code);
       Assert.Equal(
-         source
-            .Replace("public virtual void M()", "public virtual void Renamed()", StringComparison.Ordinal)
-            .Replace("b.M();", "b.Renamed();", StringComparison.Ordinal),
-         renamed[firstDefinesX ? 0 : 1].Text);
+         $"Cannot rename Base.{name}(): the projects that compile {Path.Combine(Path.GetTempPath(), "RenameHiding", "App", "Shared.cs")} edit it differently at line 9, so no single text of the file holds the rename of each project. Nothing was renamed.",
+         exception.Message);
+      A.CallTo(() => workspace.ApplyChanges(A<Solution>._, A<CancellationToken>._)).MustNotHaveHappened();
+   }
+
+   /// <summary>
+   /// Only App(a) defines X, so its copy compiles a member under #if X that M() binds to instead of Base.M, a local
+   /// function or an overload of Derived. Roslyn renames the call in App(b)'s copy only.
+   /// </summary>
+   [Theory]
+   [InlineData("""
+    public void Run()
+    {
+#if X
+        void M() { System.Console.WriteLine(1); }
+#endif
+""", true)]
+   [InlineData("""
+    public void Run()
+    {
+#if X
+        void M() { System.Console.WriteLine(1); }
+#endif
+""", false)]
+   [InlineData("""
+#if X
+    public void M(int x = 0) { }
+#endif
+    public void Run()
+    {
+""", true)]
+   [InlineData("""
+#if X
+    public void M(int x = 0) { }
+#endif
+    public void Run()
+    {
+""", false)]
+   public async Task RenameSymbol_FileWhoseCallOneProjectBindsToAnotherMember_RefusesTheRename(string declarations, bool preview)
+   {
+      var source = $$"""
+public class Base { public virtual void M() { } }
+public class Derived : Base
+{
+{{declarations}}
+        M();
+    }
+}
+
+""";
+      var solution = AddProject(new AdhocWorkspace().CurrentSolution, "App(a)", [("Shared.cs", source)], assemblyName: "App", symbols: ["X"]).Solution;
+      solution = AddProject(solution, "App(b)", [("Shared.cs", source)], assemblyName: "App").Solution;
+      var workspace = FakeWorkspace(solution);
+
+      var exception = await Assert.ThrowsAsync<ToolException>(() => new RenameSymbolTool(workspace, new SymbolLookupService(workspace))
+         .RenameSymbolAsync(new LookupByName { Name = "Base.M" }, "Renamed", preview, cancellationToken: CT));
+
+      Assert.Equal(ErrorCodes.NotSupported, exception.Code);
+      Assert.Equal(
+         $"Cannot rename Base.M(): at line 9 of {Path.Combine(Path.GetTempPath(), "RenameHiding", "App", "Shared.cs")}, project App(b) renames a name that project App(a) compiles and leaves alone, so no single text of the file holds the rename of each project. Nothing was renamed.",
+         exception.Message);
+      A.CallTo(() => workspace.ApplyChanges(A<Solution>._, A<CancellationToken>._)).MustNotHaveHappened();
+   }
+
+   /// <summary>
+   /// The edit of M inserts N after it. In compiled code it widens to the tokens on both sides, M and the parenthesis,
+   /// and in text that an #if leaves out it keeps its own span.
+   /// </summary>
+   [Theory]
+   [InlineData(true)]
+   [InlineData(false)]
+   public void WidenToTokens_EditOfAName_WidensToTheTokenOnlyInCompiledCode(bool defineX)
+   {
+      const string source = """
+class C
+{
+#if X
+    void M() { }
+#endif
+    void N() { }
+}
+""";
+      var text = SourceText.From(source);
+      var root = CSharpSyntaxTree.ParseText(text, new CSharpParseOptions(preprocessorSymbols: defineX ? ["X"] : [])).GetRoot(CT);
+      var name = source.IndexOf("M()", StringComparison.Ordinal);
+
+      var widened = RenameSymbolTool.WidenToTokens(text, root, [new TextChange(new TextSpan(name + 1, 0), "N")]);
+
+      Assert.Equal([defineX ? new TextChange(new TextSpan(name, 2), "MN(") : new TextChange(new TextSpan(name + 1, 0), "N")], widened);
+   }
+
+   /// <summary>
+   /// Only App(a) defines X and declares Hide.M. App(b)'s own Hide has an M that the rename does not reach, so h.M()
+   /// keeps its name in both copies.
+   /// </summary>
+   [Theory]
+   [InlineData("public void M(int x = 0) { }", true)]
+   [InlineData("public static void M(object o = null) { }", true)]
+   [InlineData("public void M(int x = 0) { }", false)]
+   [InlineData("public static void M(object o = null) { }", false)]
+   public async Task RenameSymbol_FileWhoseKeptNameAnotherProjectBindsToAnUnrelatedMember_KeepsTheNameInBothCopies(string otherMember, bool preview)
+   {
+      const string source = """
+public class Base
+{
+    public virtual void M() { }
+}
+#if X
+public class Hide : Base
+{
+    public new virtual void M() { }
+}
+#endif
+public static class Uses
+{
+    public static void Run(Base b, Hide h) { b.M(); h.M(); }
+}
+
+""";
+      var solution = AddProject(new AdhocWorkspace().CurrentSolution, "App(a)", [("Shared.cs", source)], assemblyName: "App", symbols: ["X"]).Solution;
+      solution = AddProject(solution, "App(b)", [("Shared.cs", source), ("Other.cs", $"public class Hide {{ {otherMember} }}\n")], assemblyName: "App").Solution;
+
+      var renamed = await RenameCopiesAsync(solution, new LookupByName { Name = "Base.M", Project = "App(a)" }, "Renamed", preview);
+
+      var expected = source
+         .Replace("public virtual void M()", "public virtual void Renamed()", StringComparison.Ordinal)
+         .Replace("b.M();", "b.Renamed();", StringComparison.Ordinal);
+      Assert.Equal([("Shared.cs", expected), ("Shared.cs", expected)], renamed);
    }
 
    /// <summary>
@@ -388,8 +575,10 @@ public static class Uses
    /// <summary>
    /// Only App(a) defines X, so h.M() calls Hide.M there and Base.M in App(b), and no one text of the file fits both.
    /// </summary>
-   [Fact]
-   public async Task RenameSymbol_FileWhoseHidingMemberOnlyOneProjectCompiles_RefusesTheRename()
+   [Theory]
+   [InlineData(true)]
+   [InlineData(false)]
+   public async Task RenameSymbol_FileWhoseHidingMemberOnlyOneProjectCompiles_RefusesTheRename(bool preview)
    {
       const string source = """
 public class Base
@@ -413,11 +602,11 @@ public static class Uses
       var workspace = FakeWorkspace(solution);
 
       var exception = await Assert.ThrowsAsync<ToolException>(() => new RenameSymbolTool(workspace, new SymbolLookupService(workspace))
-         .RenameSymbolAsync(new LookupByName { Name = "Base.M" }, "Renamed", preview: false, cancellationToken: CT));
+         .RenameSymbolAsync(new LookupByName { Name = "Base.M" }, "Renamed", preview, cancellationToken: CT));
 
       Assert.Equal(ErrorCodes.NotSupported, exception.Code);
       Assert.Equal(
-         $"Cannot rename Base.M(): the name at line 13 of {Path.Combine(Path.GetTempPath(), "RenameHiding", "App", "Shared.cs")} names a member that only hides it in one project, and it names another member in project App(b), which compiles the same file. No single text of the file is right for both projects. Nothing was renamed.",
+         $"Cannot rename Base.M(): the name at line 13 of {Path.Combine(Path.GetTempPath(), "RenameHiding", "App", "Shared.cs")} keeps its name in one project, where it names a member that only hides Base.M(), and takes the new name in project App(b), which compiles the same file. No single text of the file is right for both projects. Nothing was renamed.",
          exception.Message);
       A.CallTo(() => workspace.ApplyChanges(A<Solution>._, A<CancellationToken>._)).MustNotHaveHappened();
    }
@@ -437,6 +626,141 @@ public static class Uses
          .Replace("public virtual void M()", "public virtual void Renamed()", StringComparison.Ordinal)
          .Replace("base.M()", "base.Renamed()", StringComparison.Ordinal)
          .Replace("b.M();", "b.Renamed();", StringComparison.Ordinal);
+      Assert.Equal(new Dictionary<string, string> { ["App.cs"] = expected }, renamed);
+   }
+
+   /// <summary>
+   /// Hide declares its own P with new, and its positional parameter P initializes it.
+   /// </summary>
+   [Fact]
+   public async Task RenameSymbol_VirtualPropertyThatAPositionalRecordHidesWithNew_LeavesTheRecord()
+   {
+      const string source = """
+public record Base
+{
+    public virtual int P { get; init; }
+}
+public record Hide(int P) : Base
+{
+    public new virtual int P { get; init; } = P;
+}
+public static class Uses
+{
+    public static int Run(Base b, Hide h) => b.P + h.P;
+}
+
+""";
+      var solution = AddProject(new AdhocWorkspace().CurrentSolution, "App", [("App.cs", source)]).Solution;
+
+      var renamed = await RenameAsync(solution, "Base.P", "Renamed");
+
+      var expected = source
+         .Replace("public virtual int P", "public virtual int Renamed", StringComparison.Ordinal)
+         .Replace("b.P", "b.Renamed", StringComparison.Ordinal);
+      Assert.Equal(new Dictionary<string, string> { ["App.cs"] = expected }, renamed);
+   }
+
+   [Fact]
+   public async Task RenameSymbol_PartialVirtualPropertyThatAPropertyHidesWithNew_RenamesBothPartsAndLeavesTheHidingProperty()
+   {
+      const string source = """
+public partial class Base
+{
+    public virtual partial int P { get; set; }
+}
+public partial class Base
+{
+    private int _p;
+    public virtual partial int P { get => _p; set => _p = value; }
+}
+public class Hide : Base
+{
+    public new virtual int P { get; set; }
+}
+public static class Uses
+{
+    public static int Run(Base b, Hide h) => b.P + h.P;
+}
+
+""";
+      var solution = AddProject(new AdhocWorkspace().CurrentSolution, "App", [("App.cs", source)]).Solution;
+
+      var renamed = await RenameAsync(solution, "Base.P", "Renamed");
+
+      var expected = source
+         .Replace("public virtual partial int P", "public virtual partial int Renamed", StringComparison.Ordinal)
+         .Replace("b.P", "b.Renamed", StringComparison.Ordinal);
+      Assert.Equal(new Dictionary<string, string> { ["App.cs"] = expected }, renamed);
+   }
+
+   /// <summary>
+   /// The hiding member's declaration and one of its uses spell its name @M, and each keeps its own spelling.
+   /// </summary>
+   [Fact]
+   public async Task RenameSymbol_HidingMemberWhoseNameIsEscapedInSomeUses_KeepsEachSpelling()
+   {
+      const string source = """
+public class Base
+{
+    public virtual void M() { }
+}
+public class Hide : Base
+{
+    public new virtual void @M() { }
+}
+public static class Uses
+{
+    public static void Run(Base b, Hide h) { b.M(); h.M(); h.@M(); }
+}
+
+""";
+      var solution = AddProject(new AdhocWorkspace().CurrentSolution, "App", [("App.cs", source)]).Solution;
+
+      var renamed = await RenameAsync(solution, "Base.M", "Renamed");
+
+      var expected = source
+         .Replace("public virtual void M()", "public virtual void Renamed()", StringComparison.Ordinal)
+         .Replace("b.M();", "b.Renamed();", StringComparison.Ordinal);
+      Assert.Equal(new Dictionary<string, string> { ["App.cs"] = expected }, renamed);
+   }
+
+   /// <summary>
+   /// Tool.M is not virtual, so the rename keeps no names and has no copies to merge, and Hide.M, which hides it, keeps
+   /// its name as Roslyn leaves it.
+   /// </summary>
+   [Fact]
+   public async Task RenameSymbol_NonVirtualMemberInAFileOfOneProject_RenamesItAndItsUses()
+   {
+      const string source = """
+public class Tool
+{
+    public void M() { }
+}
+public class Hide : Tool
+{
+    public new void M() { }
+}
+public static class Uses
+{
+    public static void Run(Tool t, Hide h) { t.M(); h.M(); }
+}
+
+""";
+      var solution = AddProject(new AdhocWorkspace().CurrentSolution, "App", [("App.cs", source)]).Solution;
+
+      var renamed = await RenameAsync(solution, "Tool.M", "Renamed");
+
+      var expected = source
+         .Replace("""
+            public class Tool
+            {
+                public void M() { }
+            """, """
+            public class Tool
+            {
+                public void Renamed() { }
+            """, StringComparison.Ordinal)
+         .Replace("t.M();", "t.Renamed();", StringComparison.Ordinal);
       Assert.Equal(new Dictionary<string, string> { ["App.cs"] = expected }, renamed);
    }
 
@@ -537,16 +861,37 @@ public static class Uses
       (await RenameCopiesAsync(solution, new LookupByName { Name = name }, newName)).ToDictionary(copy => copy.File, copy => copy.Text);
 
    /// <summary>
-   /// Returns the text of each document that a preview of the rename changes, each with its file name, so a file that
-   /// several projects compile is listed once for each project.
+   /// Returns the text of each document that the rename changes, each with its file name, so a file that several projects
+   /// compile is listed once for each project. A preview's text comes from the changes it lists, and an applied rename's
+   /// from the solution that it applies.
    /// </summary>
-   private static async Task<List<(string File, string Text)>> RenameCopiesAsync(Solution solution, SymbolLookup target, string newName)
+   private static async Task<List<(string File, string Text)>> RenameCopiesAsync(Solution solution, SymbolLookup target, string newName, bool preview = true)
    {
       var workspace = FakeWorkspace(solution);
+      Solution? applied = null;
+      A.CallTo(() => workspace.ApplyChanges(A<Solution>._, A<CancellationToken>._)).ReturnsLazily((Solution newSolution, CancellationToken _) =>
+      {
+         applied = newSolution;
+         return true;
+      });
       var result = await new RenameSymbolTool(workspace, new SymbolLookupService(workspace))
-         .RenameSymbolAsync(target, newName, preview: true, verbosity: ToolResultVerbosity.Full, cancellationToken: CT);
+         .RenameSymbolAsync(target, newName, preview, verbosity: ToolResultVerbosity.Full, cancellationToken: CT);
 
-      Assert.True(result.Data.Preview);
+      Assert.Equal(preview, result.Data.Preview);
+      if (!preview)
+      {
+         var appliedSolution = applied ?? throw new InvalidOperationException("The rename applies a solution");
+         var copies = new List<(string File, string Text)>();
+         foreach (var documentId in appliedSolution.GetChanges(solution).GetProjectChanges().SelectMany(changes => changes.GetChangedDocuments()))
+         {
+            var document = appliedSolution.GetDocument(documentId) ?? throw new InvalidOperationException("The applied solution holds the document");
+            copies.Add((document.Name, (await document.GetTextAsync(CT)).ToString()));
+         }
+
+         Assert.Equal(result.Data.TotalFiles, copies.Count);
+         return copies;
+      }
+
       Assert.Equal(result.Data.TotalFiles, result.Data.Changes.Count);
       var texts = new List<(string File, string Text)>();
       foreach (var file in result.Data.Changes)

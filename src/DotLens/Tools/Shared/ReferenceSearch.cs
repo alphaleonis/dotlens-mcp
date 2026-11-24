@@ -17,6 +17,16 @@ namespace DotLens.Tools.Shared;
 internal sealed record SourceReference(ISymbol Definition, Document Document, Location Location, bool IsImplicit);
 
 /// <summary>
+/// The names in source of the members that a rename reaches, see <see cref="ReferenceSearch.FindRenameNamesAsync"/>.
+/// </summary>
+/// <param name="Kept">The declarations and explicit uses of the members that relate to the renamed member only by
+/// hiding. Only the declarations of members count, as an accessor's declaration names its keyword, and a backing
+/// field's declaration is its property's name.</param>
+/// <param name="Renamed">The declarations and explicit uses of the other members, or none when
+/// <paramref name="Kept"/> is empty.</param>
+internal sealed record RenameNames(IReadOnlyList<Location> Kept, IReadOnlyList<Location> Renamed);
+
+/// <summary>
 /// The code that refers to a symbol from inside one method, property, field or event.
 /// </summary>
 /// <param name="CallingSymbol">The method, property, field or event that holds the references, or null for top-level
@@ -471,36 +481,40 @@ internal static class ReferenceSearch
    }
 
    /// <summary>
-   /// Returns the locations of the names that a rename of <paramref name="symbol"/> must leave alone: the declarations
-   /// and explicit uses of the members of <see cref="FindHidingOnlyMembersAsync"/>.
+   /// Returns the names in source of the members that a rename of <paramref name="symbol"/> reaches: those that it must
+   /// leave alone, the members of <see cref="FindHidingOnlyMembersAsync"/>, and those that it changes.
    /// </summary>
    /// <remarks>
-   /// An accessor's declaration names its keyword, not the member, so only the declarations of other members count.
    /// Find-references cascades to a hiding member only through a virtual, abstract or override member, see
    /// <see cref="FindHierarchyMembersAsync"/>, which an interface member reaches through its implementations. So a
-   /// symbol that is none of these and implements no interface member has no such names, and needs no find-references
-   /// search.
+   /// symbol that is none of these and implements no interface member has no names to keep, and needs no
+   /// find-references search.
    /// </remarks>
-   public static async Task<IReadOnlyList<Location>> FindHidingOnlyNamesAsync(ISymbol symbol, Solution solution, CancellationToken cancellationToken)
+   public static async Task<RenameNames> FindRenameNamesAsync(ISymbol symbol, Solution solution, CancellationToken cancellationToken)
    {
       var member = GetNamedMember(symbol.OriginalDefinition);
       if (!CanBeHidden(member)
          || (member is { IsVirtual: false, IsAbstract: false, IsOverride: false, ContainingType.TypeKind: not TypeKind.Interface }
             && !(await SymbolFinder.FindImplementedInterfaceMembersAsync(member, solution, cancellationToken: cancellationToken)).Any()))
-         return [];
+         return new RenameNames([], []);
 
       var referencedSymbols = (await SymbolFinder.FindReferencesAsync(symbol, solution, cancellationToken)).ToList();
       var hidingOnly = await FindHidingOnlyMembersAsync(symbol, referencedSymbols.Select(referenced => referenced.Definition), solution, cancellationToken);
-      var names = new List<Location>();
-      foreach (var referenced in referencedSymbols.Where(referenced => IsAmong(GetNamedMember(referenced.Definition), hidingOnly)))
+      if (hidingOnly.Count == 0)
+         return new RenameNames([], []);
+
+      var kept = new List<Location>();
+      var renamed = new List<Location>();
+      foreach (var referenced in referencedSymbols)
       {
+         var names = IsAmong(GetNamedMember(referenced.Definition), hidingOnly) ? kept : renamed;
          if (IsSameSymbol(GetNamedMember(referenced.Definition), referenced.Definition))
             names.AddRange(referenced.Definition.Locations.Where(location => location.IsInSource));
 
          names.AddRange(referenced.Locations.Where(location => !location.IsImplicit && location.Location.IsInSource).Select(location => location.Location));
       }
 
-      return names;
+      return new RenameNames(kept, renamed);
    }
 
    /// <summary>
@@ -623,16 +637,18 @@ internal static class ReferenceSearch
    private static bool IsAmong(ISymbol symbol, IEnumerable<ISymbol> symbols) => symbols.Any(known => IsSameSymbol(known, symbol));
 
    /// <summary>
-   /// Returns the property or event of an accessor, or the symbol itself for any other symbol.
+   /// Returns the property or event of an accessor or a backing field, or the symbol itself for any other symbol.
    /// </summary>
-   private static ISymbol GetNamedMember(ISymbol symbol) =>
-      symbol is IMethodSymbol
+   private static ISymbol GetNamedMember(ISymbol symbol) => symbol switch
+   {
+      IMethodSymbol
       {
          MethodKind: MethodKind.PropertyGet or MethodKind.PropertySet or MethodKind.EventAdd or MethodKind.EventRemove or MethodKind.EventRaise,
          AssociatedSymbol: { } owner,
-      }
-         ? owner
-         : symbol;
+      } => owner,
+      IFieldSymbol { AssociatedSymbol: (IPropertySymbol or IEventSymbol) and var associated } => associated,
+      _ => symbol,
+   };
 
    private static bool DerivesFrom(INamedTypeSymbol type, INamedTypeSymbol baseType)
    {

@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Text;
 using DotLens.Infrastructure;
 using DotLens.Infrastructure.SymbolLookup;
 using DotLens.Tools.Shared;
@@ -159,22 +160,22 @@ public class RenameSymbolTool
    }
 
    /// <summary>
-   /// Returns <paramref name="solution"/> with <paramref name="symbol"/> renamed by Roslyn's <see cref="Renamer"/>, and
-   /// with the names of <see cref="ReferenceSearch.FindHidingOnlyNamesAsync"/> kept.
+   /// Returns <paramref name="solution"/> with <paramref name="symbol"/> renamed by Roslyn's <see cref="Renamer"/>, with
+   /// the kept names of <see cref="ReferenceSearch.FindRenameNamesAsync"/> left alone, and with every copy of a file that
+   /// several projects compile holding the same text, see <see cref="MergeCopiesAsync"/>.
    /// </summary>
    /// <remarks>
-   /// Those names take a placeholder name while Roslyn renames, so its rename does not cascade to them, and take their
-   /// own text back after it. Every copy of a file that several projects compile gets the same marked text, so Roslyn
-   /// renames each copy alike.
+   /// The kept names take a placeholder name while Roslyn renames, so its rename does not cascade to them, and take their
+   /// own text back after it. Every copy of a file gets the same marked text, so Roslyn renames each copy alike.
    /// </remarks>
-   /// <exception cref="ToolException">A document holds a placeholder that the rename cannot restore to its own text.
-   /// Nothing is renamed then.</exception>
+   /// <exception cref="ToolException">The rename cannot keep the names or merge the copies of a file. Nothing is renamed
+   /// then.</exception>
    private static async Task<Solution> RenameAsync(Solution solution, ISymbol symbol, string newName, CancellationToken cancellationToken)
    {
       var options = new SymbolRenameOptions();
       var kept = await FindKeptNamesAsync(solution, symbol, cancellationToken);
       if (kept.Count == 0)
-         return await Renamer.RenameSymbolAsync(solution, symbol, options, newName, cancellationToken);
+         return await MergeCopiesAsync(solution, await Renamer.RenameSymbolAsync(solution, symbol, options, newName, cancellationToken), symbol, cancellationToken);
 
       var placeholder = $"{GetIdentifier(symbol)}_{Guid.NewGuid():N}";
       var marked = solution;
@@ -212,7 +213,147 @@ public class RenameSymbolTool
             result = result.WithDocumentText(documentId, restored);
       }
 
+      return await MergeCopiesAsync(solution, result, symbol, cancellationToken);
+   }
+
+   /// <summary>
+   /// Returns <paramref name="renamed"/> with each file that several projects compile set, in every copy, to the
+   /// original text with the edits of all its copies.
+   /// </summary>
+   /// <remarks>
+   /// Roslyn renames each project's copy by what that project compiles, so a copy leaves alone the code that an
+   /// <c>#if</c> leaves out of it, and another copy renames that code. A copy that compiles the code and leaves it alone
+   /// binds the name to another member there, so the file has no single text. Edits compare as whole tokens, see
+   /// <see cref="WidenToTokens"/>. A copy whose original text differs from the others' keeps the text that Roslyn gave it.
+   /// </remarks>
+   /// <exception cref="ToolException">Two copies of a file make different edits that overlap or touch, or a copy that
+   /// compiles the text of another copy's edit does not make it. Nothing is renamed then.</exception>
+   private static async Task<Solution> MergeCopiesAsync(Solution solution, Solution renamed, ISymbol symbol, CancellationToken cancellationToken)
+   {
+      var result = renamed;
+      var merged = new HashSet<DocumentId>();
+      foreach (var documentId in renamed.GetChanges(solution).GetProjectChanges().SelectMany(changes => changes.GetChangedDocuments()))
+      {
+         var document = GetDocument(solution, documentId);
+         var copies = GetCopies(solution, document);
+         if (copies.Count < 2 || !merged.Add(documentId))
+            continue;
+
+         merged.UnionWith(copies);
+         var text = await document.GetTextAsync(cancellationToken);
+         var edits = new List<(DocumentId Copy, SyntaxNode Root, List<TextChange> Edits)>();
+         var isShared = true;
+         foreach (var copy in copies)
+         {
+            var original = GetDocument(solution, copy);
+            if (!(await original.GetTextAsync(cancellationToken)).ContentEquals(text))
+            {
+               isShared = false;
+               break;
+            }
+
+            if (await original.GetSyntaxRootAsync(cancellationToken) is not { } root)
+            {
+               isShared = false;
+               break;
+            }
+
+            edits.Add((copy, root, WidenToTokens(text, root, await GetDocument(renamed, copy).GetTextChangesAsync(original, cancellationToken))));
+         }
+
+         if (!isShared)
+            continue;
+
+         var distinct = edits.SelectMany(copy => copy.Edits).Distinct().OrderBy(edit => edit.Span.Start).ThenBy(edit => edit.Span.End).ToList();
+         for (var index = 1; index < distinct.Count; index++)
+         {
+            var (previous, current) = (distinct[index - 1], distinct[index]);
+            if (current.Span.Start <= previous.Span.End)
+            {
+               throw new ToolException(
+                  ErrorCodes.NotSupported,
+                  $"Cannot rename {symbol.ToDisplayString()}: the projects that compile {document.FilePath} edit it differently at line {text.Lines.GetLinePosition(current.Span.Start).Line + 1}, so no single text of the file holds the rename of each project. Nothing was renamed.");
+            }
+         }
+
+         foreach (var edit in distinct)
+         {
+            foreach (var (copy, root, copyEdits) in edits)
+            {
+               if (copyEdits.Contains(edit) || IsInDisabledText(root, edit.Span))
+                  continue;
+
+               var editor = edits.First(other => other.Edits.Contains(edit)).Copy;
+               throw new ToolException(
+                  ErrorCodes.NotSupported,
+                  $"Cannot rename {symbol.ToDisplayString()}: at line {text.Lines.GetLinePosition(edit.Span.Start).Line + 1} of {document.FilePath}, project {GetDocument(solution, editor).Project.Name} renames a name that project {GetDocument(solution, copy).Project.Name} compiles and leaves alone, so no single text of the file holds the rename of each project. Nothing was renamed.");
+            }
+         }
+
+         var mergedText = text.WithChanges(distinct);
+         foreach (var copy in copies)
+            result = result.WithDocumentText(copy, mergedText);
+      }
+
       return result;
+   }
+
+   /// <summary>
+   /// Returns the edits of one copy of a file, each widened to the whole tokens of the original text that it touches,
+   /// and joined with the edits whose widened spans overlap or touch it.
+   /// </summary>
+   /// <remarks>
+   /// A text diff leaves out the characters that an edit shares with the old text, so it can split one token's edit
+   /// differently in each copy, as <c>M</c> to <c>base.MN</c> in one copy and to <c>MN</c> in another. Whole tokens make
+   /// such edits cover the same span, so <see cref="MergeCopiesAsync"/> compares them. An insertion between two tokens
+   /// widens to both. An edit inside text that an <c>#if</c> leaves out of the copy keeps its own bounds there, as that
+   /// text holds no tokens.
+   /// </remarks>
+   /// <param name="text">The original text of the file.</param>
+   /// <param name="root">The syntax root of the copy's original document, as its project parses it.</param>
+   /// <param name="edits">The copy's edits of <paramref name="text"/>.</param>
+   internal static List<TextChange> WidenToTokens(SourceText text, SyntaxNode root, IEnumerable<TextChange> edits)
+   {
+      var groups = new List<(TextSpan Span, List<TextChange> Edits)>();
+      foreach (var edit in edits.OrderBy(edit => edit.Span.Start))
+      {
+         var firstPosition = edit.Span.IsEmpty ? Math.Max(edit.Span.Start - 1, 0) : edit.Span.Start;
+         var lastPosition = Math.Max(edit.Span.Start, edit.Span.End - 1);
+         var start = IsInDisabledText(root, new TextSpan(firstPosition, 0)) ? edit.Span.Start : root.FindToken(firstPosition, findInsideTrivia: true).Span.Start;
+         var end = IsInDisabledText(root, new TextSpan(lastPosition, 0)) ? edit.Span.End : root.FindToken(lastPosition, findInsideTrivia: true).Span.End;
+         var span = TextSpan.FromBounds(Math.Min(edit.Span.Start, start), Math.Max(edit.Span.End, end));
+         if (groups.Count > 0 && span.Start <= groups[^1].Span.End)
+            groups[^1] = (TextSpan.FromBounds(groups[^1].Span.Start, Math.Max(groups[^1].Span.End, span.End)), [.. groups[^1].Edits, edit]);
+         else
+            groups.Add((span, [edit]));
+      }
+
+      var widened = new List<TextChange>();
+      foreach (var (span, group) in groups)
+      {
+         var newText = new StringBuilder();
+         var position = span.Start;
+         foreach (var edit in group)
+         {
+            newText.Append(text.ToString(TextSpan.FromBounds(position, edit.Span.Start))).Append(edit.NewText);
+            position = edit.Span.End;
+         }
+
+         newText.Append(text.ToString(TextSpan.FromBounds(position, span.End)));
+         widened.Add(new TextChange(span, newText.ToString()));
+      }
+
+      return widened;
+   }
+
+   /// <summary>
+   /// Returns whether <paramref name="span"/> lies inside text that an <c>#if</c> leaves out of the compilation of
+   /// <paramref name="root"/>.
+   /// </summary>
+   private static bool IsInDisabledText(SyntaxNode root, TextSpan span)
+   {
+      var trivia = root.FindTrivia(span.Start, findInsideTrivia: true);
+      return trivia.IsKind(SyntaxKind.DisabledTextTrivia) && trivia.Span.Start <= span.Start && span.End <= trivia.Span.End;
    }
 
    /// <summary>
@@ -223,29 +364,29 @@ public class RenameSymbolTool
    private sealed record KeptFile(IReadOnlyList<DocumentId> Documents, List<(TextSpan Span, string Text)> Names);
 
    /// <summary>
-   /// Returns the names of <see cref="ReferenceSearch.FindHidingOnlyNamesAsync"/>, by each document that holds a copy of
+   /// Returns the kept names of <see cref="ReferenceSearch.FindRenameNamesAsync"/>, by each document that holds a copy of
    /// a file with such names.
    /// </summary>
    /// <remarks>
    /// A copy of a file holds the names that any copy holds, as an <c>#if</c> can leave a name out of one project's
-   /// copy. A name in a generated document, or at a location that holds no identifier of the symbol's name, is left
-   /// out.
+   /// copy. A copy whose project binds such a name to another member, which the rename does not reach, keeps it too. A
+   /// name in a generated document, or at a location that holds no identifier of the symbol's name, is left out.
    /// </remarks>
-   /// <exception cref="ToolException">The copies of a file differ in their text, or one copy compiles a name that another
-   /// copy keeps, as an <c>#if</c> can leave the hiding member out of one project.</exception>
+   /// <exception cref="ToolException">The copies of a file differ in their text, or one copy keeps a name that another
+   /// copy renames, as an <c>#if</c> can leave the hiding member out of one project.</exception>
    private static async Task<Dictionary<DocumentId, KeptFile>> FindKeptNamesAsync(
       Solution solution, ISymbol symbol, CancellationToken cancellationToken)
    {
+      var names = await ReferenceSearch.FindRenameNamesAsync(symbol, solution, cancellationToken);
       var kept = new Dictionary<DocumentId, KeptFile>();
-      var reported = new Dictionary<DocumentId, HashSet<TextSpan>>();
-      foreach (var location in await ReferenceSearch.FindHidingOnlyNamesAsync(symbol, solution, cancellationToken))
+      foreach (var location in names.Kept)
       {
          if (solution.GetDocument(location.SourceTree) is not { } document
             || await document.GetSyntaxRootAsync(cancellationToken) is not { } root)
             continue;
 
          var token = root.FindToken(location.SourceSpan.Start, findInsideTrivia: true);
-         if (!IsName(token, location.SourceSpan, symbol))
+         if (!token.IsKind(SyntaxKind.IdentifierToken) || token.Span != location.SourceSpan || token.ValueText != GetIdentifier(symbol))
             continue;
 
          if (!kept.TryGetValue(document.Id, out var file))
@@ -267,38 +408,25 @@ public class RenameSymbolTool
 
          if (!file.Names.Any(name => name.Span == token.Span))
             file.Names.Add((token.Span, token.Text));
-         if (!reported.TryGetValue(document.Id, out var spans))
-            reported[document.Id] = spans = [];
-         spans.Add(token.Span);
       }
 
       foreach (var file in kept.Values.Distinct())
-      {
          file.Names.Sort((first, second) => first.Span.Start.CompareTo(second.Span.Start));
-         foreach (var documentId in file.Documents)
-         {
-            var document = GetDocument(solution, documentId);
-            if (await document.GetSyntaxRootAsync(cancellationToken) is not { } root)
-               continue;
 
-            foreach (var (span, _) in file.Names)
-            {
-               if ((!reported.TryGetValue(documentId, out var spans) || !spans.Contains(span))
-                  && IsName(root.FindToken(span.Start, findInsideTrivia: true), span, symbol))
-               {
-                  var line = (await document.GetTextAsync(cancellationToken)).Lines.GetLinePosition(span.Start).Line + 1;
-                  throw new ToolException(
-                     ErrorCodes.NotSupported,
-                     $"Cannot rename {symbol.ToDisplayString()}: the name at line {line} of {document.FilePath ?? document.Name} names a member that only hides it in one project, and it names another member in project {document.Project.Name}, which compiles the same file. No single text of the file is right for both projects. Nothing was renamed.");
-               }
-            }
-         }
+      foreach (var location in names.Renamed)
+      {
+         if (solution.GetDocument(location.SourceTree) is not { } document
+            || !kept.TryGetValue(document.Id, out var file)
+            || !file.Names.Any(name => name.Span == location.SourceSpan))
+            continue;
+
+         var line = (await document.GetTextAsync(cancellationToken)).Lines.GetLinePosition(location.SourceSpan.Start).Line + 1;
+         throw new ToolException(
+            ErrorCodes.NotSupported,
+            $"Cannot rename {symbol.ToDisplayString()}: the name at line {line} of {document.FilePath ?? document.Name} keeps its name in one project, where it names a member that only hides {symbol.ToDisplayString()}, and takes the new name in project {document.Project.Name}, which compiles the same file. No single text of the file is right for both projects. Nothing was renamed.");
       }
 
       return kept;
-
-      static bool IsName(SyntaxToken token, TextSpan span, ISymbol symbol) =>
-         token.IsKind(SyntaxKind.IdentifierToken) && token.Span == span && token.ValueText == GetIdentifier(symbol);
    }
 
    /// <summary>
