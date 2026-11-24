@@ -2,6 +2,7 @@ using DotLens.Infrastructure;
 using DotLens.Infrastructure.SymbolLookup;
 using DotLens.Tools.Analysis;
 using DotLens.Tools.Intelligence;
+using DotLens.Tools.Navigation;
 using DotLens.Tools.Shared;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -195,6 +196,55 @@ public class CrossFrameworkFixtureTests : IClassFixture<CrossFrameworkFixtureWor
    }
 
    /// <summary>
+   /// LocalCollection.CollectionChanged overrides the net10.0 ObservableCollection&lt;T&gt;.CollectionChanged. The
+   /// library subscribes through the netstandard2.0 copy of that event, and CollectionUses through the net10.0 one.
+   /// </summary>
+   [Fact]
+   public async Task FindReferences_OverrideOfAPlatformVirtualEvent_ListsTheUsesOfTheBaseEventInBothTargetFrameworks()
+   {
+      var tool = new FindReferencesTool(_fixture.Workspace, new SymbolLookupService(_fixture.Workspace));
+
+      var result = await tool.FindReferencesAsync(new LookupByName { Name = "LocalCollection.CollectionChanged" }, cancellationToken: CT);
+
+      var references = result.Data.References ?? throw new InvalidOperationException("Compact verbosity lists references");
+      Assert.Equivalent(
+         new[]
+         {
+            ("LibraryCollectionUses.cs", 8, 116, ReferenceKind.Write),
+            ("LibraryCollectionUses.cs", 10, 118, ReferenceKind.Write),
+            ("LocalCollection.cs", 20, 116, ReferenceKind.Write),
+            ("LocalCollection.cs", 22, 118, ReferenceKind.Write),
+         },
+         references.Select(reference => (Path.GetFileName(reference.FilePath), reference.Line, reference.Column, reference.Kind)),
+         strict: true);
+      Assert.Equal(4, result.Data.TotalReferences);
+   }
+
+   /// <summary>
+   /// The uses of <see cref="FindReferences_OverrideOfAPlatformVirtualEvent_ListsTheUsesOfTheBaseEventInBothTargetFrameworks"/>.
+   /// The find_callers tool takes no event, so this searches the event with the search that the tool runs.
+   /// </summary>
+   [Fact]
+   public async Task FindCallers_OverrideOfAPlatformVirtualEvent_ListsTheUsesOfTheBaseEventInBothTargetFrameworks()
+   {
+      var solution = _fixture.Workspace.EnsureSolutionLoaded();
+      var lookup = await new SymbolLookupService(_fixture.Workspace).FindSingleAsync<IEventSymbol>(new LookupByName { Name = "LocalCollection.CollectionChanged" }, cancellationToken: CT);
+
+      var callers = await ReferenceSearch.FindCallersAsync(lookup.Symbol, solution, CT);
+
+      Assert.Equivalent(
+         new[]
+         {
+            ("Watch", "LibraryCollectionUses.cs", 8, 116),
+            ("Unwatch", "LibraryCollectionUses.cs", 10, 118),
+            ("Watch", "LocalCollection.cs", 20, 116),
+            ("Unwatch", "LocalCollection.cs", 22, 118),
+         },
+         callers.SelectMany(caller => caller.Locations.Select(location => (caller.CallingSymbol?.Name, Path.GetFileName(location.SourceTree?.FilePath), Line(location), Column(location)))),
+         strict: true);
+   }
+
+   /// <summary>
    /// Two unsigned assemblies with different names each declare SideBySide.IThing, one for the library and one for the
    /// net10.0 project, so the interfaces share a documentation ID but are different types at run time.
    /// </summary>
@@ -316,7 +366,8 @@ public class CrossFrameworkFixtureTests : IClassFixture<CrossFrameworkFixtureWor
    /// Nothing in source creates the internal types of ReflectedNote.cs, LocalNote.cs, ReflectedInterfaces.cs and
    /// LocalWords.cs. So only calls through object or a framework interface from the project of the other target framework
    /// run the private helpers of their overrides and implementations. The public members that nothing calls are reported,
-   /// such as the implementations of the non-generic IEnumerable and IEnumerator.
+   /// such as the implementations of the non-generic IEnumerable and IEnumerator. Nothing creates LocalCollection either,
+   /// so only the subscriptions through ObservableCollection&lt;int&gt; in both projects use its event.
    /// </summary>
    [Fact]
    public async Task FindUnusedCode_CallsAcrossTargetFrameworks_CountTheHelpersOfTheOverridesAndImplementationsTheyReachAsUsed()
@@ -332,6 +383,9 @@ public class CrossFrameworkFixtureTests : IClassFixture<CrossFrameworkFixtureWor
             (typeof(MethodSymbolResponse), "HashAny", "LibraryCalls.cs", 5),
             (typeof(ClassSymbolResponse), "LibraryInterfaceCalls", "LibraryInterfaceCalls.cs", 5),
             (typeof(MethodSymbolResponse), "Read", "LibraryInterfaceCalls.cs", 7),
+            (typeof(ClassSymbolResponse), "LibraryCollectionUses", "LibraryCollectionUses.cs", 6),
+            (typeof(MethodSymbolResponse), "Watch", "LibraryCollectionUses.cs", 8),
+            (typeof(MethodSymbolResponse), "Unwatch", "LibraryCollectionUses.cs", 10),
             (typeof(MethodSymbolResponse), "System.Collections.IEnumerable.GetEnumerator", "ReflectedInterfaces.cs", 38),
             (typeof(PropertySymbolResponse), "System.Collections.IEnumerator.Current", "ReflectedInterfaces.cs", 47),
             (typeof(MethodSymbolResponse), "Reset", "ReflectedInterfaces.cs", 51),
@@ -349,6 +403,9 @@ public class CrossFrameworkFixtureTests : IClassFixture<CrossFrameworkFixtureWor
             (typeof(MethodSymbolResponse), "Describe", "CrossUses.cs", 14),
             (typeof(MethodSymbolResponse), "Compare", "CrossUses.cs", 16),
             (typeof(MethodSymbolResponse), "Start", "CrossUses.cs", 18),
+            (typeof(ClassSymbolResponse), "CollectionUses", "LocalCollection.cs", 18),
+            (typeof(MethodSymbolResponse), "Watch", "LocalCollection.cs", 20),
+            (typeof(MethodSymbolResponse), "Unwatch", "LocalCollection.cs", 22),
             (typeof(MethodSymbolResponse), "System.Collections.IEnumerable.GetEnumerator", "LocalWords.cs", 10),
          },
          result.Data.UnusedSymbols.Select(s => (s.GetType(), s.Name, Path.GetFileName(s.Location?.FilePath), s.Location?.Line ?? 0)),
