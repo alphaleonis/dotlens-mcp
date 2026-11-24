@@ -455,12 +455,47 @@ public class ReferenceSearchTests
    }
 
    /// <summary>
-   /// The inserted Dispose of a using on IThing can run the Dispose of each of 200, then 2000, implementing classes, so
-   /// a search that grows linearly takes about ten times as long for the second. The minimum of several warm rounds
-   /// keeps the ratio steady on a loaded machine.
+   /// The inserted Dispose of a using on IThing can run the Dispose of each of 2000 implementing classes. The search
+   /// dedupes the targets with <see cref="ReferenceSearch.DeclarationComparer"/>, so the dedupe is linear only when the
+   /// comparer hashes these members apart.
    /// </summary>
    [Fact]
-   public async Task FindInsertedCallTargets_InterfaceWithTenTimesTheImplementations_TakesAboutTenTimesAsLong()
+   public async Task FindInsertedCallTargets_InterfaceWithManyImplementations_ListsEachDisposeOnceWithFewComparisons()
+   {
+      const int count = 2000;
+      var code = string.Join("\n", ["public interface IThing : System.IDisposable { }", .. Enumerable.Range(0, count).Select(index => $"public class C{index} : IThing {{ public void Dispose() {{ }} }}")]);
+      var (workspace, document) = TestHelpers.CreateWorkspaceWithCode(code);
+      try
+      {
+         var compilation = await document.Project.GetCompilationAsync(CT) ?? throw new InvalidOperationException("The project compiles");
+         var thing = compilation.GetTypeByMetadataName("IThing") ?? throw new InvalidOperationException("The code declares IThing");
+         var dispose = Assert.Single(compilation.GetSpecialType(SpecialType.System_IDisposable).GetMembers("Dispose"));
+
+         var targets = await ReferenceSearch.FindInsertedCallTargetsAsync(dispose, [thing], compilation, workspace.CurrentSolution, CT);
+         var comparer = new CountingComparer(ReferenceSearch.DeclarationComparer.Instance);
+         var deduped = new HashSet<ISymbol>(targets, comparer);
+
+         Assert.Equal(
+            Enumerable.Range(0, count).Select(index => $"C{index}.Dispose()").Order(StringComparer.Ordinal),
+            targets.Select(target => target.ToDisplayString()).Order(StringComparer.Ordinal));
+         Assert.Equal(count, deduped.Count);
+         // Hash codes vary by process, so a rare collision may cost an Equals call. One hash for all costs count × (count - 1) / 2.
+         Assert.True(comparer.EqualsCalls < count, $"Deduping {count} members took {comparer.EqualsCalls} Equals calls");
+      }
+      finally
+      {
+         workspace.Dispose();
+      }
+   }
+
+   /// <summary>
+   /// The inserted Dispose of a using on IThing can run the Dispose of each of 200, then 2000, implementing classes. A
+   /// search that grows linearly takes about 10 times as long for the second, and one that grows with the square about
+   /// 100 times. The bound of 50 times catches a quadratic search anywhere in it, with room for load noise, but does not
+   /// measure linearity. The fastest of several warm rounds keeps the ratio steadier on a loaded machine.
+   /// </summary>
+   [Fact]
+   public async Task FindInsertedCallTargets_InterfaceWithTenTimesTheImplementations_TakesUnderFiftyTimesAsLong()
    {
       var cells = new List<(int Count, Func<Task<List<ISymbol>>> Find)>();
       var workspaces = new List<AdhocWorkspace>();
@@ -502,13 +537,28 @@ public class ReferenceSearchTests
                (await find()).Select(target => target.ToDisplayString()).Order(StringComparer.Ordinal));
          }
 
-         Assert.True(fastest[1] < fastest[0] * 20, $"200 classes took {fastest[0].TotalMilliseconds:F1} ms and 2000 took {fastest[1].TotalMilliseconds:F1} ms");
+         var timings = $"200 classes took {fastest[0].TotalMilliseconds:F1} ms and 2000 took {fastest[1].TotalMilliseconds:F1} ms, {fastest[1] / fastest[0]:F1} times as long";
+         TestContext.Current.TestOutputHelper?.WriteLine(timings);
+         Assert.True(fastest[1] < fastest[0] * 50, timings);
       }
       finally
       {
          foreach (var workspace in workspaces)
             workspace.Dispose();
       }
+   }
+
+   private sealed class CountingComparer(IEqualityComparer<ISymbol> inner) : IEqualityComparer<ISymbol>
+   {
+      public int EqualsCalls { get; private set; }
+
+      public bool Equals(ISymbol? first, ISymbol? second)
+      {
+         EqualsCalls++;
+         return inner.Equals(first, second);
+      }
+
+      public int GetHashCode(ISymbol symbol) => inner.GetHashCode(symbol);
    }
 
    [Fact]

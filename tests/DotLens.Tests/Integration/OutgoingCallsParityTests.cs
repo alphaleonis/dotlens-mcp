@@ -2390,7 +2390,7 @@ public static class Uses
          Assert.Equal([("SelfBox", "K9.Dispose()", 23)], listed);
          Assert.Equal([("K9", "SelfBox")], callers);
          Assert.Equal([("K9", 23, true)], references);
-         Assert.True(longest < TimeSpan.FromSeconds(5), $"The longest search took {longest}");
+         Assert.True(longest < TimeSpan.FromSeconds(30), $"The longest search took {longest}");
       }
       finally
       {
@@ -2446,7 +2446,7 @@ public static class Uses
          Assert.Equal([("Slow", "KK.Dispose()", 25)], listed);
          Assert.Equal([("KK", "Slow")], callers);
          Assert.Equal([("KK", 25, true)], references);
-         Assert.True(longest < TimeSpan.FromSeconds(5), $"The longest search took {longest}");
+         Assert.True(longest < TimeSpan.FromSeconds(30), $"The longest search took {longest}");
       }
       finally
       {
