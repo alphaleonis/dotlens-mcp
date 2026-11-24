@@ -303,12 +303,7 @@ public class SymbolLookupService
       LookupFilter<TSymbol>? filter = null,
       CancellationToken cancellationToken = default) where TSymbol : ISymbol
    {
-      var results = await FindAsync(lookup, filter, cancellationToken);
-
-      if (results.Count == 0)
-      {
-         throw await NotFoundErrorAsync(lookup, filter, cancellationToken);
-      }
+      var results = await FindAtLeastOneAsync(lookup, filter, cancellationToken);
 
       if (results.Count > 1)
       {
@@ -316,6 +311,30 @@ public class SymbolLookupService
       }
 
       return results[0];
+   }
+
+   /// <summary>
+   /// Find all symbols matching the lookup criteria. Throws if there are none.
+   /// </summary>
+   /// <param name="filter">Optional result restriction, which also picks among the symbols a position declares.</param>
+   /// <returns>One or more results, both source and metadata symbols.</returns>
+   /// <exception cref="ToolException">
+   /// Thrown with WRONG_SYMBOL_KIND when the lookup finds only symbols that it does not accept, or SYMBOL_NOT_FOUND when
+   /// it finds none.
+   /// </exception>
+   public async Task<IReadOnlyList<SymbolLookupResult<TSymbol>>> FindAtLeastOneAsync<TSymbol>(
+      SymbolLookup lookup,
+      LookupFilter<TSymbol>? filter = null,
+      CancellationToken cancellationToken = default) where TSymbol : ISymbol
+   {
+      var results = await FindAsync(lookup, filter, cancellationToken);
+
+      if (results.Count == 0)
+      {
+         throw await NotFoundErrorAsync(lookup, filter, cancellationToken);
+      }
+
+      return results;
    }
 
    /// <summary>
@@ -369,12 +388,7 @@ public class SymbolLookupService
       LookupFilter<TSymbol>? filter,
       CancellationToken cancellationToken) where TSymbol : ISymbol
    {
-      var allResults = await FindAsync(lookup, filter, cancellationToken);
-
-      if (allResults.Count == 0)
-      {
-         throw await NotFoundErrorAsync(lookup, filter, cancellationToken);
-      }
+      var allResults = await FindAtLeastOneAsync(lookup, filter, cancellationToken);
 
       var sourceResults = allResults.OfType<SourceSymbolResult<TSymbol>>().ToList();
 

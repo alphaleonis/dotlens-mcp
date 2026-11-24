@@ -76,6 +76,14 @@ public class WrongSymbolKindTests : TestFixtureTestBase
    }
 
    [Fact]
+   public async Task GetMethodInfo_Event_ReportsWrongSymbolKind()
+   {
+      var tool = new GetMethodInfoTool(Workspace, _lookup);
+
+      await AssertEventRejectedAsync(target => tool.GetMethodInfoAsync(target, cancellationToken: CT), "a callable method");
+   }
+
+   [Fact]
    public async Task GetComplexityMetrics_Event_ReportsWrongSymbolKind()
    {
       var tool = new GetComplexityMetricsTool(Workspace, _lookup);

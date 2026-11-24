@@ -108,21 +108,25 @@ public class GetMethodInfoToolTests : TestFixtureTestBase
    [Fact]
    public async Task GetMethodInfo_MethodNotFound_ThrowsToolException()
    {
-      await AssertThrowsToolExceptionAsync(
+      var ex = await AssertThrowsToolExceptionAsync(
          () => _tool.GetMethodInfoAsync(
             new LookupByName { Name = "SampleClass.NonExistentMethod" },
             cancellationToken: CT),
          "SYMBOL_NOT_FOUND");
+
+      Assert.Equal("No symbol named 'SampleClass.NonExistentMethod' found", ex.Message);
    }
 
    [Fact]
    public async Task GetMethodInfo_TypeNotFound_ThrowsToolException()
    {
-      await AssertThrowsToolExceptionAsync(
+      var ex = await AssertThrowsToolExceptionAsync(
          () => _tool.GetMethodInfoAsync(
             new LookupByName { Name = "NonExistentClass.SomeMethod" },
             cancellationToken: CT),
          "SYMBOL_NOT_FOUND");
+
+      Assert.Equal("No symbol named 'NonExistentClass.SomeMethod' found", ex.Message);
    }
 
    [Fact]

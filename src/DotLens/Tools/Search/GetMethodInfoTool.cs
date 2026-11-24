@@ -34,18 +34,10 @@ public class GetMethodInfoTool
       CancellationToken cancellationToken = default)
    {
       // Find any matching method (we'll get all overloads from its containing type)
-      var results = await _symbolLookup.FindAsync<IMethodSymbol>(
+      var results = await _symbolLookup.FindAtLeastOneAsync<IMethodSymbol>(
          target,
          LookupFilters.CallableMethod,
          cancellationToken);
-
-      if (results.Count == 0)
-      {
-         throw new ToolException(
-            ErrorCodes.SymbolNotFound,
-            "No method found matching the lookup criteria",
-            "Check the method name or position. Use search_symbols to find methods.");
-      }
 
       var method = results[0].Symbol;
       var containingType = method.ContainingType;
