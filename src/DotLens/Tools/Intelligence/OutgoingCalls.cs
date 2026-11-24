@@ -73,8 +73,7 @@ public enum OutgoingCallKind
 
    /// <summary>
    /// A call or method group that names a virtual, abstract or interface member, as an override or implementation of
-   /// that member, abstract ones included, that find_callers lists the site under. The member that the site names has
-   /// the kind <see cref="Explicit"/> or <see cref="MethodGroup"/> at the same site.
+   /// that member, abstract ones included, that find_callers lists the site under.
    /// </summary>
    Dispatch,
 
@@ -87,8 +86,9 @@ public enum OutgoingCallKind
 /// <summary>
 /// A call that a method makes: the member it calls, where, and how.
 /// </summary>
-/// <param name="Callee">The original definition of the member that the call binds to, or for
-/// <see cref="OutgoingCallKind.Dispatch"/>, of the override or implementation that the call reaches.</param>
+/// <param name="Callee">The original definition of the member that the call binds to or of a member in source that it
+/// overrides or implements, or for <see cref="OutgoingCallKind.Dispatch"/>, of the override or implementation that the
+/// call reaches.</param>
 /// <param name="Location">Where find_callers reports the call.</param>
 /// <param name="Kind">How the code makes the call, or <see cref="OutgoingCallKind.Dispatch"/> for a member that the
 /// call reaches by dispatch.</param>
@@ -100,10 +100,11 @@ internal sealed record OutgoingCall(ISymbol Callee, Location Location, OutgoingC
 /// <remarks>
 /// The operation tree gives the calls that find-references reports itself, and <see cref="ImplicitCalls"/> the calls
 /// that the compiler inserts and find-references misses. A call or method group that names its callee is listed under
-/// the member it binds to, whatever declares it, and under the overrides and implementations in source that
-/// find_callers lists it under, see <see cref="ReferenceSearch.NamedCallTargets"/>. Any other call is listed under the
-/// members in source that it can run, see <see cref="ReferenceSearch.FindInsertedCallTargetsAsync"/>, so the framework
-/// members that every await, async method or interpolated string calls stay out.
+/// the member it binds to, whatever declares it, and under the members in source that find_callers lists it under: those
+/// that the bound member overrides or implements, and its overrides and implementations, see
+/// <see cref="ReferenceSearch.NamedCallTargets"/>. Any other call is listed under the members in source that it can
+/// run, see <see cref="ReferenceSearch.FindInsertedCallTargetsAsync"/>, so the framework members that every await, async
+/// method or interpolated string calls stay out.
 /// </remarks>
 internal static class OutgoingCalls
 {
@@ -442,9 +443,12 @@ internal static class OutgoingCalls
       /// </summary>
       /// <remarks>
       /// A call or method group that names its callee is listed under the member it binds to, whatever declares it, and
-      /// under each member of <see cref="ReferenceSearch.NamedCallTargets"/>. A call that the compiler inserts is listed
-      /// under each member in source that it can run, see <see cref="ReferenceSearch.FindInsertedCallTargetsAsync"/>. A user-defined conversion has the kind Conversion
-      /// whatever code inserts it, so both sources give a site one kind.
+      /// under each member of <see cref="ReferenceSearch.NamedCallTargets"/>. The members that the bound member overrides
+      /// or implements take the kind of the site and follow it at the site in the order of
+      /// <see cref="ReferenceSearch.NamedCallTargets.FindBaseMembersAsync"/>, so a limit cuts them before it. Its
+      /// overrides and implementations take the kind Dispatch. A call that the compiler inserts is listed under each
+      /// member in source that it can run, see <see cref="ReferenceSearch.FindInsertedCallTargetsAsync"/>. A user-defined
+      /// conversion has the kind Conversion whatever code inserts it, so both sources give a site one kind.
       /// <para>
       /// A call on an object member can reach every override in the solution, so the Dispatch entries come last and a
       /// limit on the list cuts them first.
@@ -452,17 +456,19 @@ internal static class OutgoingCalls
       /// </remarks>
       public async Task<List<OutgoingCall>> ToSourceOrderedListAsync(CancellationToken cancellationToken)
       {
-         var calls = new List<OutgoingCall>();
+         var calls = new List<(OutgoingCall Call, int Rank)>();
          var sites = new HashSet<(ISymbol Callee, Location Location)>(SiteKeyComparer.Instance);
          var targetsByCall = new Dictionary<(ISymbol Callee, string Receivers), List<ISymbol>>();
          foreach (var (model, callee, location, foundKind, foundReceivers) in _found)
          {
             var kind = callee is IMethodSymbol { MethodKind: MethodKind.Conversion } ? OutgoingCallKind.Conversion : foundKind;
             IReadOnlyList<ISymbol> targets = [callee];
+            IReadOnlyList<ISymbol> baseMembers = [];
             IReadOnlyList<ISymbol> dispatched = [];
             if (kind is OutgoingCallKind.Explicit or OutgoingCallKind.MethodGroup)
             {
                var document = solution.GetDocument(model.SyntaxTree);
+               baseMembers = [.. (await _namedCallTargets.FindBaseMembersAsync(callee, document, location, cancellationToken)).Select(target => ToCompilation(target, model.Compilation, solution))];
                dispatched = [.. (await _namedCallTargets.FindAsync(callee, document, location, cancellationToken)).Select(target => ToCompilation(target, model.Compilation, solution))];
             }
             else
@@ -479,29 +485,34 @@ internal static class OutgoingCalls
             }
 
             foreach (var target in targets)
-            {
-               if (sites.Add((target, location)))
-                  calls.Add(new OutgoingCall(target, location, kind));
-            }
+               Add(target, location, kind, 0);
+
+            for (var index = 0; index < baseMembers.Count; index++)
+               Add(baseMembers[index], location, kind, index + 1);
 
             foreach (var target in dispatched)
-            {
-               if (sites.Add((target, location)))
-                  calls.Add(new OutgoingCall(target, location, OutgoingCallKind.Dispatch));
-            }
+               Add(target, location, OutgoingCallKind.Dispatch, 0);
          }
 
          return
          [
             .. calls
-               .OrderBy(call => call.Kind == OutgoingCallKind.Dispatch)
-               .ThenBy(call => call.Location.SourceTree?.FilePath, StringComparer.Ordinal)
-               .ThenBy(call => call.Location.SourceSpan.Start)
-               .ThenBy(call => call.Callee.ToDisplayString(), StringComparer.Ordinal)
-               .ThenBy(call => call.Kind)
-               .ThenBy(call => call.Callee.Locations.FirstOrDefault()?.SourceTree?.FilePath, StringComparer.Ordinal)
-               .ThenBy(call => call.Callee.Locations.FirstOrDefault()?.SourceSpan.Start),
+               .OrderBy(entry => entry.Call.Kind == OutgoingCallKind.Dispatch)
+               .ThenBy(entry => entry.Call.Location.SourceTree?.FilePath, StringComparer.Ordinal)
+               .ThenBy(entry => entry.Call.Location.SourceSpan.Start)
+               .ThenBy(entry => entry.Rank)
+               .ThenBy(entry => entry.Call.Callee.ToDisplayString(), StringComparer.Ordinal)
+               .ThenBy(entry => entry.Call.Kind)
+               .ThenBy(entry => entry.Call.Callee.Locations.FirstOrDefault()?.SourceTree?.FilePath, StringComparer.Ordinal)
+               .ThenBy(entry => entry.Call.Callee.Locations.FirstOrDefault()?.SourceSpan.Start)
+               .Select(entry => entry.Call),
          ];
+
+         void Add(ISymbol target, Location location, OutgoingCallKind kind, int rank)
+         {
+            if (sites.Add((target, location)))
+               calls.Add((new OutgoingCall(target, location, kind), rank));
+         }
       }
    }
 

@@ -223,17 +223,18 @@ internal static class ReferenceSearch
    }
 
    /// <summary>
-   /// Finds the overrides and implementations that find-callers lists a call under when the call names a virtual,
-   /// abstract or interface member.
+   /// Finds the members in source, other than the one a named call binds to, that find-callers lists the call under:
+   /// the overrides and implementations that the call can dispatch to, and the members that the bound member overrides
+   /// or implements.
    /// </summary>
    /// <remarks>
-   /// A member counts when it overrides or implements the called member, abstract ones included, see
-   /// <see cref="FindHierarchyMembersAsync"/>, and when the <see cref="DispatchFilter"/> of a find-callers search for it
-   /// lets the call through. One finder keeps the searches of each member, so it serves the calls of one method.
+   /// A member counts when the <see cref="DispatchFilter"/> of a find-callers search for it lets the call through. One
+   /// finder keeps the searches of each member, so it serves the calls of one method.
    /// </remarks>
    internal sealed class NamedCallTargets(Solution solution)
    {
       private readonly Dictionary<ISymbol, List<ISymbol>> _hierarchies = new(SymbolEqualityComparer.Default);
+      private readonly Dictionary<ISymbol, List<ISymbol>> _bases = new(SymbolEqualityComparer.Default);
       private readonly Dictionary<ISymbol, DispatchFilter> _filters = new(SymbolEqualityComparer.Default);
 
       /// <summary>
@@ -246,6 +247,10 @@ internal static class ReferenceSearch
       /// <param name="cancellationToken">The token to cancel the search.</param>
       /// <returns>The members, or an empty list when no override or implementation can replace the member, as for a call
       /// through base.</returns>
+      /// <remarks>
+      /// A member counts when it overrides or implements the called member, abstract ones included, see
+      /// <see cref="FindHierarchyMembersAsync"/>.
+      /// </remarks>
       public async Task<List<ISymbol>> FindAsync(ISymbol member, Document? document, Location location, CancellationToken cancellationToken)
       {
          var called = GetMemberTarget(member.OriginalDefinition);
@@ -260,14 +265,68 @@ internal static class ReferenceSearch
          var seen = new HashSet<ISymbol>(DeclarationComparer.Instance) { called };
          foreach (var candidate in hierarchy.Where(candidate => candidate.Locations.Any(site => site.IsInSource) && seen.Add(candidate)))
          {
-            if (!_filters.TryGetValue(candidate, out var filter))
-               _filters[candidate] = filter = new DispatchFilter(candidate, solution, DispatchRule.Implicit, UseScope.Calls);
-
-            if (await filter.ReachesExplicitlyAsync(member, document, location, cancellationToken))
+            if (await ListsCallUnderAsync(candidate, member, document, location, cancellationToken))
                reached.Add(candidate);
          }
 
          return reached;
+      }
+
+      /// <summary>
+      /// Returns the members in source that <paramref name="member"/> overrides or implements, and theirs in turn, that
+      /// find-callers lists the call at <paramref name="location"/> under.
+      /// </summary>
+      /// <param name="member">The member that the call binds to.</param>
+      /// <param name="document">The document that holds the call, or null when no document of the solution holds it.</param>
+      /// <param name="location">Where find-callers reports the call.</param>
+      /// <param name="cancellationToken">The token to cancel the search.</param>
+      /// <returns>The members nearest first, each step taking the overridden member before the interface members, or an
+      /// empty list when none is in source or the call reaches none of them, as for a call through base.</returns>
+      public async Task<List<ISymbol>> FindBaseMembersAsync(ISymbol member, Document? document, Location location, CancellationToken cancellationToken)
+      {
+         var called = GetMemberTarget(member.OriginalDefinition);
+         if (!_bases.TryGetValue(called, out var bases))
+            _bases[called] = bases = await FindSourceBaseMembersAsync(called, cancellationToken);
+
+         var reached = new List<ISymbol>();
+         foreach (var candidate in bases)
+         {
+            if (await ListsCallUnderAsync(candidate, member, document, location, cancellationToken))
+               reached.Add(candidate);
+         }
+
+         return reached;
+      }
+
+      private async Task<List<ISymbol>> FindSourceBaseMembersAsync(ISymbol called, CancellationToken cancellationToken)
+      {
+         var bases = new List<ISymbol>();
+         var seen = new HashSet<ISymbol>(DeclarationComparer.Instance) { called };
+         var pending = new Queue<ISymbol>([called]);
+         while (pending.TryDequeue(out var current))
+         {
+            var direct = new List<ISymbol>();
+            if (GetOverriddenMember(current) is { } overridden)
+               direct.Add(overridden);
+
+            direct.AddRange(await SymbolFinder.FindImplementedInterfaceMembersAsync(current, solution, cancellationToken: cancellationToken));
+            foreach (var baseMember in direct.Select(found => GetMemberTarget(found.OriginalDefinition)).Where(seen.Add))
+            {
+               pending.Enqueue(baseMember);
+               if (baseMember.Locations.Any(site => site.IsInSource))
+                  bases.Add(baseMember);
+            }
+         }
+
+         return bases;
+      }
+
+      private async Task<bool> ListsCallUnderAsync(ISymbol candidate, ISymbol member, Document? document, Location location, CancellationToken cancellationToken)
+      {
+         if (!_filters.TryGetValue(candidate, out var filter))
+            _filters[candidate] = filter = new DispatchFilter(candidate, solution, DispatchRule.Implicit, UseScope.Calls);
+
+         return await filter.ReachesExplicitlyAsync(member, document, location, cancellationToken);
       }
    }
 

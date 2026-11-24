@@ -3829,7 +3829,9 @@ public static class Uses
          ("IRoutedShape.Label", 113, 35, OutgoingCallKind.Explicit),
          ("string.Length", 113, 41, OutgoingCallKind.Explicit),
          ("RoutedSquare.Area", 113, 57, OutgoingCallKind.Explicit),
+         ("IRoutedShape.Area", 113, 57, OutgoingCallKind.Explicit),
          ("RoutedPoint.Area", 113, 72, OutgoingCallKind.Explicit),
+         ("IRoutedShape.Area", 113, 72, OutgoingCallKind.Explicit),
          ("RoutedCircle.Describe", 112, 13, OutgoingCallKind.Dispatch),
          ("RoutedCircle.IRoutedShape.Area", 113, 20, OutgoingCallKind.Dispatch),
          ("RoutedPoint.Area", 113, 20, OutgoingCallKind.Dispatch),
@@ -3843,7 +3845,10 @@ public static class Uses
          ("RoutedAnimal.Sound", 117, 14, OutgoingCallKind.Explicit),
          ("RoutedAnimal.Move", 117, 31, OutgoingCallKind.Explicit),
          ("RoutedBird.Move", 117, 45, OutgoingCallKind.Explicit),
+         ("RoutedAnimal.Move", 117, 45, OutgoingCallKind.Explicit),
          ("RoutedParrot.Sound", 117, 61, OutgoingCallKind.Explicit),
+         ("RoutedBird.Sound", 117, 61, OutgoingCallKind.Explicit),
+         ("RoutedAnimal.Sound", 117, 61, OutgoingCallKind.Explicit),
          ("RoutedBird.Sound", 117, 14, OutgoingCallKind.Dispatch),
          ("RoutedDog.Sound", 117, 14, OutgoingCallKind.Dispatch),
          ("RoutedParrot.Sound", 117, 14, OutgoingCallKind.Dispatch),
@@ -3902,6 +3907,7 @@ public static class Uses
       [
          ("IRoutedSwitch.Flip", 53, 15, OutgoingCallKind.Explicit),
          ("RoutedSwitch.Flip", 54, 13, OutgoingCallKind.Explicit),
+         ("IRoutedSwitch.Flip", 54, 13, OutgoingCallKind.Explicit),
          ("RoutedResetSwitch.Flip", 53, 15, OutgoingCallKind.Dispatch),
          ("RoutedSwitch.Flip", 53, 15, OutgoingCallKind.Dispatch),
       ],
@@ -3911,7 +3917,7 @@ public static class Uses
 
    [Theory]
    [MemberData(nameof(DispatchMethods))]
-   public async Task OutgoingCalls_NamedCallThroughAVirtualOrInterfaceMember_ListsTheBoundMemberAndEachOverrideOrImplementationThatFindCallersReaches(string method)
+   public async Task OutgoingCalls_NamedCallThroughAVirtualOrInterfaceMember_ListsEachMemberThatFindCallersListsTheCallUnder(string method)
    {
       var lookup = new LookupByName { Name = method };
       var solution = _fixture.Workspace.EnsureSolutionLoaded();
@@ -3941,10 +3947,53 @@ public static class Uses
             ("RoutedAnimal.Move", Kinds(OutgoingCallKind.Explicit)),
             ("RoutedBird.Move", Kinds(OutgoingCallKind.Explicit, OutgoingCallKind.Dispatch)),
             ("RoutedParrot.Sound", Kinds(OutgoingCallKind.Explicit, OutgoingCallKind.Dispatch)),
-            ("RoutedBird.Sound", Kinds(OutgoingCallKind.Dispatch)),
+            ("RoutedBird.Sound", Kinds(OutgoingCallKind.Explicit, OutgoingCallKind.Dispatch)),
             ("RoutedDog.Sound", Kinds(OutgoingCallKind.Dispatch)),
             ("RoutedPet.Sound", Kinds(OutgoingCallKind.Dispatch)),
             ("RoutedPenguin.Move", Kinds(OutgoingCallKind.Dispatch)),
+         ],
+         Callees(result));
+      Assert.Equal(8, result.Data.OutgoingCallCount);
+   }
+
+   /// <summary>
+   /// The limit of 6 ends inside the site of parrot.Sound(), which also lists the two members RoutedParrot.Sound overrides.
+   /// </summary>
+   [Fact]
+   public async Task AnalyzeMethod_LimitInsideASiteWithBaseMembers_KeepsTheBoundMemberOfTheSite()
+   {
+      var result = await new AnalyzeMethodTool(_fixture.Workspace, new SymbolLookupService(_fixture.Workspace))
+         .AnalyzeMethodAsync(new LookupByName { Name = "RoutedUses.Animals" }, IncludeCalls.Outgoing, maxOutgoingCalls: 6, cancellationToken: CT);
+
+      var listed = result.Data.OutgoingCalls ?? throw new InvalidOperationException("Compact verbosity lists outgoing calls");
+      Assert.Equal(
+         [
+            ("RoutedAnimal.Sound", 117, 14, OutgoingCallKind.Explicit),
+            ("RoutedAnimal.Move", 117, 31, OutgoingCallKind.Explicit),
+            ("RoutedBird.Move", 117, 45, OutgoingCallKind.Explicit),
+            ("RoutedAnimal.Move", 117, 45, OutgoingCallKind.Explicit),
+            ("RoutedParrot.Sound", 117, 61, OutgoingCallKind.Explicit),
+            ("RoutedBird.Sound", 117, 61, OutgoingCallKind.Explicit),
+         ],
+         listed.Select(c => (Describe(c.Symbol), c.CallSite.Line, c.CallSite.Column, c.Kind)));
+      Assert.Equal(14, result.Data.OutgoingCallCount);
+   }
+
+   /// <summary>
+   /// The limit of 4 callees ends at the site of parrot.Sound(), whose bound member comes before the members it overrides.
+   /// </summary>
+   [Fact]
+   public async Task GetOutgoingCalls_LimitInsideASiteWithBaseMembers_KeepsTheBoundMemberOfTheSite()
+   {
+      var result = await new GetOutgoingCallsTool(_fixture.Workspace, new SymbolLookupService(_fixture.Workspace))
+         .GetOutgoingCallsAsync(new LookupByName { Name = "RoutedUses.Animals" }, maxResults: 4, cancellationToken: CT);
+
+      Assert.Equal(
+         [
+            ("RoutedAnimal.Sound", Kinds(OutgoingCallKind.Explicit)),
+            ("RoutedAnimal.Move", Kinds(OutgoingCallKind.Explicit)),
+            ("RoutedBird.Move", Kinds(OutgoingCallKind.Explicit, OutgoingCallKind.Dispatch)),
+            ("RoutedParrot.Sound", Kinds(OutgoingCallKind.Explicit, OutgoingCallKind.Dispatch)),
          ],
          Callees(result));
       Assert.Equal(8, result.Data.OutgoingCallCount);
@@ -3955,8 +4004,7 @@ public static class Uses
    /// overrides or implementations, among them a sealed override, an explicit implementation, a default interface
    /// method, a struct, a ref struct, a generic interface, a static abstract member, an abstract override with no
    /// override below it, a re-abstracted interface member, members that hide a virtual member with new and their
-   /// overrides, and a class that implements an interface again. Find-callers also lists a site under each member that the
-   /// member the call binds to overrides or implements.
+   /// overrides, and a class that implements an interface again.
    /// </summary>
    [Fact]
    public async Task OutgoingCallsAndFindCallers_NamedCallsThroughVirtualMembers_ListEachOtherInBothDirections()
@@ -3988,13 +4036,8 @@ public static class Uses
          var reported = new List<(string Method, int Line, int Column)>();
          foreach (var caller in await ReferenceSearch.FindCallersAsync(member, solution, CT))
          {
-            foreach (var (method, calls) in callsByMethod.Where(entry => IsDeclaredIn(caller.CallingSymbol, entry.Method)))
-            {
-               reported.AddRange(caller.Locations
-                  .Where(location => calls.Any(call => IsAt(call.Location, location) && ReferenceSearch.DeclarationComparer.Instance.Equals(call.Callee, member))
-                     || !calls.Any(call => IsAt(call.Location, location) && call.Kind == OutgoingCallKind.Explicit && OverridesOrImplements(call.Callee, member)))
-                  .Select(location => (method.Name, Line(location), Column(location))));
-            }
+            foreach (var (method, _) in callsByMethod.Where(entry => IsDeclaredIn(caller.CallingSymbol, entry.Method)))
+               reported.AddRange(caller.Locations.Select(location => (method.Name, Line(location), Column(location))));
          }
 
          var found = reported.Distinct().Order().ToList();
