@@ -220,3 +220,6 @@
 
 ## cxsy (2026-11-24)
 - A full-suite run piped through tail lost the name of a failing test; always save the full run output to a file and grep it, so a flaky failure can be identified.
+
+## dotlens-sg6c — method groups in outgoing calls (2026-11-24)
+- A feature that reused an existing rule path (_namedCallTargets for Explicit) and shipped a two-way comparison test against the reference tool over every fixture member passed review with no findings in one round; for parity features, ask for the all-members two-way test up front.

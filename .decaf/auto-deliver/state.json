@@ -1,12 +1,12 @@
 {
-  "plan": "dotlens-nh23",
+  "plan": "dotlens-sg6c",
   "tracker": "nibs",
-  "integration_branch": "deliver/dotlens-nh23",
+  "integration_branch": "deliver/dotlens-sg6c",
   "current_phase": null,
   "step": "SELECT",
   "review_spec": "bugs",
-  "note": "Complete 2026-11-24 (run 4): e1e154e, 4e0dbbe, 2ff39ff, c674a43, 79a6972, 246e041, 3300217, 4c9f5e2, 861e15f, 91007b9, 4c0e50f, 7553887, c2997bd, fe21ba7, f4e323d, b452108, 5d925fd, 6959550, 48f0de0, f98c29f, d672057 on deliver/dotlens-nh23. Operator decision B (constraint rule frozen). No open buildable children under nh23. Open questions filed as dotlens-u0ov (draft, project root, as in run 3). Draft follow-up dotlens-50ji moved to project root.",
+  "note": "Complete 2026-11-24: dotlens-sg6c delivered in 6bf96da on deliver/dotlens-sg6c (branched off deliver/dotlens-nh23 at 0015f26; fast-forwards onto it). Review bugs APPROVED, 0 findings; full suite 3236/3236. Follow-up draft dotlens-e7v4 (project root). No open questions.",
   "exit": "complete",
-  "started_at": "2026-11-23T07:37:52.072Z",
-  "updated_at": "2026-11-24T03:28:19.516Z"
+  "started_at": "2026-11-24T08:10:30.125Z",
+  "updated_at": "2026-11-24T08:28:31.825Z"
 }
