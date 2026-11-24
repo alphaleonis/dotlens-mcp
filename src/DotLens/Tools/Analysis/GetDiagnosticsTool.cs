@@ -165,7 +165,7 @@ public class GetDiagnosticsTool
       HashSet<ProjectId> projectsRead,
       CancellationToken cancellationToken)
    {
-      var projects = solution.Projects.Where(p => p.FilePath == projectPath).ToList();
+      var projects = solution.Projects.Where(p => string.Equals(p.FilePath, projectPath, PathUtils.PathComparison)).ToList();
       if (projects.Count == 0)
       {
          throw new ToolException(

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using DotLens.Tests;
 using DotLens.Tools.Analysis;
@@ -121,6 +122,39 @@ public class GetDiagnosticsToolTests : TestFixtureTestBase
             projectPath: "NonExistentProject.csproj",
             cancellationToken: CT),
          "PROJECT_NOT_FOUND");
+   }
+
+   [Fact]
+   public async Task GetDiagnostics_ProjectPathInOtherCase_OnCaseSensitivePlatform_ThrowsProjectNotFound()
+   {
+      Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows paths ignore case.");
+      var projectPath = Path.Combine(TestFixturesDirectory, "AnalyzerTestProject", "ANALYZERTESTPROJECT.csproj");
+
+      var ex = await AssertThrowsToolExceptionAsync(
+         () => _tool.GetDiagnosticsAsync(projectPath: projectPath, cancellationToken: CT),
+         "PROJECT_NOT_FOUND");
+
+      Assert.Equal(
+         ($"Project not found: {projectPath}", "Check the project path or use get_project_structure to list available projects"),
+         (ex.Message, ex.Hint));
+   }
+
+   [Fact]
+   public async Task GetDiagnostics_ProjectPathInOtherCase_OnWindows_ReadsTheProject()
+   {
+      Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows paths ignore case.");
+
+      var otherCase = await _tool.GetDiagnosticsAsync(
+         projectPath: Path.Combine(TestFixturesDirectory, "AnalyzerTestProject", "ANALYZERTESTPROJECT.csproj"),
+         cancellationToken: CT);
+      var exactCase = await _tool.GetDiagnosticsAsync(
+         projectPath: Path.Combine(TestFixturesDirectory, "AnalyzerTestProject", "AnalyzerTestProject.csproj"),
+         cancellationToken: CT);
+
+      Assert.NotEmpty(exactCase.Data.Diagnostics);
+      Assert.Equal(
+         JsonSerializer.Serialize(exactCase, TestJsonOptions.CamelCase),
+         JsonSerializer.Serialize(otherCase, TestJsonOptions.CamelCase));
    }
 
    [Fact]
