@@ -2,11 +2,11 @@
   "plan": "dotlens-nh23",
   "tracker": "nibs",
   "integration_branch": "deliver/dotlens-nh23",
-  "current_phase": "dotlens-o275",
+  "current_phase": "dotlens-gyjx",
   "step": "EXECUTE",
   "review_spec": "bugs",
-  "note": "Run 4 (2026-11-23). Done: e1e154e, 4e0dbbe, 2ff39ff, c674a43, 79a6972, 246e041, 3300217, 4c9f5e2, 861e15f, 91007b9, 4c0e50f, 7553887, c2997bd, fe21ba7, f4e323d, b452108, 5d925fd. Operator decision B: constraint rule frozen. Now: [o275+gyjx]. Ready: dotlens-o275, dotlens-gyjx.",
+  "note": "Run 4 (2026-11-23). Done: e1e154e, 4e0dbbe, 2ff39ff, c674a43, 79a6972, 246e041, 3300217, 4c9f5e2, 861e15f, 91007b9, 4c0e50f, 7553887, c2997bd, fe21ba7, f4e323d, b452108, 5d925fd, 6959550. Operator decision B: constraint rule frozen. Now: gyjx.",
   "exit": "",
   "started_at": "2026-11-23T07:37:52.072Z",
-  "updated_at": "2026-11-24T00:47:40.408Z"
+  "updated_at": "2026-11-24T01:05:05.622Z"
 }
