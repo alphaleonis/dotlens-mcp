@@ -625,6 +625,136 @@ class C
    }
 
    /// <summary>
+   /// Only App(a) parses documentation comments, so only its edit of M at column 0 widens back onto the end of the ///
+   /// comment above it.
+   /// </summary>
+   [Theory]
+   [InlineData(false, true)]
+   [InlineData(false, false)]
+   [InlineData(true, true)]
+   [InlineData(true, false)]
+   public async Task RenameSymbol_NameAtColumn0AfterADocumentationComment_RenamesBothCopies(bool crlf, bool preview)
+   {
+      var source = """
+public class Base { public virtual void M() { } }
+public class Derived : Base
+{
+    public void Run()
+    {
+/// <summary>Doc</summary>
+M();
+    }
+}
+
+""";
+      if (crlf)
+         source = source.Replace("\n", "\r\n", StringComparison.Ordinal);
+      var solution = AddProject(new AdhocWorkspace().CurrentSolution, "App(a)", [("Shared.cs", source)], assemblyName: "App").Solution;
+      solution = AddProject(solution, "App(b)", [("Shared.cs", source)], assemblyName: "App", documentation: DocumentationMode.None).Solution;
+
+      var renamed = await RenameCopiesAsync(solution, new LookupByName { Name = "Base.M" }, "AM", preview);
+
+      var expected = source.Replace("M(", "AM(", StringComparison.Ordinal);
+      Assert.Equal([("Shared.cs", expected), ("Shared.cs", expected)], renamed);
+   }
+
+   private const string MergeSource = """
+class C
+{
+    void Run()
+    {
+        F(M());
+#if X
+        M();
+#endif
+    }
+}
+""";
+
+   /// <summary>
+   /// One copy inserts A after the parenthesis, widened to the parenthesis and M, and the other replaces M. Both give
+   /// the parenthesis and M the same text.
+   /// </summary>
+   [Fact]
+   public void MergeEdits_InsertionAndReplacementThatGiveTheSameText_MergesIntoOneEdit()
+   {
+      var (text, root) = ParseMergeSource(defineX: false);
+      var name = MergeSource.IndexOf("M()", StringComparison.Ordinal);
+
+      var result = RenameSymbolTool.MergeEdits(text,
+      [
+         (root, [new TextChange(new TextSpan(name - 1, 2), "(AM")]),
+         (root, [new TextChange(new TextSpan(name, 1), "AM")]),
+      ]);
+
+      Assert.Equal(new TextChange(new TextSpan(name - 1, 2), "(AM"), Assert.Single(Assert.IsType<RenameSymbolTool.CopyMerge.Merged>(result).Edits));
+   }
+
+   /// <summary>
+   /// The copies' edits overlap at M, so the merge reports the start of the second distinct edit, the replacement of M.
+   /// </summary>
+   [Theory]
+   [InlineData("(BM")]
+   [InlineData("(base.AM")]
+   [InlineData("((AM")]
+   public void MergeEdits_OverlappingEditsThatGiveDifferentText_Differ(string widened)
+   {
+      var (text, root) = ParseMergeSource(defineX: false);
+      var name = MergeSource.IndexOf("M()", StringComparison.Ordinal);
+
+      var result = RenameSymbolTool.MergeEdits(text,
+      [
+         (root, [new TextChange(new TextSpan(name - 1, 2), widened)]),
+         (root, [new TextChange(new TextSpan(name, 1), "AM")]),
+      ]);
+
+      Assert.Equal(new RenameSymbolTool.CopyMerge.Differ(name), result);
+   }
+
+   /// <summary>
+   /// Only the first copy edits M under #if X, which the second copy leaves out of its compilation unless it defines X.
+   /// </summary>
+   [Theory]
+   [InlineData(false)]
+   [InlineData(true)]
+   public void MergeEdits_EditThatOneCopyMakes_MergesOnlyWhereTheOtherCopyLeavesItsTextOut(bool otherDefinesX)
+   {
+      var (text, compiled) = ParseMergeSource(defineX: true);
+      var (_, other) = ParseMergeSource(otherDefinesX);
+      var name = MergeSource.IndexOf("M();", StringComparison.Ordinal);
+      var edit = new TextChange(new TextSpan(name, 1), "AM");
+
+      var result = RenameSymbolTool.MergeEdits(text, [(compiled, [edit]), (other, [])]);
+
+      Assert.Equal(
+         otherDefinesX ? new RenameSymbolTool.CopyMerge.Unmade(name, 0, 1) : new RenameSymbolTool.CopyMerge.Merged([edit]),
+         result,
+         MergeComparer.Instance);
+   }
+
+   private static (SourceText Text, SyntaxNode Root) ParseMergeSource(bool defineX)
+   {
+      var text = SourceText.From(MergeSource);
+      return (text, CSharpSyntaxTree.ParseText(text, new CSharpParseOptions(preprocessorSymbols: defineX ? ["X"] : [])).GetRoot(CT));
+   }
+
+   /// <summary>
+   /// Compares merge results by their edits, which the records compare by reference.
+   /// </summary>
+   private sealed class MergeComparer : IEqualityComparer<RenameSymbolTool.CopyMerge>
+   {
+      public static MergeComparer Instance { get; } = new();
+
+      public bool Equals(RenameSymbolTool.CopyMerge? x, RenameSymbolTool.CopyMerge? y) => (x, y) switch
+      {
+         (RenameSymbolTool.CopyMerge.Merged first, RenameSymbolTool.CopyMerge.Merged second) => first.Edits.SequenceEqual(second.Edits),
+         _ => object.Equals(x, y),
+      };
+
+      public int GetHashCode(RenameSymbolTool.CopyMerge obj) => 0;
+   }
+
+   /// <summary>
    /// Only App(a) defines X and declares Hide.M. App(b)'s own Hide has an M that the rename does not reach, so h.M()
    /// keeps its name in both copies.
    /// </summary>
@@ -1037,7 +1167,8 @@ public static class Uses
    }
 
    private static (Solution Solution, ProjectId Project) AddProject(
-      Solution solution, string name, (string File, string Code)[] files, ProjectId? reference = null, string? assemblyName = null, string[]? symbols = null)
+      Solution solution, string name, (string File, string Code)[] files, ProjectId? reference = null, string? assemblyName = null, string[]? symbols = null,
+      DocumentationMode documentation = DocumentationMode.Diagnose)
    {
       var projectId = ProjectId.CreateNewId();
       solution = solution.AddProject(ProjectInfo.Create(
@@ -1047,7 +1178,7 @@ public static class Uses
          assemblyName ?? name,
          LanguageNames.CSharp,
          compilationOptions: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary),
-         parseOptions: new CSharpParseOptions(LanguageVersion.Latest, DocumentationMode.Diagnose, preprocessorSymbols: symbols),
+         parseOptions: new CSharpParseOptions(LanguageVersion.Latest, documentation, preprocessorSymbols: symbols),
          metadataReferences: TestHelpers.CoreReferences,
          projectReferences: reference is null ? [] : [new ProjectReference(reference)]));
       foreach (var (fileName, code) in files)

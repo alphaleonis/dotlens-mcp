@@ -223,11 +223,12 @@ public class RenameSymbolTool
    /// <remarks>
    /// Roslyn renames each project's copy by what that project compiles, so a copy leaves alone the code that an
    /// <c>#if</c> leaves out of it, and another copy renames that code. A copy that compiles the code and leaves it alone
-   /// binds the name to another member there, so the file has no single text. Edits compare as whole tokens, see
-   /// <see cref="WidenToTokens"/>. A copy whose original text differs from the others' keeps the text that Roslyn gave it.
+   /// binds the name to another member there, so the file has no single text. The copies' edits merge as
+   /// <see cref="MergeEdits"/> says. A copy whose original text differs from the others' keeps the text that Roslyn
+   /// gave it.
    /// </remarks>
-   /// <exception cref="ToolException">Two copies of a file make different edits that overlap or touch, or a copy that
-   /// compiles the text of another copy's edit does not make it. Nothing is renamed then.</exception>
+   /// <exception cref="ToolException">Two copies of a file make edits that overlap or touch and give different text, or a
+   /// copy that compiles the text of another copy's edit does not make it. Nothing is renamed then.</exception>
    private static async Task<Solution> MergeCopiesAsync(Solution solution, Solution renamed, ISymbol symbol, CancellationToken cancellationToken)
    {
       var result = renamed;
@@ -264,38 +265,120 @@ public class RenameSymbolTool
          if (!isShared)
             continue;
 
-         var distinct = edits.SelectMany(copy => copy.Edits).Distinct().OrderBy(edit => edit.Span.Start).ThenBy(edit => edit.Span.End).ToList();
-         for (var index = 1; index < distinct.Count; index++)
+         var mergedText = MergeEdits(text, [.. edits.Select(copy => (copy.Root, (IReadOnlyList<TextChange>)copy.Edits))]) switch
          {
-            var (previous, current) = (distinct[index - 1], distinct[index]);
-            if (current.Span.Start <= previous.Span.End)
-            {
-               throw new ToolException(
-                  ErrorCodes.NotSupported,
-                  $"Cannot rename {symbol.ToDisplayString()}: the projects that compile {document.FilePath} edit it differently at line {text.Lines.GetLinePosition(current.Span.Start).Line + 1}, so no single text of the file holds the rename of each project. Nothing was renamed.");
-            }
-         }
-
-         foreach (var edit in distinct)
-         {
-            foreach (var (copy, root, copyEdits) in edits)
-            {
-               if (copyEdits.Contains(edit) || IsInDisabledText(root, edit.Span))
-                  continue;
-
-               var editor = edits.First(other => other.Edits.Contains(edit)).Copy;
-               throw new ToolException(
-                  ErrorCodes.NotSupported,
-                  $"Cannot rename {symbol.ToDisplayString()}: at line {text.Lines.GetLinePosition(edit.Span.Start).Line + 1} of {document.FilePath}, project {GetDocument(solution, editor).Project.Name} renames a name that project {GetDocument(solution, copy).Project.Name} compiles and leaves alone, so no single text of the file holds the rename of each project. Nothing was renamed.");
-            }
-         }
-
-         var mergedText = text.WithChanges(distinct);
+            CopyMerge.Merged { Edits: var mergedEdits } => text.WithChanges(mergedEdits),
+            CopyMerge.Differ differ => throw new ToolException(
+               ErrorCodes.NotSupported,
+               $"Cannot rename {symbol.ToDisplayString()}: the projects that compile {document.FilePath} edit it differently at line {text.Lines.GetLinePosition(differ.Position).Line + 1}, so no single text of the file holds the rename of each project. Nothing was renamed."),
+            CopyMerge.Unmade unmade => throw new ToolException(
+               ErrorCodes.NotSupported,
+               $"Cannot rename {symbol.ToDisplayString()}: at line {text.Lines.GetLinePosition(unmade.Position).Line + 1} of {document.FilePath}, project {GetDocument(solution, edits[unmade.Editor].Copy).Project.Name} renames a name that project {GetDocument(solution, edits[unmade.Copy].Copy).Project.Name} compiles and leaves alone, so no single text of the file holds the rename of each project. Nothing was renamed."),
+            var other => throw new InvalidOperationException($"Unexpected merge result: {other}"),
+         };
          foreach (var copy in copies)
             result = result.WithDocumentText(copy, mergedText);
       }
 
       return result;
+   }
+
+   /// <summary>
+   /// Returns the edits that give every copy of a file the edits of all its copies.
+   /// </summary>
+   /// <remarks>
+   /// The edits of all copies that overlap or touch form one group. Each copy that edits a group must give the group's
+   /// span the same text, which then replaces the span. A copy without an edit in a group must leave the group's span
+   /// out of its compilation under an <c>#if</c>. Every group is checked for different text before any copy is checked
+   /// for a missing edit.
+   /// </remarks>
+   /// <param name="text">The original text of the file.</param>
+   /// <param name="copies">The syntax root of each copy's original document, with the copy's edits as
+   /// <see cref="WidenToTokens"/> returns them.</param>
+   /// <returns>The edits that every copy takes, or the first conflict.</returns>
+   internal static CopyMerge MergeEdits(SourceText text, IReadOnlyList<(SyntaxNode Root, IReadOnlyList<TextChange> Edits)> copies)
+   {
+      var edits = copies
+         .SelectMany((copy, index) => copy.Edits.Select(edit => (Copy: index, Edit: edit)))
+         .OrderBy(edit => edit.Edit.Span.Start)
+         .ThenBy(edit => edit.Edit.Span.End)
+         .ToList();
+      var groups = new List<(TextSpan Span, List<(int Copy, TextChange Edit)> Edits)>();
+      foreach (var edit in edits)
+      {
+         if (groups.Count > 0 && edit.Edit.Span.Start <= groups[^1].Span.End)
+            groups[^1] = (TextSpan.FromBounds(groups[^1].Span.Start, Math.Max(groups[^1].Span.End, edit.Edit.Span.End)), [.. groups[^1].Edits, edit]);
+         else
+            groups.Add((edit.Edit.Span, [edit]));
+      }
+
+      var merged = new List<TextChange>();
+      foreach (var (span, group) in groups)
+      {
+         var texts = group
+            .GroupBy(edit => edit.Copy)
+            .Select(copy => GetEditedText(text, span, copy.Select(edit => edit.Edit)))
+            .Distinct()
+            .ToList();
+         if (texts.Count > 1)
+            return new CopyMerge.Differ(group.Select(edit => edit.Edit).Distinct().ElementAt(1).Span.Start);
+
+         merged.Add(new TextChange(span, texts[0]));
+      }
+
+      foreach (var (span, group) in groups)
+      {
+         for (var copy = 0; copy < copies.Count; copy++)
+         {
+            if (!group.Any(edit => edit.Copy == copy) && !IsInDisabledText(copies[copy].Root, span))
+               return new CopyMerge.Unmade(span.Start, group.Min(edit => edit.Copy), copy);
+         }
+      }
+
+      return new CopyMerge.Merged(merged);
+   }
+
+   /// <summary>
+   /// The outcome of <see cref="MergeEdits"/>.
+   /// </summary>
+   internal abstract record CopyMerge
+   {
+      /// <summary>
+      /// The edits that every copy takes, in the order of their spans.
+      /// </summary>
+      /// <param name="Edits">The edits of the original text.</param>
+      public sealed record Merged(IReadOnlyList<TextChange> Edits) : CopyMerge;
+
+      /// <summary>
+      /// A group of edits that copies make differently.
+      /// </summary>
+      /// <param name="Position">The start of the second distinct edit of the group, in the original text.</param>
+      public sealed record Differ(int Position) : CopyMerge;
+
+      /// <summary>
+      /// A group of edits that a copy compiles and does not make.
+      /// </summary>
+      /// <param name="Position">The start of the group's span, in the original text.</param>
+      /// <param name="Editor">The index of the first copy that edits the group.</param>
+      /// <param name="Copy">The index of the copy that leaves the group's text alone.</param>
+      public sealed record Unmade(int Position, int Editor, int Copy) : CopyMerge;
+   }
+
+   /// <summary>
+   /// Returns the text of <paramref name="span"/> with <paramref name="edits"/> applied, each of which lies inside the
+   /// span, in the order of their spans.
+   /// </summary>
+   private static string GetEditedText(SourceText text, TextSpan span, IEnumerable<TextChange> edits)
+   {
+      var newText = new StringBuilder();
+      var position = span.Start;
+      foreach (var edit in edits)
+      {
+         newText.Append(text.ToString(TextSpan.FromBounds(position, edit.Span.Start))).Append(edit.NewText);
+         position = edit.Span.End;
+      }
+
+      return newText.Append(text.ToString(TextSpan.FromBounds(position, span.End))).ToString();
    }
 
    /// <summary>
@@ -305,9 +388,10 @@ public class RenameSymbolTool
    /// <remarks>
    /// A text diff leaves out the characters that an edit shares with the old text, so it can split one token's edit
    /// differently in each copy, as <c>M</c> to <c>base.MN</c> in one copy and to <c>MN</c> in another. Whole tokens make
-   /// such edits cover the same span, so <see cref="MergeCopiesAsync"/> compares them. An insertion widens to the token
-   /// that ends where it starts and to the token that starts there. An edit keeps its own bound where it lies in trivia
-   /// or a directive, as text that an <c>#if</c> leaves out of the copy does, so a widened edit never reaches a directive.
+   /// such edits overlap, so <see cref="MergeEdits"/> compares the text that each copy gives them. An insertion widens
+   /// to the token that ends where it starts and to the token that starts there. An edit keeps its own bound where it
+   /// lies in trivia or a directive, as text that an <c>#if</c> leaves out of the copy does, so a widened edit never
+   /// reaches a directive.
    /// </remarks>
    /// <param name="text">The original text of the file.</param>
    /// <param name="root">The syntax root of the copy's original document, as its project parses it.</param>
@@ -329,22 +413,7 @@ public class RenameSymbolTool
             groups.Add((span, [edit]));
       }
 
-      var widened = new List<TextChange>();
-      foreach (var (span, group) in groups)
-      {
-         var newText = new StringBuilder();
-         var position = span.Start;
-         foreach (var edit in group)
-         {
-            newText.Append(text.ToString(TextSpan.FromBounds(position, edit.Span.Start))).Append(edit.NewText);
-            position = edit.Span.End;
-         }
-
-         newText.Append(text.ToString(TextSpan.FromBounds(position, span.End)));
-         widened.Add(new TextChange(span, newText.ToString()));
-      }
-
-      return widened;
+      return [.. groups.Select(group => new TextChange(group.Span, GetEditedText(text, group.Span, group.Edits)))];
    }
 
    /// <summary>
