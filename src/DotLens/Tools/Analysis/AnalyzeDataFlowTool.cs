@@ -109,7 +109,10 @@ public class AnalyzeDataFlowTool
    }
 
    [McpServerTool(Name = "analyze_data_flow", ReadOnly = true, OpenWorld = false)]
-   [Description("Analyze variable assignments and usage in a method or line range. Line range must span complete statements within a single block.")]
+   [Description("""
+      Analyze variable assignments and usage in a method or line range. Line range must span complete statements within a single block.
+      A primary constructor is refused because it has no body.
+      """)]
    public async Task<ToolResult<DataFlowResponse>> AnalyzeDataFlowAsync(
       [Description("What to analyze: a method (mode=method) or a line range (mode=lines).")] DataFlowTarget target,
       CancellationToken cancellationToken = default)
@@ -145,6 +148,14 @@ public class AnalyzeDataFlowTool
          throw new ToolException(
             ErrorCodes.SymbolNotFound,
             "Method has no syntax reference");
+      }
+
+      if (methodSymbol.GetPrimaryConstructorDeclaration(cancellationToken) is not null)
+      {
+         throw new ToolException(
+            ErrorCodes.NotSupported,
+            "A primary constructor has no body to analyze",
+            "get_method_source shows the base arguments and initializers a primary constructor runs");
       }
 
       var methodSyntax = await syntaxRef.GetSyntaxAsync(cancellationToken);

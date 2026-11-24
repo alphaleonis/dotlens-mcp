@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Text.Json.Serialization;
 using DotLens.Infrastructure;
 using DotLens.Infrastructure.SymbolLookup;
 using DotLens.Tools.Shared;
@@ -24,7 +25,10 @@ public class GetMethodInfoTool
    }
 
    [McpServerTool(Name = "get_method_info", ReadOnly = true, OpenWorld = false)]
-   [Description("Get method signatures for all overloads. Returns code-style declarations that are easy to read and use.")]
+   [Description("""
+      Get method signatures for all overloads. Returns code-style declarations that are easy to read and use.
+      Overloads the compiler declares, such as a struct's parameterless constructor, are marked isImplicit.
+      """)]
    public async Task<ToolResult<MethodInfoResponse>> GetMethodInfoAsync(
       [Description("Method to look up.")] SymbolLookup target,
       CancellationToken cancellationToken = default)
@@ -65,7 +69,8 @@ public class GetMethodInfoTool
             return new MethodOverloadSignature
             {
                Signature = FormatMethodDeclaration(m),
-               Location = lineSpan.ToSourceSpan(_workspace.FormatPath)
+               Location = lineSpan.ToSourceSpan(_workspace.FormatPath),
+               IsImplicit = m.IsImplicitlyDeclared
             };
          })
          .ToList();
@@ -177,4 +182,8 @@ public record MethodOverloadSignature
 
    [Description("Source location span (null for metadata methods).")]
    public SourceSpan? Location { get; init; }
+
+   [Description("Whether the compiler declares this overload, such as a record's copy constructor.")]
+   [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+   public bool IsImplicit { get; init; }
 }

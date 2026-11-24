@@ -23,6 +23,18 @@ public static class RoslynSymbolExtensions
             constructor.DeclaringSyntaxReferences.Any(reference => reference.GetSyntax(cancellationToken) == declaration));
 
    /// <summary>
+   /// Returns the type declaration whose parameter list declares <paramref name="method"/>.
+   /// </summary>
+   /// <returns>The declaration, or null when the method is not a primary constructor.</returns>
+   public static TypeDeclarationSyntax? GetPrimaryConstructorDeclaration(this IMethodSymbol method, CancellationToken cancellationToken) =>
+      method.MethodKind == MethodKind.Constructor
+         ? method.DeclaringSyntaxReferences
+            .Select(reference => reference.GetSyntax(cancellationToken))
+            .OfType<TypeDeclarationSyntax>()
+            .FirstOrDefault(declaration => declaration.ParameterList is not null)
+         : null;
+
+   /// <summary>
    /// Converts a FileLinePositionSpan to a SourceSpan with formatted path.
    /// </summary>
    /// <param name="lineSpan">The Roslyn line span to convert.</param>

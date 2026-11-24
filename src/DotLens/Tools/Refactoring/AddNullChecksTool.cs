@@ -76,7 +76,10 @@ public class AddNullChecksTool
    }
 
    [McpServerTool(Name = "add_null_checks", Destructive = true, OpenWorld = false)]
-   [Description("Add ArgumentNullException.ThrowIfNull guards for nullable parameters. Supports methods, constructors, operators, setters, local functions.")]
+   [Description("""
+      Add ArgumentNullException.ThrowIfNull guards for nullable parameters. Supports methods, constructors, operators, setters, local functions.
+      A primary constructor is refused because it has no body to hold the guards.
+      """)]
    public async Task<ToolResult<AddNullChecksResponse>> AddNullChecksAsync(
       [Description("Target method to add null checks to.")]
       SymbolLookup target,
@@ -100,6 +103,14 @@ public class AddNullChecksTool
       var methodSymbol = lookupResult.Symbol;
       var syntax = lookupResult.Syntax
          ?? throw new ToolException(ErrorCodes.AnalysisFailed, "Could not get method syntax");
+
+      if (methodSymbol.GetPrimaryConstructorDeclaration(cancellationToken) is not null)
+      {
+         throw new ToolException(
+            ErrorCodes.NotSupported,
+            "A primary constructor has no body to insert null checks into",
+            "Guard each parameter in the initializer that stores it, e.g. _name = name ?? throw new ArgumentNullException(nameof(name))");
+      }
 
       // Extract the body from various syntax types (GetBody throws for unsupported types)
       var body = GetBody(syntax)

@@ -112,7 +112,10 @@ public class AnalyzeControlFlowTool
    }
 
    [McpServerTool(Name = "analyze_control_flow", ReadOnly = true, OpenWorld = false)]
-   [Description("Analyze branching and reachability in a method or line range. Line range must span complete statements within a single block.")]
+   [Description("""
+      Analyze branching and reachability in a method or line range. Line range must span complete statements within a single block.
+      A primary constructor is refused because it has no body.
+      """)]
    public async Task<ToolResult<ControlFlowResponse>> AnalyzeControlFlowAsync(
       [Description("What to analyze: a method (mode=method) or a line range (mode=lines).")] ControlFlowTarget target,
       CancellationToken cancellationToken = default)
@@ -148,6 +151,14 @@ public class AnalyzeControlFlowTool
          throw new ToolException(
             ErrorCodes.SymbolNotFound,
             "Method has no syntax reference");
+      }
+
+      if (methodSymbol.GetPrimaryConstructorDeclaration(cancellationToken) is not null)
+      {
+         throw new ToolException(
+            ErrorCodes.NotSupported,
+            "A primary constructor has no body to analyze",
+            "get_method_source shows the base arguments and initializers a primary constructor runs");
       }
 
       var methodSyntax = await syntaxRef.GetSyntaxAsync(cancellationToken);

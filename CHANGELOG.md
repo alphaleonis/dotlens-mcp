@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- For a primary constructor, `get_method_source` returns the type's header and the instance initializers the constructor runs, `add_null_checks`, `analyze_control_flow` and `analyze_data_flow` refuse it as having no body, and `get_method_info` marks compiler-declared overloads with `isImplicit`.
 - Symbol lookups resolve constructors by the name `Type..ctor` (or `Type..cctor` for a static constructor), with `parameterTypes` to pick an overload. Without `parameterTypes`, a type's declared constructors win over the ones the compiler declares, such as a record's copy constructor. A position on the parentheses or commas of a primary constructor's parameter list resolves that constructor, or its type for a tool that takes a type, and `get_outgoing_calls` also resolves it from a position in its base arguments.
 
 ### Changed

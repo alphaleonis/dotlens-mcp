@@ -17,7 +17,8 @@ namespace DotLens.Tests.Integration;
 
 /// <summary>
 /// Covers how the tools that take a symbol lookup resolve a primary constructor: by the name form
-/// <c>Type..ctor</c>, by its parameter list, and, for get_outgoing_calls, by its base arguments.
+/// <c>Type..ctor</c>, by its parameter list, and, for get_outgoing_calls, by its base arguments. It also covers what the
+/// tools that read a method's declaration or body return for a primary constructor.
 /// </summary>
 public class PrimaryConstructorLookupTests
 {
@@ -50,7 +51,93 @@ public static class Uses
 }
 """;
 
+   /// <summary>
+   /// Primary constructors of a class, a struct, a record, a partial class and a generic class, each with instance
+   /// initializers. Widget also has a static and a const initializer, and Plain has an explicit constructor.
+   /// </summary>
+   private const string BodyCode = """
+using System;
+
+namespace Run;
+
+public class Base { public Base(int value) { } }
+public record RecordBase(int Key);
+/// <summary>A widget.</summary>
+public class Widget(string? name, int size) : Base(size), IDisposable
+{
+   private readonly string _name = name ?? "none";
+   private static int s_count = 1;
+   private const int Max = 3;
+   private int _plain;
+   public int Size { get; } = size * 2;
+   public event EventHandler? Changed = null;
+   public string? Name => name;
+   public void Dispose() { }
+}
+public struct Gauge(int level)
+{
+   private int _level = level;
+   public int Level => _level;
+}
+public record Entry(string Id, string? Note) : RecordBase(Id.Length)
+{
+   public string Label { get; } = Id + Note;
+}
+public partial class Split(int seed)
+{
+   private int _a = seed;
+}
+public partial class Split
+{
+   private int _b = 2;
+}
+public class Box<T>(T value) : IComparable where T : class
+{
+   public T Value { get; } = value;
+   public int CompareTo(object? other) => 0;
+}
+public class Plain
+{
+   private int _x = 1;
+   public Plain() { }
+}
+""";
+
    private static CancellationToken CT => TestContext.Current.CancellationToken;
+
+   /// <summary>
+   /// The lookups of each primary constructor in <see cref="BodyCode"/>: its name form, or the opening parenthesis of its
+   /// parameter list.
+   /// </summary>
+   private static SymbolLookup BodyLookup(string filePath, string type, string kind) => (type, kind) switch
+   {
+      (_, "name") => new LookupByName { Name = $"{type}..ctor" },
+      ("Widget", "parameterList") => At(filePath, 8, 20),
+      ("Gauge", "parameterList") => At(filePath, 19, 20),
+      ("Entry", "parameterList") => At(filePath, 24, 20),
+      ("Split", "parameterList") => At(filePath, 28, 27),
+      ("Box", "parameterList") => At(filePath, 36, 20),
+      _ => throw new InvalidOperationException($"Unexpected lookup: {type} {kind}"),
+   };
+
+   /// <summary>
+   /// The source that get_method_source returns for each primary constructor in <see cref="BodyCode"/> at compact
+   /// verbosity, and each initializer as its line, column and source.
+   /// </summary>
+   private static readonly Dictionary<string, (string Source, (int Line, int Column, string Source)[] Initializers)> PrimarySources = new()
+   {
+      ["Widget"] = (
+         "/// <summary>A widget.</summary>\npublic class Widget(string? name, int size) : Base(size), IDisposable",
+         [
+            (10, 4, "private readonly string _name = name ?? \"none\";"),
+            (14, 4, "public int Size { get; } = size * 2;"),
+            (15, 4, "public event EventHandler? Changed = null;"),
+         ]),
+      ["Gauge"] = ("public struct Gauge(int level)", [(21, 4, "private int _level = level;")]),
+      ["Entry"] = ("public record Entry(string Id, string? Note) : RecordBase(Id.Length)", [(26, 4, "public string Label { get; } = Id + Note;")]),
+      ["Split"] = ("public partial class Split(int seed)", [(30, 4, "private int _a = seed;"), (34, 4, "private int _b = 2;")]),
+      ["Box"] = ("public class Box<T>(T value) : IComparable where T : class", [(38, 4, "public T Value { get; } = value;")]),
+   };
 
    /// <summary>
    /// The callees of each primary constructor, each as its containing type and name.
@@ -233,9 +320,9 @@ public static class Uses
       Assert.Equal(("constructor", WidgetSignature), (Kind(baseMember.Member), Signature(baseMember.Member)));
       Assert.Equal((".ctor", "Widget"), (complexity.Name, complexity.ContainingType));
       Assert.Equal(".ctor", rename.SymbolName);
-      Assert.Equal("Method has no block body or body is empty (may be expression-bodied)", controlFlow.Message);
-      Assert.Equal("Method has no block body or body is empty (may be expression-bodied)", dataFlow.Message);
-      Assert.Equal((ErrorCodes.NotSupported, "Unsupported syntax type: ClassDeclarationSyntax"), (nullChecks.Code, nullChecks.Message));
+      Assert.Equal((ErrorCodes.NotSupported, "A primary constructor has no body to analyze"), (controlFlow.Code, controlFlow.Message));
+      Assert.Equal((ErrorCodes.NotSupported, "A primary constructor has no body to analyze"), (dataFlow.Code, dataFlow.Message));
+      Assert.Equal((ErrorCodes.NotSupported, "A primary constructor has no body to insert null checks into"), (nullChecks.Code, nullChecks.Message));
       Assert.Equal(ErrorCodes.SymbolNotFound, overrides.Code);
    }
 
@@ -363,12 +450,116 @@ public static class Uses
       Assert.Equal(["Multi.Multi(int value)", "Multi.Multi(string text)", "Multi.Multi()"], result.UnusedSymbols.Select(symbol => Signature(symbol) ?? symbol.Name));
    }
 
-   private static (Solution Solution, Document Document, IWorkspace View) CreateWorkspace(bool withoutDirect = false)
+   [Theory]
+   [InlineData("Widget", "name")]
+   [InlineData("Widget", "parameterList")]
+   [InlineData("Gauge", "name")]
+   [InlineData("Gauge", "parameterList")]
+   [InlineData("Entry", "name")]
+   [InlineData("Entry", "parameterList")]
+   [InlineData("Split", "parameterList")]
+   [InlineData("Box", "parameterList")]
+   public async Task GetMethodSource_PrimaryConstructor_ReturnsTheDeclarationUpToTheBodyAndTheInstanceInitializers(string type, string kind)
+   {
+      var (_, document, view) = CreateWorkspace(code: BodyCode);
+      var compilation = await document.Project.GetCompilationAsync(CT) ?? throw new InvalidOperationException("The project compiles");
+      Assert.Empty(compilation.GetDiagnostics(CT).Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error));
+
+      var result = (await new GetMethodSourceTool(view, new SymbolLookupService(view))
+         .GetMethodSourceAsync(BodyLookup(document.FilePath ?? "", type, kind), cancellationToken: CT)).Data;
+
+      var (source, initializers) = PrimarySources[type];
+      Assert.Equal(source, result.Source);
+      Assert.Equal(
+         initializers,
+         (result.Initializers ?? throw new InvalidOperationException("A primary constructor lists its initializers"))
+            .Select(initializer => (initializer.Location.StartLine, initializer.Location.StartColumn, initializer.Source)));
+   }
+
+   [Fact]
+   public async Task GetMethodSource_PrimaryConstructorAtFullVerbosity_KeepsTheIndentationOfEachInitializer()
+   {
+      var (_, document, view) = CreateWorkspace(code: BodyCode);
+
+      var result = (await new GetMethodSourceTool(view, new SymbolLookupService(view))
+         .GetMethodSourceAsync(BodyLookup(document.FilePath ?? "", "Gauge", "name"), ToolResultVerbosity.Full, CT)).Data;
+
+      Assert.Equal("public struct Gauge(int level)", result.Source);
+      Assert.Equal(["   private int _level = level;"], (result.Initializers ?? []).Select(initializer => initializer.Source));
+   }
+
+   /// <summary>
+   /// Plain's explicit constructor also runs the initializer of _x, and Dispose is an ordinary method.
+   /// </summary>
+   [Theory]
+   [InlineData("Plain..ctor", "public Plain() { }\n")]
+   [InlineData("Widget.Dispose", "public void Dispose() { }\n")]
+   public async Task GetMethodSource_MethodWithABody_ListsNoInitializers(string name, string source)
+   {
+      var (_, _, view) = CreateWorkspace(code: BodyCode);
+
+      var result = (await new GetMethodSourceTool(view, new SymbolLookupService(view))
+         .GetMethodSourceAsync(new LookupByName { Name = name }, cancellationToken: CT)).Data;
+
+      Assert.Equal((source, null), (result.Source, result.Initializers));
+   }
+
+   /// <summary>
+   /// A struct also has an implicit parameterless constructor, and a record an implicit copy constructor.
+   /// </summary>
+   [Theory]
+   [InlineData("Widget")]
+   [InlineData("Gauge")]
+   [InlineData("Entry")]
+   public async Task GetMethodInfo_PrimaryConstructor_MarksTheImplicitOverloads(string type)
+   {
+      var (_, document, view) = CreateWorkspace(code: BodyCode);
+
+      var result = (await new GetMethodInfoTool(view, new SymbolLookupService(view))
+         .GetMethodInfoAsync(BodyLookup(document.FilePath ?? "", type, "name"), CT)).Data;
+
+      (string Signature, bool IsImplicit)[] expected = type switch
+      {
+         "Widget" => [("public Widget(string? name, int size)", false)],
+         "Gauge" => [("public Gauge(int level)", false), ("public Gauge()", true)],
+         "Entry" => [("public Entry(string Id, string? Note)", false), ("protected Entry(Run.Entry original)", true)],
+         _ => throw new InvalidOperationException($"Unexpected type: {type}"),
+      };
+      Assert.Equal((".ctor", $"Run.{type}"), (result.MethodName, result.ContainingType));
+      Assert.Equivalent(expected, result.Overloads.Select(overload => (overload.Signature, overload.IsImplicit)), strict: true);
+   }
+
+   [Theory]
+   [InlineData("Widget", "name")]
+   [InlineData("Widget", "parameterList")]
+   [InlineData("Gauge", "name")]
+   [InlineData("Gauge", "parameterList")]
+   [InlineData("Entry", "name")]
+   [InlineData("Entry", "parameterList")]
+   public async Task BodyTools_PrimaryConstructor_RefuseItAsHavingNoBody(string type, string kind)
+   {
+      var (_, document, view) = CreateWorkspace(code: BodyCode);
+      var lookup = new SymbolLookupService(view);
+      var target = BodyLookup(document.FilePath ?? "", type, kind);
+
+      var controlFlow = await Assert.ThrowsAsync<ToolException>(() =>
+         new AnalyzeControlFlowTool(view, lookup).AnalyzeControlFlowAsync(new ControlFlowTargetByMethod { Method = target }, CT));
+      var dataFlow = await Assert.ThrowsAsync<ToolException>(() =>
+         new AnalyzeDataFlowTool(view, lookup).AnalyzeDataFlowAsync(new DataFlowTargetByMethod { Method = target }, CT));
+      var nullChecks = await Assert.ThrowsAsync<ToolException>(() =>
+         new AddNullChecksTool(view, lookup).AddNullChecksAsync(target, includeNonNullable: true, cancellationToken: CT));
+
+      Assert.Equal((ErrorCodes.NotSupported, "A primary constructor has no body to analyze"), (controlFlow.Code, controlFlow.Message));
+      Assert.Equal((ErrorCodes.NotSupported, "A primary constructor has no body to analyze"), (dataFlow.Code, dataFlow.Message));
+      Assert.Equal((ErrorCodes.NotSupported, "A primary constructor has no body to insert null checks into"), (nullChecks.Code, nullChecks.Message));
+   }
+
+   private static (Solution Solution, Document Document, IWorkspace View) CreateWorkspace(bool withoutDirect = false, string code = Code)
    {
       var workspace = new AdhocWorkspace();
       var projectId = ProjectId.CreateNewId();
       var documentId = DocumentId.CreateNewId(projectId);
-      var code = withoutDirect ? Code.Replace("public class Direct(int y) : AliasedBase(y) { }", "", StringComparison.Ordinal).Replace(" _ = new Direct(1);", "", StringComparison.Ordinal) : Code;
+      code = withoutDirect ? code.Replace("public class Direct(int y) : AliasedBase(y) { }", "", StringComparison.Ordinal).Replace(" _ = new Direct(1);", "", StringComparison.Ordinal) : code;
       var solution = workspace.CurrentSolution
          .AddProject(ProjectInfo.Create(
             projectId,
