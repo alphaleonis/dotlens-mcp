@@ -3,20 +3,15 @@
   "tracker": "nibs",
   "integration_branch": "deliver/dotlens-nh23",
   "current_phase": null,
-  "step": "EXECUTE",
+  "step": "SELECT",
   "scope": [
-    "dotlens-h1xt",
-    "dotlens-akot",
-    "dotlens-9ga7",
-    "dotlens-6ks6",
-    "dotlens-3au2",
     "dotlens-0p9a",
     "dotlens-6xpu",
     "dotlens-s1cd"
   ],
   "review_spec": "bugs",
-  "note": "Paused by the operator 2026-11-24 after 3au2. Committed on deliver/dotlens-nh23 (one commit per nib, full suite each): h1xt aa74dc1, akot 6eb381d, 9ga7 54d6e45, 6ks6 89a26d8, 3au2 (HEAD). Not started: 0p9a, 6xpu, s1cd (multi-target group, one implementer resumed across them). Then ONE review pass (auto-code-review, bugs) over ec870d3..HEAD; nibs close after it. y4tc excluded by the operator. Follow-ups filed: m1g6 (todo), 768s (todo), jr7f, zlrj, m515, 50fn (drafts). Open questions accumulate in phases/dotlens-nh23-batch/reflection.md.",
+  "note": "Operator paused after 3au2, then asked to complete the in-progress nibs: h1xt, akot, 9ga7, 6ks6, 3au2 reviewed together (bugs, 3 iterations, final APPROVED), review fixes in 907455e, full suite 3352/3352, all five closed. Remaining in the batch scope: 0p9a, 6xpu, s1cd (multi-target group, one implementer resumed across them, then one review pass over their commits). y4tc excluded by the operator. Open questions in phases/dotlens-nh23-batch/reflection.md, not yet filed.",
   "exit": "paused",
   "started_at": "2026-11-24T12:21:54Z",
-  "updated_at": "2026-11-24T13:40:28Z"
+  "updated_at": "2026-11-24T15:17:15Z"
 }

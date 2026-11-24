@@ -14,6 +14,28 @@ Operator variation: every scoped nib implemented and committed first (one serial
 - In every layout the implementer ran, the shared cache made find_references list too few of the *other* interface's metadata-implementer calls; it never dropped a caller find_callers lists, contrary to the nib's wording.
 - Probe: `FindImplementationsAsync` crosses versions of one assembly but not platform copies; the gate now searches other platform copies, a branch no test reaches. Follow-ups (drafts, reproduce first): dotlens-zlrj (platform-copy implementer miss), dotlens-jr7f (search skips non-dependent projects).
 
+### dotlens-9ga7 — 54d6e45
+- Three tools were wrong, not one: find_callers and find_unused_code missed the `using (resource)` site too. An existing test that pinned the old behavior (the nib's own question) was updated.
+
+### dotlens-6ks6 — 89a26d8
+- Acceptance filter `*RenameSymbol_*MemberFromMetadata*` is rejected by xUnit v3 (wildcards only at the ends); `*MemberFromMetadata*` runs all 15 tests.
+
+### dotlens-3au2 — efc47f8
+- Ten existing tests pinned the old SYMBOL_NOT_FOUND for a wrong-kind symbol (two named by the nib); get_type_members_batch is affected too and tested. Follow-up dotlens-768s (get_method_info).
+
+## Review pass (operator: after all implementation)
+
+Paused by the operator after 3au2; the operator then asked to complete the in-progress nibs, so the review covered h1xt..3au2 (ec870d3..efc47f8), and 0p9a, 6xpu, s1cd remain todo.
+
+| Iter | Review | Findings | Fixed | Skipped |
+|---|---|---|---|---|
+| 1 | bugs (CODE_REVIEW_2026-11-24_15-04-12) | 1 Medium, 1 Low | 2 | 0 |
+| 2 | bugs, modified files (…15-35-02) | 1 High, 2 Low | 2 | 1 (GetInterfaceMapsAsync compiles every project; narrowing it safely is its own change) |
+| 3 | bugs roster=3, round delta (…16-11-41) | 0 | — | — |
+
+- #1 (iter 1): 9ga7's sibling detection made find_callers on object.ToString ~10.7 s vs ~0.2 s. The local detection that replaced it lost siblings from metadata classes (iter 2 High); the final version keeps FindImplementedInterfaceMembersAsync for metadata members only. 0 mismatches against 54d6e45's detection over 646 targets; ~0.24 s.
+- Full suite on 907455e: 3352/3352. Follow-up from the last review: dotlens-00i5 (pre-existing, metadata subclass of a source type).
+
 ## Open questions
 
 ### ysxa's find_references change has no CHANGELOG entry
@@ -42,15 +64,6 @@ Operator variation: every scoped nib implemented and committed first (one serial
   - A. Keep the one-way rule for explicit calls and document the asymmetry — no new search.
   - B. List explicit calls through a sibling too — find_callers and find_references agree; another rule for what counts as a caller, so its own nib.
 - **Recommendation:** A for this release; B needs its own spec because it changes a documented rule. Not measured how often this shape occurs.
-
-### find_callers runs a second whole-solution search when the member has siblings
-- **Kind:** confirm
-- **From:** dotlens-9ga7; `FindImplicitUsesThroughSiblingsAsync`
-- **What happened:** When an override or implementation of the searched member also implements or overrides a member outside the searched member's chain (e.g. any virtual `Dispose` whose override implements `IDisposable`), find_callers now runs one more `SymbolFinder.FindReferencesAsync` over the solution. Other members pay nothing. Not timed.
-- **Options:**
-  - A. Keep it — correctness first; time it on DotLens.slnx in the review pass.
-  - B. Fold the sibling uses into the existing reference search — no second pass, larger change.
-- **Recommendation:** A, unless the review measures a large slowdown.
 
 ### rename_symbol's refusal for an inherited implementation leaves out "would not compile"
 - **Kind:** confirm

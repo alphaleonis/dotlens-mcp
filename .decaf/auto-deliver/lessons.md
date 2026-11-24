@@ -223,3 +223,8 @@
 
 ## dotlens-sg6c — method groups in outgoing calls (2026-11-24)
 - A feature that reused an existing rule path (_namedCallTargets for Explicit) and shipped a two-way comparison test against the reference tool over every fixture member passed review with no findings in one round; for parity features, ask for the all-members two-way test up front.
+
+## nh23 batch — implement all, then one review (2026-11-24)
+- Implementing five nibs serially and reviewing once found 1 Medium + 1 Low over five commits, all in the one nib that added a search to a hot path (9ga7). Per-nib review would have spent four empty review rounds; a single pass over the range was enough for the rest.
+- A performance fix that replaces a Roslyn search with local reasoning needs a differential check against the replaced code that includes metadata-library shapes: fixture corpora had siblings for 4 of 592 targets, and the regression (metadata subclasses) lived only in library shapes.
+- Implementers should time a new search on a widely overridden member (object.ToString) before handing back; the 50x slowdown passed every filtered test.
