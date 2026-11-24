@@ -558,6 +558,15 @@ internal static class ReferenceSearch
    }
 
    /// <summary>
+   /// Returns the nearest member from metadata that <paramref name="member"/> overrides or implements.
+   /// </summary>
+   /// <returns>The first such member in the order of <see cref="GetBaseMembersAsync"/>, which also follows the members in
+   /// source, or null when every member that it overrides or implements is in source.</returns>
+   public static async Task<ISymbol?> FindMetadataBaseMemberAsync(ISymbol member, Solution solution, CancellationToken cancellationToken) =>
+      (await GetBaseMembersAsync(member, new Dictionary<ISymbol, List<ISymbol>>(SymbolEqualityComparer.Default), solution, cancellationToken))
+         .FirstOrDefault(baseMember => !baseMember.Locations.Any(location => location.IsInSource));
+
+   /// <summary>
    /// Returns the members among <paramref name="definitions"/>, the symbols that find-references cascades to from
    /// <paramref name="symbol"/>, that relate to it only by hiding, with the members related to those.
    /// </summary>
