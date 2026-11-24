@@ -3,6 +3,7 @@ using DotLens.Infrastructure;
 using DotLens.Infrastructure.SymbolLookup;
 using DotLens.Tools.Shared;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Rename;
 using ModelContextProtocol.Server;
 namespace DotLens.Tools.Refactoring;
 
@@ -78,14 +79,7 @@ public class RenameSymbolTool
             $"'{newName}' is not a valid C# identifier");
       }
 
-      // Perform the rename
-      var renameOptions = new Microsoft.CodeAnalysis.Rename.SymbolRenameOptions();
-      var newSolution = await Microsoft.CodeAnalysis.Rename.Renamer.RenameSymbolAsync(
-         solution,
-         symbol,
-         renameOptions,
-         newName,
-         cancellationToken);
+      var newSolution = await RenameAsync(solution, symbol, newName, cancellationToken);
 
       // Collect changes
       var changes = new List<RenameFileChange>();
@@ -163,6 +157,198 @@ public class RenameSymbolTool
          totalFiles,
          changes.Count);
    }
+
+   /// <summary>
+   /// Returns <paramref name="solution"/> with <paramref name="symbol"/> renamed by Roslyn's <see cref="Renamer"/>, and
+   /// with the names of <see cref="ReferenceSearch.FindHidingOnlyNamesAsync"/> kept.
+   /// </summary>
+   /// <remarks>
+   /// Those names take a placeholder name while Roslyn renames, so its rename does not cascade to them, and take their
+   /// own text back after it. Every copy of a file that several projects compile gets the same marked text, so Roslyn
+   /// renames each copy alike.
+   /// </remarks>
+   /// <exception cref="ToolException">A document holds a placeholder that the rename cannot restore to its own text.
+   /// Nothing is renamed then.</exception>
+   private static async Task<Solution> RenameAsync(Solution solution, ISymbol symbol, string newName, CancellationToken cancellationToken)
+   {
+      var options = new SymbolRenameOptions();
+      var kept = await FindKeptNamesAsync(solution, symbol, cancellationToken);
+      if (kept.Count == 0)
+         return await Renamer.RenameSymbolAsync(solution, symbol, options, newName, cancellationToken);
+
+      var placeholder = $"{GetIdentifier(symbol)}_{Guid.NewGuid():N}";
+      var marked = solution;
+      foreach (var file in kept.Values.Distinct())
+      {
+         var text = await GetTextAsync(solution, file.Documents[0], cancellationToken);
+         var markedText = text.WithChanges(file.Names.Select(name => new TextChange(name.Span, placeholder)));
+         foreach (var documentId in file.Documents)
+            marked = marked.WithDocumentText(documentId, markedText);
+      }
+
+      var renamed = await Renamer.RenameSymbolAsync(marked, await FindSameSymbolAsync(marked, solution, symbol, cancellationToken), options, newName, cancellationToken);
+
+      var documentIds = renamed.GetChanges(marked).GetProjectChanges().SelectMany(changes => changes.GetChangedDocuments()).Concat(kept.Keys).Distinct();
+      var result = solution;
+      foreach (var documentId in documentIds)
+      {
+         var document = GetDocument(renamed, documentId);
+         var renamedText = await document.GetTextAsync(cancellationToken);
+         var text = renamedText.ToString();
+         var placeholders = new List<int>();
+         for (var index = text.IndexOf(placeholder, StringComparison.Ordinal); index >= 0; index = text.IndexOf(placeholder, index + placeholder.Length, StringComparison.Ordinal))
+            placeholders.Add(index);
+
+         IReadOnlyList<(TextSpan Span, string Text)> names = kept.TryGetValue(documentId, out var file) ? file.Names : [];
+         if (placeholders.Count != names.Count)
+         {
+            throw new ToolException(
+               ErrorCodes.InternalError,
+               $"The rename of {symbol.ToDisplayString()} cannot restore the names of the members that hide it in {document.FilePath ?? document.Name}, so it renames nothing");
+         }
+
+         var restored = renamedText.WithChanges(placeholders.Select((start, index) => new TextChange(new TextSpan(start, placeholder.Length), names[index].Text)));
+         if (!restored.ContentEquals(await GetTextAsync(solution, documentId, cancellationToken)))
+            result = result.WithDocumentText(documentId, restored);
+      }
+
+      return result;
+   }
+
+   /// <summary>
+   /// The names that a rename keeps in one file, and the documents that hold a copy of the file.
+   /// </summary>
+   /// <param name="Documents">The documents of every project that compiles the file.</param>
+   /// <param name="Names">The names, each as its span and its text, in source order.</param>
+   private sealed record KeptFile(IReadOnlyList<DocumentId> Documents, List<(TextSpan Span, string Text)> Names);
+
+   /// <summary>
+   /// Returns the names of <see cref="ReferenceSearch.FindHidingOnlyNamesAsync"/>, by each document that holds a copy of
+   /// a file with such names.
+   /// </summary>
+   /// <remarks>
+   /// A copy of a file holds the names that any copy holds, as an <c>#if</c> can leave a name out of one project's
+   /// copy. A name in a generated document, or at a location that holds no identifier of the symbol's name, is left
+   /// out.
+   /// </remarks>
+   /// <exception cref="ToolException">The copies of a file differ in their text, or one copy compiles a name that another
+   /// copy keeps, as an <c>#if</c> can leave the hiding member out of one project.</exception>
+   private static async Task<Dictionary<DocumentId, KeptFile>> FindKeptNamesAsync(
+      Solution solution, ISymbol symbol, CancellationToken cancellationToken)
+   {
+      var kept = new Dictionary<DocumentId, KeptFile>();
+      var reported = new Dictionary<DocumentId, HashSet<TextSpan>>();
+      foreach (var location in await ReferenceSearch.FindHidingOnlyNamesAsync(symbol, solution, cancellationToken))
+      {
+         if (solution.GetDocument(location.SourceTree) is not { } document
+            || await document.GetSyntaxRootAsync(cancellationToken) is not { } root)
+            continue;
+
+         var token = root.FindToken(location.SourceSpan.Start, findInsideTrivia: true);
+         if (!IsName(token, location.SourceSpan, symbol))
+            continue;
+
+         if (!kept.TryGetValue(document.Id, out var file))
+         {
+            file = new KeptFile(GetCopies(solution, document), []);
+            var text = await document.GetTextAsync(cancellationToken);
+            foreach (var documentId in file.Documents)
+            {
+               if (!(await GetTextAsync(solution, documentId, cancellationToken)).ContentEquals(text))
+               {
+                  throw new ToolException(
+                     ErrorCodes.InternalError,
+                     $"The projects that compile {document.FilePath} hold different texts of it, so the rename of {symbol.ToDisplayString()} cannot keep the names of the members that hide it");
+               }
+
+               kept[documentId] = file;
+            }
+         }
+
+         if (!file.Names.Any(name => name.Span == token.Span))
+            file.Names.Add((token.Span, token.Text));
+         if (!reported.TryGetValue(document.Id, out var spans))
+            reported[document.Id] = spans = [];
+         spans.Add(token.Span);
+      }
+
+      foreach (var file in kept.Values.Distinct())
+      {
+         file.Names.Sort((first, second) => first.Span.Start.CompareTo(second.Span.Start));
+         foreach (var documentId in file.Documents)
+         {
+            var document = GetDocument(solution, documentId);
+            if (await document.GetSyntaxRootAsync(cancellationToken) is not { } root)
+               continue;
+
+            foreach (var (span, _) in file.Names)
+            {
+               if ((!reported.TryGetValue(documentId, out var spans) || !spans.Contains(span))
+                  && IsName(root.FindToken(span.Start, findInsideTrivia: true), span, symbol))
+               {
+                  var line = (await document.GetTextAsync(cancellationToken)).Lines.GetLinePosition(span.Start).Line + 1;
+                  throw new ToolException(
+                     ErrorCodes.NotSupported,
+                     $"Cannot rename {symbol.ToDisplayString()}: the name at line {line} of {document.FilePath ?? document.Name} names a member that only hides it in one project, and it names another member in project {document.Project.Name}, which compiles the same file. No single text of the file is right for both projects. Nothing was renamed.");
+               }
+            }
+         }
+      }
+
+      return kept;
+
+      static bool IsName(SyntaxToken token, TextSpan span, ISymbol symbol) =>
+         token.IsKind(SyntaxKind.IdentifierToken) && token.Span == span && token.ValueText == GetIdentifier(symbol);
+   }
+
+   /// <summary>
+   /// Returns the documents of every project that compiles the document's file, the document included.
+   /// </summary>
+   /// <remarks>
+   /// An additional document can share the file's path, as a project that lists a source file in AdditionalFiles does,
+   /// and is left out.
+   /// </remarks>
+   private static IReadOnlyList<DocumentId> GetCopies(Solution solution, Document document) =>
+      document.FilePath is { Length: > 0 } path
+         ? [.. solution.GetDocumentIdsWithFilePath(path).Where(documentId => solution.GetDocument(documentId) is not null)]
+         : [document.Id];
+
+   /// <summary>
+   /// Returns the symbol of <paramref name="marked"/> that <paramref name="symbol"/> of <paramref name="solution"/> is,
+   /// found by its documentation ID in the project that declares it.
+   /// </summary>
+   private static async Task<ISymbol> FindSameSymbolAsync(Solution marked, Solution solution, ISymbol symbol, CancellationToken cancellationToken)
+   {
+      var declaration = symbol.Locations.FirstOrDefault(location => location.IsInSource);
+      if (solution.GetDocument(declaration?.SourceTree) is not { } document
+         || DocumentationCommentId.CreateDeclarationId(symbol) is not { } id
+         || marked.GetProject(document.Project.Id) is not { } project
+         || await project.GetCompilationAsync(cancellationToken) is not { } compilation
+         || DocumentationCommentId.GetFirstSymbolForDeclarationId(id, compilation) is not { } same)
+      {
+         throw new InvalidOperationException($"The rename found no declaration of {symbol.ToDisplayString()} after it kept the names of the members that hide it");
+      }
+
+      return same;
+   }
+
+   /// <summary>
+   /// Returns the identifier that names the symbol in source: the interface member's name for an explicit
+   /// implementation, whose own name is qualified by the interface.
+   /// </summary>
+   private static string GetIdentifier(ISymbol symbol) => symbol switch
+   {
+      IMethodSymbol { ExplicitInterfaceImplementations: [var implemented, ..] } => implemented.Name,
+      IPropertySymbol { ExplicitInterfaceImplementations: [var implemented, ..] } => implemented.Name,
+      IEventSymbol { ExplicitInterfaceImplementations: [var implemented, ..] } => implemented.Name,
+      _ => symbol.Name,
+   };
+
+   private static async Task<SourceText> GetTextAsync(Solution solution, DocumentId documentId, CancellationToken cancellationToken) =>
+      await GetDocument(solution, documentId).GetTextAsync(cancellationToken);
+
+   private static Document GetDocument(Solution solution, DocumentId documentId) =>
+      solution.GetDocument(documentId) ?? throw new InvalidOperationException($"The solution holds no document {documentId}");
 
    private RenameFileChange CreateFileChange(
       Document document,

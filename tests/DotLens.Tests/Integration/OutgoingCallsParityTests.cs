@@ -4635,9 +4635,10 @@ public static class Uses
    };
 
    /// <summary>
-   /// The sites that find_references lists for each member of <see cref="BaseAndHidingSites"/>, as Roslyn's
-   /// find-references cascades to them: base calls in the hierarchy, calls on members that hide the member, and calls of
-   /// the interface member and its other implementations included.
+   /// The sites that find_references lists for each member of <see cref="BaseAndHidingSites"/>, as a rename of the
+   /// member changes them: base calls in the hierarchy, and calls of the interface member and its other implementations
+   /// included. HiddenNewSocket.Plug relates to the other members only by hiding, so its call at (38, 14) counts only
+   /// for itself, see ReferenceSearch.FindHidingOnlyMembersAsync.
    /// </summary>
    private static readonly Dictionary<string, (int Line, int Column)[]> ReferenceSites = new()
    {
@@ -4652,12 +4653,12 @@ public static class Uses
       ["BaseCallSpot.ToString"] = [(50, 46)],
       ["BaseCallNote.Tag"] = [(60, 41), (65, 121)],
       ["BaseCallLoudNote.Tag"] = [(60, 41), (65, 121)],
-      ["IHiddenPlug.Plug"] = [(37, 12), (38, 14), (39, 13), (59, 61)],
-      ["HiddenSocket.Plug"] = [(37, 12), (38, 14), (39, 13), (59, 61)],
+      ["IHiddenPlug.Plug"] = [(37, 12), (39, 13), (59, 61)],
+      ["HiddenSocket.Plug"] = [(37, 12), (39, 13), (59, 61)],
       ["HiddenNewSocket.Plug"] = [(38, 14)],
-      ["HiddenInheritedBase.Plug"] = [(37, 12), (38, 14), (39, 13), (59, 61)],
-      ["HiddenRelaySocket.Plug"] = [(37, 12), (38, 14), (39, 13), (59, 61)],
-      ["HiddenRelayPlug.Plug"] = [(37, 12), (38, 14), (39, 13), (59, 61)],
+      ["HiddenInheritedBase.Plug"] = [(37, 12), (39, 13), (59, 61)],
+      ["HiddenRelaySocket.Plug"] = [(37, 12), (39, 13), (59, 61)],
+      ["HiddenRelayPlug.Plug"] = [(37, 12), (39, 13), (59, 61)],
    };
 
    public static TheoryData<string> BaseAndHidingMembers => [.. BaseAndHidingSites.Keys];

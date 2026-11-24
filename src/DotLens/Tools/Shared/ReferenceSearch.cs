@@ -72,6 +72,12 @@ internal static class ReferenceSearch
             .Where(referenced => IsSameSymbol(referenced.Definition, copy)));
       }
 
+      if (filter.Scope == UseScope.References)
+      {
+         var hidingOnly = await FindHidingOnlyMembersAsync(filter.Symbol, referencedSymbols.Select(referenced => referenced.Definition), solution, cancellationToken);
+         referencedSymbols.RemoveAll(referenced => IsAmong(GetNamedMember(referenced.Definition), hidingOnly));
+      }
+
       var references = new List<SourceReference>();
       var indexers = new List<IPropertySymbol>();
       foreach (var referenced in referencedSymbols)
@@ -465,6 +471,181 @@ internal static class ReferenceSearch
    }
 
    /// <summary>
+   /// Returns the locations of the names that a rename of <paramref name="symbol"/> must leave alone: the declarations
+   /// and explicit uses of the members of <see cref="FindHidingOnlyMembersAsync"/>.
+   /// </summary>
+   /// <remarks>
+   /// An accessor's declaration names its keyword, not the member, so only the declarations of other members count.
+   /// Find-references cascades to a hiding member only through a virtual, abstract or override member, see
+   /// <see cref="FindHierarchyMembersAsync"/>, which an interface member reaches through its implementations. So a
+   /// symbol that is none of these and implements no interface member has no such names, and needs no find-references
+   /// search.
+   /// </remarks>
+   public static async Task<IReadOnlyList<Location>> FindHidingOnlyNamesAsync(ISymbol symbol, Solution solution, CancellationToken cancellationToken)
+   {
+      var member = GetNamedMember(symbol.OriginalDefinition);
+      if (!CanBeHidden(member)
+         || (member is { IsVirtual: false, IsAbstract: false, IsOverride: false, ContainingType.TypeKind: not TypeKind.Interface }
+            && !(await SymbolFinder.FindImplementedInterfaceMembersAsync(member, solution, cancellationToken: cancellationToken)).Any()))
+         return [];
+
+      var referencedSymbols = (await SymbolFinder.FindReferencesAsync(symbol, solution, cancellationToken)).ToList();
+      var hidingOnly = await FindHidingOnlyMembersAsync(symbol, referencedSymbols.Select(referenced => referenced.Definition), solution, cancellationToken);
+      var names = new List<Location>();
+      foreach (var referenced in referencedSymbols.Where(referenced => IsAmong(GetNamedMember(referenced.Definition), hidingOnly)))
+      {
+         if (IsSameSymbol(GetNamedMember(referenced.Definition), referenced.Definition))
+            names.AddRange(referenced.Definition.Locations.Where(location => location.IsInSource));
+
+         names.AddRange(referenced.Locations.Where(location => !location.IsImplicit && location.Location.IsInSource).Select(location => location.Location));
+      }
+
+      return names;
+   }
+
+   /// <summary>
+   /// Returns the members among <paramref name="definitions"/>, the symbols that find-references cascades to from
+   /// <paramref name="symbol"/>, that relate to it only by hiding, with the members related to those.
+   /// </summary>
+   /// <remarks>
+   /// When nothing overrides a virtual member, find-references also cascades to the members that hide it with new, see
+   /// <see cref="FindHierarchyMembersAsync"/>, and on from them to their overrides and interface members.
+   /// <para>
+   /// The searched member's family is the searched member and the definitions that override or implement a family
+   /// member, or that a family member overrides or implements. A definition outside the family hides when it is a class
+   /// member of the kind and name of a family member of a class that its class derives from, or the other way round.
+   /// The result holds those definitions and the definitions outside the family that relate to them in turn.
+   /// </para>
+   /// </remarks>
+   private static async Task<List<ISymbol>> FindHidingOnlyMembersAsync(
+      ISymbol symbol, IEnumerable<ISymbol> definitions, Solution solution, CancellationToken cancellationToken)
+   {
+      var searched = GetNamedMember(symbol.OriginalDefinition);
+      if (!CanBeHidden(searched))
+         return [];
+
+      var members = definitions.Select(definition => GetNamedMember(definition.OriginalDefinition)).ToList();
+      if (!HasHidingPair([searched, .. members]))
+         return [];
+
+      var outside = new List<ISymbol>();
+      foreach (var member in members)
+      {
+         if (!IsSameSymbol(member, searched) && !IsAmong(member, outside))
+            outside.Add(member);
+      }
+
+      var baseMembers = new Dictionary<ISymbol, List<ISymbol>>(SymbolEqualityComparer.Default);
+      var family = await TakeRelatedAsync([searched], outside, baseMembers, solution, cancellationToken);
+      List<ISymbol> hiding = [.. outside.Where(member => member is IMethodSymbol { MethodKind: MethodKind.Ordinary } or IPropertySymbol or IEventSymbol
+         && family.Any(relative => HidesOrIsHiddenBy(member, relative)))];
+      outside.RemoveAll(member => IsAmong(member, hiding));
+      return await TakeRelatedAsync(hiding, outside, baseMembers, solution, cancellationToken);
+
+      static bool HidesOrIsHiddenBy(ISymbol member, ISymbol relative) =>
+         member.ContainingType is { TypeKind: TypeKind.Class } memberType
+         && relative.ContainingType is { TypeKind: TypeKind.Class } relativeType
+         && member.Kind == relative.Kind
+         && member.Name == relative.Name
+         && (DerivesFrom(memberType, relativeType) || DerivesFrom(relativeType, memberType));
+   }
+
+   /// <summary>
+   /// Returns whether one of <paramref name="members"/> has the kind and name of another in a base class of its own
+   /// class, and does not override it, which any member that relates by hiding needs.
+   /// </summary>
+   /// <remarks>
+   /// It reads only the members and their base classes, so a search whose cascade holds no such pair skips the
+   /// searches of the family. Classes compare by documentation ID, as two projects can hold their own symbols of one
+   /// class.
+   /// </remarks>
+   private static bool HasHidingPair(IReadOnlyList<ISymbol> members)
+   {
+      var typeIds = new Dictionary<INamedTypeSymbol, string?>(SymbolEqualityComparer.Default);
+      var classMembers = members.Where(member => member.ContainingType is { TypeKind: TypeKind.Class }).ToList();
+      var byKey = classMembers.ToLookup(member => (GetTypeId(member.ContainingType), member.Kind, member.Name));
+      foreach (var member in classMembers)
+      {
+         for (var type = member.ContainingType.BaseType; type is not null; type = type.BaseType)
+         {
+            if (byKey[(GetTypeId(type), member.Kind, member.Name)].Any(baseMember => !OverridesMember(member, baseMember)))
+               return true;
+         }
+      }
+
+      return false;
+
+      string? GetTypeId(INamedTypeSymbol type)
+      {
+         var definition = type.OriginalDefinition;
+         if (!typeIds.TryGetValue(definition, out var id))
+            typeIds[definition] = id = definition.GetDocumentationCommentId();
+
+         return id;
+      }
+   }
+
+   /// <summary>
+   /// Returns <paramref name="seeds"/> with the members of <paramref name="candidates"/> that override or implement them,
+   /// or that they override or implement, transitively. It removes the members it returns from <paramref name="candidates"/>.
+   /// </summary>
+   private static async Task<List<ISymbol>> TakeRelatedAsync(
+      List<ISymbol> seeds, List<ISymbol> candidates, Dictionary<ISymbol, List<ISymbol>> baseMembers, Solution solution, CancellationToken cancellationToken)
+   {
+      var related = new List<ISymbol>(seeds);
+      for (var index = 0; index < related.Count; index++)
+      {
+         var member = related[index];
+         var memberBases = await GetBaseMembersAsync(member, baseMembers, solution, cancellationToken);
+         foreach (var candidate in candidates.ToList())
+         {
+            if (OverridesMember(candidate, member)
+               || OverridesMember(member, candidate)
+               || IsAmong(candidate, memberBases)
+               || IsAmong(member, await GetBaseMembersAsync(candidate, baseMembers, solution, cancellationToken)))
+            {
+               related.Add(candidate);
+               candidates.Remove(candidate);
+            }
+         }
+      }
+
+      return related;
+   }
+
+   /// <summary>
+   /// Returns whether the symbol is a method, property or event that find-references can cascade from to the members
+   /// that hide another member, see <see cref="FindHidingOnlyMembersAsync"/>.
+   /// </summary>
+   private static bool CanBeHidden(ISymbol symbol) =>
+      symbol is IMethodSymbol { MethodKind: MethodKind.Ordinary or MethodKind.ExplicitInterfaceImplementation } or IPropertySymbol or IEventSymbol;
+
+   private static bool IsAmong(ISymbol symbol, IEnumerable<ISymbol> symbols) => symbols.Any(known => IsSameSymbol(known, symbol));
+
+   /// <summary>
+   /// Returns the property or event of an accessor, or the symbol itself for any other symbol.
+   /// </summary>
+   private static ISymbol GetNamedMember(ISymbol symbol) =>
+      symbol is IMethodSymbol
+      {
+         MethodKind: MethodKind.PropertyGet or MethodKind.PropertySet or MethodKind.EventAdd or MethodKind.EventRemove or MethodKind.EventRaise,
+         AssociatedSymbol: { } owner,
+      }
+         ? owner
+         : symbol;
+
+   private static bool DerivesFrom(INamedTypeSymbol type, INamedTypeSymbol baseType)
+   {
+      for (var current = type.BaseType; current is not null; current = current.BaseType)
+      {
+         if (IsSameSymbol(current, baseType))
+            return true;
+      }
+
+      return false;
+   }
+
+   /// <summary>
    /// Returns whether <paramref name="member"/> overrides <paramref name="baseMember"/>, directly or through the members
    /// it overrides in turn, see <see cref="IsSameSymbol"/>.
    /// </summary>
@@ -524,11 +705,15 @@ internal static class ReferenceSearch
    }
 
    /// <summary>
-   /// The explicit uses that a search keeps among those that find-references cascades to.
+   /// The uses that a search keeps among those that find-references cascades to.
    /// </summary>
    private enum UseScope
    {
-      /// <summary>Every such use, as find_references and analyze_change_impact list the code that a change touches.</summary>
+      /// <summary>
+      /// The uses that a rename of the searched member changes, as find_references and analyze_change_impact list the
+      /// code that a change touches. The uses of members that relate to the searched member only by hiding do not count,
+      /// see <see cref="FindHidingOnlyMembersAsync"/>.
+      /// </summary>
       References,
 
       /// <summary>
@@ -547,8 +732,9 @@ internal static class ReferenceSearch
    /// receiver's type that dispatches the member to the searched member's hierarchy. That value is an instance of the
    /// searched member's type or of a class derived from it, or for an interface member, of a type that implements the
    /// interface. Other implementations do not count, so a foreach over a framework collection is no call to a user's
-   /// Dispose. Explicit uses outside the rule stay as find-references cascades them, except, for
-   /// <see cref="UseScope.Calls"/>, those through base and those of a hiding member.
+   /// Dispose. Explicit uses outside the rule stay as find-references cascades them, except those through base and
+   /// those of a hiding member for <see cref="UseScope.Calls"/>, and those that <see cref="UseScope.References"/> leaves
+   /// out.
    /// </remarks>
    private sealed class DispatchFilter(ISymbol symbol, Solution solution, DispatchRule rule, UseScope scope)
    {
@@ -559,6 +745,8 @@ internal static class ReferenceSearch
       private List<(ISymbol Copy, IImmutableSet<Document> Documents)>? _baseCopies;
 
       public ISymbol Symbol => symbol;
+
+      public UseScope Scope => scope;
 
       /// <summary>
       /// The member that the calls are compared with: the searched symbol's implementation method, see
@@ -631,7 +819,8 @@ internal static class ReferenceSearch
       /// use through <c>base</c> reaches only the member it names, see <see cref="IsThroughBaseAsync"/>. A use of a
       /// member that only hides the searched member, or that the searched member only hides, reaches neither, see
       /// <see cref="IsRelatedOnlyByHidingAsync"/>. Both rules apply to <see cref="UseScope.Calls"/> only, as a rename
-      /// through Roslyn changes those uses too. A use with no call or member access, such as a cref, has no receiver.
+      /// changes the uses through base, and a rename through the interface member that a hiding member implements changes
+      /// the hiding member's uses too. A use with no call or member access, such as a cref, has no receiver.
       /// Under <see cref="DispatchRule.Implicit"/>, the receiver decides only when every type that runs the searched
       /// member is a ref struct, see <see cref="CanHoldRefStruct"/>. A use of a property counts against the property of
       /// a searched set or init accessor, as find-references cascades from the accessor to the property.
@@ -713,17 +902,6 @@ internal static class ReferenceSearch
          }
 
          return true;
-
-         static bool DerivesFrom(INamedTypeSymbol type, INamedTypeSymbol baseType)
-         {
-            for (var current = type.BaseType; current is not null; current = current.BaseType)
-            {
-               if (IsSameSymbol(current, baseType))
-                  return true;
-            }
-
-            return false;
-         }
 
          static bool HidesBaseMember(ISymbol member, INamedTypeSymbol memberType)
          {
