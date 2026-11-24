@@ -361,6 +361,18 @@ public class MultiTargetFixtureTests : IClassFixture<MultiTargetFixtureWorkspace
    }
 
    [Fact]
+   public async Task GetAttributes_PlainNameOfMultiTargetProject_MatchesEveryFramework()
+   {
+      var tool = new GetAttributesTool(_fixture.Workspace);
+
+      var named = await tool.GetAttributesAsync("Obsolete", scope: new ProjectScope { Name = PlainName }, cancellationToken: CT);
+      var unnamed = await tool.GetAttributesAsync("Obsolete", cancellationToken: CT);
+
+      Assert.Equal([("Legacy", "FrameworkSpecific.cs", 8)], ByPosition(named.Data));
+      Assert.Equal(Json(unnamed), Json(named));
+   }
+
+   [Fact]
    public async Task GetDiagnostics_MultiTarget_WholeSolution_ListsEachDiagnosticOnce()
    {
       var tool = new GetDiagnosticsTool(_fixture.Workspace);

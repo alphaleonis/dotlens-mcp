@@ -54,27 +54,19 @@ public class GetAttributesTool
       // Default to solution scope
       scope ??= new SolutionScope();
 
+      // ProjectFilter.Select reads an empty name as every project, which a project scope does not ask for.
+      if (scope is ProjectScope { Name: "" or null })
+      {
+         throw new ToolException(
+            ErrorCodes.InvalidParameter,
+            "The project scope's name is required",
+            $"Name a project, or use a solution scope. Available projects: {string.Join(", ", solution.Projects.Select(p => p.Name))}");
+      }
+
       var results = new List<SymbolResponse>();
       // A project loaded once per target framework declares each symbol once per framework.
       var listed = new HashSet<ISymbol>(ReferenceSearch.DeclarationComparer.Instance);
-      var projects = solution.Projects.ToList();
-
-      // Apply project scope filter
-      if (scope is ProjectScope projectScope)
-      {
-         var matchingProjects = projects.Where(p =>
-            p.Name.Equals(projectScope.Name, StringComparison.OrdinalIgnoreCase)).ToList();
-
-         if (matchingProjects.Count == 0)
-         {
-            throw new ToolException(
-               ErrorCodes.InvalidParameter,
-               $"Project not found: {projectScope.Name}",
-               $"Available projects: {string.Join(", ", solution.Projects.Select(p => p.Name))}");
-         }
-
-         projects = matchingProjects;
-      }
+      var projects = ProjectFilter.Select(solution, (scope as ProjectScope)?.Name);
 
       foreach (var project in projects)
       {

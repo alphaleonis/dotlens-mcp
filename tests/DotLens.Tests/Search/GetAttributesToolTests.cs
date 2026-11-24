@@ -203,13 +203,23 @@ public class GetAttributesToolTests : TestFixtureTestBase
    }
 
    [Fact]
-   public async Task GetAttributes_WithNonExistentProject_ThrowsToolException()
+   public async Task GetAttributes_ProjectScopeWithEmptyName_ThrowsInvalidParameter()
    {
-      await AssertThrowsToolExceptionAsync(
-         () => _tool.GetAttributesAsync(
-            "Service",
-            scope: new ProjectScope { Name = "NonExistentProject" },
-            cancellationToken: CT));
+      var ex = await AssertThrowsToolExceptionAsync(
+         () => _tool.GetAttributesAsync("Service", scope: new ProjectScope { Name = "" }, cancellationToken: CT),
+         ErrorCodes.InvalidParameter);
+
+      Assert.Equal(
+         ("The project scope's name is required", $"Name a project, or use a solution scope. Available projects: {string.Join(", ", Workspace.EnsureSolutionLoaded().Projects.Select(p => p.Name))}"),
+         (ex.Message, ex.Hint));
+   }
+
+   [Fact]
+   public async Task GetAttributes_UnknownProject_ThrowsProjectNotFound()
+   {
+      await AssertProjectNotFoundAsync(
+         () => _tool.GetAttributesAsync("Service", scope: new ProjectScope { Name = "NoSuchProject" }, cancellationToken: CT),
+         "NoSuchProject");
    }
 
    #endregion
