@@ -267,4 +267,25 @@ public class FindReferencesToolTests : TestFixtureTestBase
       Assert.Single(refArgRefs);
       Assert.Equal(ReferenceKind.Write, refArgRefs[0].Kind);
    }
+
+   /// <summary>
+   /// Point.ToString overrides object.ToString through ValueType.ToString, both from metadata. Of the fixture's ToString
+   /// calls, only m.ToString() binds to one of those members. The others bind to Int32.ToString, Uri.ToString,
+   /// StringBuilder.ToString and the ToString of records, which link to Point.ToString only through object.ToString.
+   /// </summary>
+   [Fact]
+   public async Task FindReferences_SiblingThroughMetadataMember_ListsOnlyTheCallOfTheMetadataMember()
+   {
+      var lookup = new LookupByPosition { FilePath = GetAbsolutePath(Path.Combine("CoreTestProject", "Types", "StructsRecordsEnums.cs")), Line = 23, Column = 36 };
+
+      var result = await _tool.FindReferencesAsync(lookup, cancellationToken: CT);
+
+      var data = GetTypedData<FindReferencesResponse>(result);
+      Assert.Equal("ToString", data.Symbol.Name);
+      Assert.Equivalent(
+         new[] { ("CoreTestProject/Types/MethodKinds.cs", 31, 16) },
+         (data.References ?? throw new InvalidOperationException("Compact verbosity lists references")).Select(r => (r.FilePath, r.Line, r.Column)),
+         strict: true);
+      Assert.Equal(1, data.TotalReferences);
+   }
 }

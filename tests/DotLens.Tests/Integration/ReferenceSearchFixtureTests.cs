@@ -19,6 +19,7 @@ public class ReferenceSearchFixtureTests : IClassFixture<ReferenceSearchFixtureW
    private const string RefAndAttributeWrites = "RefAndAttributeWrites.cs";
    private const string InitializerUses = "InitializerUses.cs";
    private const string DispatchedBaseEvents = "DispatchedBaseEvents.cs";
+   private const string SiblingThroughMetadataCalls = "SiblingThroughMetadataCalls.cs";
 
    private readonly ReferenceSearchFixtureWorkspace _fixture;
 
@@ -326,6 +327,61 @@ public class ReferenceSearchFixtureTests : IClassFixture<ReferenceSearchFixtureW
          (DispatchedBaseEvents, 24, 87, ReferenceKind.Write),
          (DispatchedBaseEvents, 26, 93, ReferenceKind.Write),
          (DispatchedBaseEvents, 28, 89, ReferenceKind.Write));
+   }
+
+   /// <summary>
+   /// The sites in SiblingThroughMetadataCalls.cs that a rename of each member changes, each as line and column. A call
+   /// of a member that links to the searched member only through a member from metadata is absent, as tag.ToString()
+   /// links through object.ToString and lease.Dispose() through IDisposable.Dispose. The call of object.ToString itself
+   /// stays.
+   /// </summary>
+   private static readonly Dictionary<string, (int Line, int Column)[]> SiblingThroughMetadataSites = new()
+   {
+      ["SiblingLabel.ToString"] = [(41, 13), (41, 68)],
+      ["SiblingDerived.ToString"] = [(41, 68), (44, 14), (44, 35), (44, 53)],
+      ["SiblingHandle.Dispose"] = [(48, 14)],
+   };
+
+   public static TheoryData<string> SiblingThroughMetadataMembers => [.. SiblingThroughMetadataSites.Keys];
+
+   [Theory]
+   [MemberData(nameof(SiblingThroughMetadataMembers))]
+   public async Task FindReferences_SiblingThroughMetadataMember_ListsOnlyTheSitesThatARenameChanges(string member)
+   {
+      var result = await new FindReferencesTool(_fixture.Workspace, new SymbolLookupService(_fixture.Workspace))
+         .FindReferencesAsync(new LookupByName { Name = member }, cancellationToken: CT);
+
+      var references = result.Data.References ?? throw new InvalidOperationException("Compact verbosity lists references");
+      Assert.Equivalent(
+         SiblingThroughMetadataSites[member].Select(site => (SiblingThroughMetadataCalls, site.Line, site.Column)),
+         references.Select(r => (r.FilePath, r.Line, r.Column)),
+         strict: true);
+      Assert.Equal(SiblingThroughMetadataSites[member].Length, result.Data.TotalReferences);
+   }
+
+   [Theory]
+   [MemberData(nameof(SiblingThroughMetadataMembers))]
+   public async Task AnalyzeChangeImpact_SiblingThroughMetadataMember_ReportsTheSitesOfFindReferences(string member)
+   {
+      var result = await new AnalyzeChangeImpactTool(_fixture.Workspace, new SymbolLookupService(_fixture.Workspace))
+         .AnalyzeChangeImpactAsync(new LookupByName { Name = member }, ChangeType.Rename, "Renamed", cancellationToken: CT);
+
+      Assert.Equal(SiblingThroughMetadataSites[member].Length, result.Data.ReferenceCount);
+      Assert.Equivalent(
+         SiblingThroughMetadataSites[member].Select(site => (SiblingThroughMetadataCalls, site.Line, site.Column, false)),
+         (result.Data.ImpactedLocations ?? throw new InvalidOperationException("Compact verbosity lists locations"))
+            .Select(l => (l.FilePath, l.Line, l.Column, l.IsDefinition)),
+         strict: true);
+   }
+
+   [Theory]
+   [MemberData(nameof(SiblingThroughMetadataMembers))]
+   public async Task AnalyzeMethod_SiblingThroughMetadataMember_CountsTheSitesOfFindReferences(string member)
+   {
+      var result = await new AnalyzeMethodTool(_fixture.Workspace, new SymbolLookupService(_fixture.Workspace))
+         .AnalyzeMethodAsync(new LookupByName { Name = member }, cancellationToken: CT);
+
+      Assert.Equal(SiblingThroughMetadataSites[member].Length, result.Data.CallerCount);
    }
 
    // The workspace gives a generated document a path under the target's intermediate directory.

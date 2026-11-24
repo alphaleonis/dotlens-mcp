@@ -84,8 +84,13 @@ internal static class ReferenceSearch
 
       if (filter.Scope == UseScope.References)
       {
-         var hidingOnly = await FindHidingOnlyMembersAsync(filter.Symbol, referencedSymbols.Select(referenced => referenced.Definition), solution, cancellationToken);
-         referencedSymbols.RemoveAll(referenced => IsAmong(GetNamedMember(referenced.Definition), hidingOnly));
+         var cascaded = referencedSymbols.Select(referenced => referenced.Definition).ToList();
+         List<ISymbol> unrenamed =
+         [
+            .. await FindHidingOnlyMembersAsync(filter.Symbol, cascaded, solution, cancellationToken),
+            .. await FindLinkedThroughMetadataAsync(filter.Symbol, cascaded, solution, cancellationToken),
+         ];
+         referencedSymbols.RemoveAll(referenced => IsAmong(GetNamedMember(referenced.Definition), unrenamed));
       }
 
       var references = new List<SourceReference>();
@@ -218,8 +223,6 @@ internal static class ReferenceSearch
       // documentation ID, as in projects with one assembly name, stay apart.
       var seen = new HashSet<ISymbol>(DeclarationComparer.Instance);
       return [.. reached.Where(IsInSource).Where(seen.Add)];
-
-      static bool IsInSource(ISymbol symbol) => symbol.Locations.Any(location => location.IsInSource);
    }
 
    /// <summary>
@@ -665,6 +668,191 @@ internal static class ReferenceSearch
    }
 
    /// <summary>
+   /// Returns the definitions that find-references cascades to from <paramref name="symbol"/> only through a member from
+   /// metadata, as from an override of object.ToString to the other overrides of object.ToString. A rename of the
+   /// searched member does not reach them, as it cannot rename the member from metadata.
+   /// </summary>
+   /// <remarks>
+   /// The links start at the searched member. From each linked member, they continue to the members that it overrides
+   /// or implements, transitively. They continue to the members that override or implement a linked member only from the
+   /// searched member or from a member in source. So a member from metadata that the searched member overrides stays
+   /// linked, and the calls bound to it stay.
+   /// <para>
+   /// The result holds the definitions outside the links that are from metadata or that override or implement a member
+   /// from metadata, and the definitions that relate to them in turn. Other definitions outside the links stay.
+   /// </para>
+   /// </remarks>
+   private static async Task<List<ISymbol>> FindLinkedThroughMetadataAsync(
+      ISymbol symbol, IReadOnlyList<ISymbol> definitions, Solution solution, CancellationToken cancellationToken)
+   {
+      List<ISymbol> searched = [.. WithExtensionBlockMember(symbol).Select(member => GetNamedMember(member.OriginalDefinition))];
+      if (!searched.Any(IsMethodPropertyOrEvent))
+         return [];
+
+      var outside = new List<ISymbol>();
+      var byId = new Dictionary<string, List<ISymbol>>(StringComparer.Ordinal);
+      foreach (var definition in definitions.Select(definition => GetNamedMember(definition.OriginalDefinition)))
+      {
+         if (!IsMethodPropertyOrEvent(definition) || IsAmong(definition, searched))
+            continue;
+
+         // IsSameSymbol matches only symbols with one documentation ID, so each is compared within its ID's group.
+         var id = definition.GetDocumentationCommentId() ?? "";
+         if (!byId.TryGetValue(id, out var sameId))
+            byId[id] = sameId = [];
+
+         if (!IsAmong(definition, sameId))
+         {
+            sameId.Add(definition);
+            outside.Add(definition);
+         }
+      }
+
+      // A link through metadata passes a member from metadata, which the cascade lists among its definitions.
+      if (outside.All(IsInSource))
+         return [];
+
+      var baseMembers = new Dictionary<ISymbol, List<ISymbol>>(SymbolEqualityComparer.Default);
+      var implementers = new Dictionary<string, List<INamedTypeSymbol>?>(StringComparer.Ordinal);
+      var linked = new List<ISymbol>(searched);
+      for (var index = 0; index < linked.Count; index++)
+      {
+         var member = linked[index];
+         var continuesDown = index < searched.Count || IsInSource(member);
+         var memberBases = await GetBaseMembersAsync(member, baseMembers, solution, cancellationToken);
+         foreach (var candidate in outside.ToList())
+         {
+            if (IsAmong(candidate, memberBases) || (continuesDown && await IsBelowAsync(candidate, member)))
+            {
+               linked.Add(candidate);
+               outside.Remove(candidate);
+            }
+         }
+      }
+
+      var throughMetadata = outside.Where(member => !IsInSource(member)).ToList();
+      var undecided = outside.Where(IsInSource).ToList();
+      for (var grew = true; grew;)
+      {
+         grew = false;
+         foreach (var candidate in undecided.ToList())
+         {
+            if (await IsAboveThroughMetadataAsync(candidate) || await IsBelowThroughMetadataAsync(candidate))
+            {
+               throughMetadata.Add(candidate);
+               undecided.Remove(candidate);
+               grew = true;
+            }
+         }
+      }
+
+      return throughMetadata;
+
+      // The override chain decides most candidates without a search of the solution.
+      async Task<bool> IsAboveThroughMetadataAsync(ISymbol candidate)
+      {
+         for (var current = GetOverriddenMember(candidate); current is not null; current = GetOverriddenMember(current))
+         {
+            if (!IsInSource(current) || IsAmong(current, throughMetadata))
+               return true;
+         }
+
+         return (await GetBaseMembersAsync(candidate, baseMembers, solution, cancellationToken))
+            .Any(baseMember => !IsInSource(baseMember) || IsAmong(baseMember, throughMetadata));
+      }
+
+      async Task<bool> IsBelowThroughMetadataAsync(ISymbol candidate)
+      {
+         foreach (var member in throughMetadata.ToList())
+         {
+            if (await IsBelowAsync(member, candidate))
+               return true;
+         }
+
+         return false;
+      }
+
+      // Returns whether candidate overrides or implements member, transitively.
+      async Task<bool> IsBelowAsync(ISymbol candidate, ISymbol member)
+      {
+         if (member.ContainingType is not { TypeKind: TypeKind.Interface } memberInterface)
+            return CanBeOverridden(member) && OverridesMember(candidate, member);
+
+         return candidate.ContainingType is { } candidateType
+            && await CanImplementAsync(candidateType, memberInterface)
+            && IsAmong(member, await GetBaseMembersAsync(candidate, baseMembers, solution, cancellationToken));
+      }
+
+      // A member of a type implements a member of an interface only if the type, or a type derived from it, implements
+      // the interface. A member from metadata implements a member in source only through a derived type in source.
+      async Task<bool> CanImplementAsync(INamedTypeSymbol type, INamedTypeSymbol @interface)
+      {
+         if (type.AllInterfaces.Any(known => IsSameSymbol(known, @interface)))
+            return true;
+
+         // Types that implement another copy of a linked interface implement only that copy, so each copy is searched.
+         var definition = @interface.OriginalDefinition;
+         if (definition.GetDocumentationCommentId() is not { } id)
+            return true;
+
+         if (!implementers.TryGetValue(id, out var types))
+         {
+            types = null;
+            if (await FindDeclarationCopiesAsync(definition, solution, cancellationToken) is { } copies)
+            {
+               types = [];
+               foreach (var copy in copies.OfType<INamedTypeSymbol>())
+                  types.AddRange(await SymbolFinder.FindImplementationsAsync(copy, solution, transitive: true, cancellationToken: cancellationToken));
+            }
+
+            implementers[id] = types;
+         }
+
+         return types is null || types.Any(implementer => DerivesFrom(implementer, type));
+      }
+
+      static bool CanBeOverridden(ISymbol member) =>
+         member.ContainingType is { IsSealed: false }
+         && member is { IsVirtual: true } or { IsAbstract: true } or { IsOverride: true, IsSealed: false };
+
+      static bool IsMethodPropertyOrEvent(ISymbol member) => member is IMethodSymbol or IPropertySymbol or IEventSymbol;
+   }
+
+   /// <summary>
+   /// Returns the symbol from source and its copies in the other projects that compile a file that declares it, as for
+   /// each target framework.
+   /// </summary>
+   /// <returns>The copies, the symbol first, or null when the symbol has no documentation ID or a project that compiles
+   /// the file holds no copy that <see cref="HaveSameDeclaration"/> matches.</returns>
+   private static async Task<List<ISymbol>?> FindDeclarationCopiesAsync(ISymbol symbol, Solution solution, CancellationToken cancellationToken)
+   {
+      if (symbol.GetDocumentationCommentId() is not { } id)
+         return null;
+
+      var copies = new List<ISymbol> { symbol };
+      var projectIds = symbol.Locations
+         .Select(location => location.SourceTree?.FilePath)
+         .OfType<string>()
+         .Where(filePath => filePath.Length > 0)
+         .SelectMany(filePath => solution.GetDocumentIdsWithFilePath(filePath))
+         .Select(documentId => documentId.ProjectId)
+         .Distinct();
+      foreach (var projectId in projectIds)
+      {
+         if (solution.GetProject(projectId) is not { } project
+            || await project.GetCompilationAsync(cancellationToken) is not { } compilation
+            || DocumentationCommentId.GetFirstSymbolForDeclarationId(id, compilation) is not { } copy
+            || !HaveSameDeclaration(copy, symbol))
+            return null;
+
+         if (!copies.Any(known => SymbolEqualityComparer.Default.Equals(known, copy)))
+            copies.Add(copy);
+      }
+
+      return copies;
+   }
+
+   /// <summary>
    /// Returns whether the symbol is a method, property or event that find-references can cascade from to the members
    /// that hide another member, see <see cref="FindHidingOnlyMembersAsync"/>.
    /// </summary>
@@ -672,6 +860,8 @@ internal static class ReferenceSearch
       symbol is IMethodSymbol { MethodKind: MethodKind.Ordinary or MethodKind.ExplicitInterfaceImplementation } or IPropertySymbol or IEventSymbol;
 
    private static bool IsAmong(ISymbol symbol, IEnumerable<ISymbol> symbols) => symbols.Any(known => IsSameSymbol(known, symbol));
+
+   private static bool IsInSource(ISymbol symbol) => symbol.Locations.Any(location => location.IsInSource);
 
    /// <summary>
    /// Returns the property or event of an accessor or a backing field, or the symbol itself for any other symbol.
@@ -765,7 +955,8 @@ internal static class ReferenceSearch
       /// <summary>
       /// The uses that a rename of the searched member changes, as find_references and analyze_change_impact list the
       /// code that a change touches. The uses of members that relate to the searched member only by hiding do not count,
-      /// see <see cref="FindHidingOnlyMembersAsync"/>.
+      /// see <see cref="FindHidingOnlyMembersAsync"/>, nor do those of members that link to it only through a member from
+      /// metadata, see <see cref="FindLinkedThroughMetadataAsync"/>.
       /// </summary>
       References,
 

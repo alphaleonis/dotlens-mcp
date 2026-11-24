@@ -4652,9 +4652,10 @@ public static class Uses
 
    /// <summary>
    /// The sites in the base-access and hidden-interface fixtures where find_callers lists each member, each as the
-   /// calling member, the line and the column. A use through base counts only for the member it
-   /// binds to. A call on a member that hides an implementation counts for neither the hidden member nor its interface
-   /// member, unless an override of the hiding member implements the interface member again.
+   /// calling member, the line and the column. A use through base counts only for the member it binds to. A call on a
+   /// member that hides an implementation counts for neither the hidden member nor its interface member, unless an
+   /// override of the hiding member implements the interface member again. BaseCallSpot.ToString also has the call of
+   /// object.ToString in SiblingThroughMetadataCalls.cs, as its object can be a boxed BaseCallSpot.
    /// </summary>
    private static readonly Dictionary<string, (string Caller, int Line, int Column)[]> BaseAndHidingSites = new()
    {
@@ -4666,7 +4667,7 @@ public static class Uses
       ["BaseCallAnimal.this[]"] = [("BaseCallBird.this[]", 32, 18), ("BaseCallBird.this[]", 33, 18), ("BaseCallUses.Run", 65, 110)],
       ["BaseCallBird.this[]"] = [("BaseCallUses.Run", 65, 110)],
       ["BaseCallAnimal.Moved"] = [("BaseCallAnimal.Raise", 17, 27), ("BaseCallBird.Moved", 38, 19), ("BaseCallBird.Moved", 39, 22)],
-      ["BaseCallSpot.ToString"] = [],
+      ["BaseCallSpot.ToString"] = [("SiblingThroughMetadataUses.Describe", 41, 68)],
       ["BaseCallNote.Tag"] = [("BaseCallLoudNote.Tag", 60, 41), ("BaseCallUses.Run", 65, 121)],
       ["BaseCallLoudNote.Tag"] = [("BaseCallUses.Run", 65, 121)],
       ["IHiddenPlug.Plug"] = [("HiddenUses.Run", 37, 12), ("HiddenUses.Run", 39, 13), ("HiddenRelayUses.Run", 59, 61)],
@@ -4693,7 +4694,7 @@ public static class Uses
       ["BaseCallAnimal.this[]"] = [(32, 18), (33, 18), (65, 110)],
       ["BaseCallBird.this[]"] = [(32, 18), (33, 18), (65, 110)],
       ["BaseCallAnimal.Moved"] = [(17, 27), (38, 19), (39, 22)],
-      ["BaseCallSpot.ToString"] = [(50, 46)],
+      ["BaseCallSpot.ToString"] = [(50, 46), (41, 68)],
       ["BaseCallNote.Tag"] = [(60, 41), (65, 121)],
       ["BaseCallLoudNote.Tag"] = [(60, 41), (65, 121)],
       ["IHiddenPlug.Plug"] = [(37, 12), (39, 13), (59, 61)],
@@ -4785,6 +4786,298 @@ public static class U
       }
 
       Assert.Equivalent(new[] { ("A.M", 9, 28), ("H.N", 17, 50) }, uses, strict: true);
+   }
+
+   /// <summary>
+   /// Handle.Dispose and Lease.Dispose implement IDisposable.Dispose, as MemoryStream's Dispose does in metadata.
+   /// Pool.Dispose overrides PoolBase.Dispose and implements IDisposable.Dispose, so PoolBase.Dispose keeps the explicit
+   /// call of IDisposable.Dispose whatever its receiver. The using is no use of a base member of PoolBase.Dispose. The
+   /// calls sit in an adhoc project, as each implementation of IDisposable.Dispose in the fixture project would list them.
+   /// </summary>
+   [Fact]
+   public async Task FindReferences_SiblingThroughMetadataMember_KeepsTheCallsOfTheInterfaceMember()
+   {
+      var code = """
+using System;
+using System.IO;
+public sealed class Handle : IDisposable
+{
+    public void Dispose() { }
+}
+public sealed class Lease : IDisposable
+{
+    public void Dispose() { }
+}
+public class PoolBase
+{
+    public virtual void Dispose() { }
+}
+public sealed class Pool : PoolBase, IDisposable
+{
+    public override void Dispose() { }
+}
+public static class U
+{
+    public static void Release(Handle handle, Lease lease, Pool pool, IDisposable resource)
+    {
+        handle.Dispose();
+        lease.Dispose();
+        pool.Dispose();
+        new MemoryStream().Dispose();
+        ((IDisposable)handle).Dispose();
+        using (resource) { }
+    }
+}
+""";
+      using var workspace = new AdhocWorkspace();
+      var (solution, projectId) = AddProject(workspace.CurrentSolution, "Siblings", "Siblings", [], [("Siblings.cs", code)]);
+      var compilation = await (solution.GetProject(projectId) ?? throw new InvalidOperationException("The solution holds the project")).GetCompilationAsync(CT)
+         ?? throw new InvalidOperationException("The project compiles");
+      var uses = new List<(string Member, int Line, int Column)>();
+      foreach (var type in new[] { "Handle", "PoolBase" })
+      {
+         var member = Assert.Single(compilation.GetTypeByMetadataName(type)?.GetMembers("Dispose") ?? []);
+         uses.AddRange((await ReferenceSearch.FindReferencesAsync(member, solution, CT))
+            .Select(reference => (type, Line(reference.Location), Column(reference.Location))));
+      }
+
+      Assert.Equivalent(
+         new[] { ("Handle", 23, 16), ("Handle", 27, 31), ("Handle", 28, 9), ("PoolBase", 25, 14), ("PoolBase", 27, 31) },
+         uses,
+         strict: true);
+   }
+
+   /// <summary>
+   /// Each source interface member is implemented by a member from metadata through a source class that derives from
+   /// the metadata class: List&lt;T&gt;.Clear, Queue&lt;T&gt;.Clear for a generic interface, Dictionary&lt;TKey, TValue&gt;.Count and
+   /// Progress&lt;T&gt;.ProgressChanged. HashSet&lt;T&gt;.Clear and Queue&lt;T&gt;.Count link only through members from
+   /// metadata that List&lt;T&gt;.Clear and Dictionary&lt;TKey, TValue&gt;.Count implement.
+   /// </summary>
+   [Fact]
+   public async Task FindReferencesAndFindCallers_SiblingThroughMetadataMember_KeepTheUsesOfAMetadataImplementationOfASourceInterface()
+   {
+      var code = """
+using System;
+using System.Collections.Generic;
+public interface IClear { void Clear(); }
+public interface IBag<T> { void Clear(); }
+public interface IMyCount { int Count { get; } }
+public interface IReport { event EventHandler<int>? ProgressChanged; }
+public sealed class C : List<int>, IClear { }
+public sealed class S : IClear { public void Clear() { } }
+public sealed class E : IClear { void IClear.Clear() { } }
+public sealed class Q : Queue<int>, IBag<int> { }
+public sealed class K : Dictionary<int, int>, IMyCount { }
+public sealed class P : Progress<int>, IReport { }
+public static class U
+{
+    public static int Run(C c, List<int> l, IClear m, S s, ICollection<int> coll, HashSet<int> h, IBag<int> b, Q q, K k, IMyCount n, Queue<int> other, P p, IReport r, EventHandler<int> e)
+    {
+        c.Clear();
+        l.Clear();
+        m.Clear();
+        s.Clear();
+        coll.Clear();
+        h.Clear();
+        q.Clear();
+        b.Clear();
+        p.ProgressChanged += e;
+        r.ProgressChanged += e;
+        return k.Count + n.Count + other.Count;
+    }
+}
+""";
+      (int Line, int Column)[] clears = [(17, 11), (18, 11), (19, 11), (20, 11), (21, 14)];
+      var expected = new Dictionary<string, (int Line, int Column)[]>
+      {
+         ["IClear.Clear"] = clears,
+         ["S.Clear"] = clears,
+         ["E.IClear.Clear"] = clears,
+         ["IBag`1.Clear"] = [(23, 11), (24, 11)],
+         ["IMyCount.Count"] = [(27, 18), (27, 28)],
+         ["IReport.ProgressChanged"] = [(25, 11), (26, 11)],
+      };
+      // The sites that find_references lists and find_callers does not: calls whose receiver cannot hold an instance
+      // that runs the member, such as l.Clear() for S.Clear, and coll.Clear(), as find_callers does not follow from
+      // IClear.Clear to the ICollection<T>.Clear that List<T>.Clear also implements.
+      var referencesOnly = new Dictionary<string, (int Line, int Column)[]>
+      {
+         ["IClear.Clear"] = [(21, 14)],
+         ["S.Clear"] = [(17, 11), (18, 11), (21, 14)],
+         ["E.IClear.Clear"] = [(17, 11), (18, 11), (20, 11), (21, 14)],
+      };
+      using var workspace = new AdhocWorkspace();
+      var (solution, projectId) = AddProject(workspace.CurrentSolution, "Siblings", "Siblings", [], [("Siblings.cs", code)]);
+      var compilation = await (solution.GetProject(projectId) ?? throw new InvalidOperationException("The solution holds the project")).GetCompilationAsync(CT)
+         ?? throw new InvalidOperationException("The project compiles");
+      Assert.Empty(compilation.GetDiagnostics(CT).Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error));
+      var references = new List<(string Member, int Line, int Column)>();
+      var callers = new List<(string Member, int Line, int Column)>();
+      foreach (var name in expected.Keys)
+      {
+         var separator = name.IndexOf('.');
+         var member = Assert.Single(compilation.GetTypeByMetadataName(name[..separator])?.GetMembers(name[(separator + 1)..]) ?? []);
+         references.AddRange((await ReferenceSearch.FindReferencesAsync(member, solution, CT))
+            .Select(reference => (name, Line(reference.Location), Column(reference.Location))));
+         callers.AddRange((await ReferenceSearch.FindCallersAsync(member, solution, CT))
+            .SelectMany(caller => caller.Locations.Select(location => (name, Line(location), Column(location)))));
+      }
+
+      var expectedSites = expected.SelectMany(entry => entry.Value.Select(site => (entry.Key, site.Line, site.Column))).ToList();
+      var differences = referencesOnly.SelectMany(entry => entry.Value.Select(site => (entry.Key, site.Line, site.Column))).ToList();
+      Assert.Equivalent(expectedSites, references, strict: true);
+      Assert.Equivalent(expectedSites.Except(differences), callers, strict: true);
+   }
+
+   /// <summary>
+   /// List&lt;T&gt;.Clear implements ICollection&lt;T&gt;.Clear, and through C and L2 also the source IClear.Clear and
+   /// IMyList.Clear. Mid.Dispose implements IDisposable.Dispose and overrides the source Root.Dispose. So the source
+   /// members link to MyColl.Clear and Lease.Dispose only through members from metadata.
+   /// </summary>
+   [Fact]
+   public async Task FindReferencesAndFindCallers_SiblingThroughMetadataMember_DropTheSourceMembersThatAMetadataMemberLinks()
+   {
+      var code = """
+using System;
+using System.Collections.Generic;
+public interface IClear { void Clear(); }
+public interface IMyList : ICollection<int> { new void Clear(); }
+public sealed class C : List<int>, IClear { }
+public sealed class L2 : List<int>, IMyList { }
+public sealed class S : IClear { public void Clear() { } }
+public sealed class MyColl : ICollection<int>
+{
+    public int Count => 0;
+    public bool IsReadOnly => false;
+    public void Add(int item) { }
+    public void Clear() { }
+    public bool Contains(int item) => false;
+    public void CopyTo(int[] array, int index) { }
+    public bool Remove(int item) => false;
+    public IEnumerator<int> GetEnumerator() => throw new NotSupportedException();
+    System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+}
+public class Root { public virtual void Dispose() { } }
+public sealed class Mid : Root, IDisposable { public override void Dispose() { } }
+public sealed class Lease : IDisposable { public void Dispose() { } }
+public static class U
+{
+    public static void Run(C c, IClear m, S s, ICollection<int> coll, MyColl mc, IMyList my, L2 l2, Root root, Mid mid, Lease lease, IDisposable d)
+    {
+        c.Clear();
+        m.Clear();
+        s.Clear();
+        coll.Clear();
+        mc.Clear();
+        my.Clear();
+        l2.Clear();
+        root.Dispose();
+        mid.Dispose();
+        lease.Dispose();
+        d.Dispose();
+    }
+}
+""";
+      var expected = new Dictionary<string, (int Line, int Column)[]>
+      {
+         ["MyColl.Clear"] = [(30, 14), (31, 12)],
+         ["Lease.Dispose"] = [(36, 15), (37, 11)],
+      };
+      using var workspace = new AdhocWorkspace();
+      var (solution, projectId) = AddProject(workspace.CurrentSolution, "Siblings", "Siblings", [], [("Siblings.cs", code)]);
+      var compilation = await (solution.GetProject(projectId) ?? throw new InvalidOperationException("The solution holds the project")).GetCompilationAsync(CT)
+         ?? throw new InvalidOperationException("The project compiles");
+      Assert.Empty(compilation.GetDiagnostics(CT).Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error));
+      var references = new List<(string Member, int Line, int Column)>();
+      var callers = new List<(string Member, int Line, int Column)>();
+      foreach (var name in expected.Keys)
+      {
+         var separator = name.IndexOf('.');
+         var member = Assert.Single(compilation.GetTypeByMetadataName(name[..separator])?.GetMembers(name[(separator + 1)..]) ?? []);
+         references.AddRange((await ReferenceSearch.FindReferencesAsync(member, solution, CT))
+            .Select(reference => (name, Line(reference.Location), Column(reference.Location))));
+         callers.AddRange((await ReferenceSearch.FindCallersAsync(member, solution, CT))
+            .SelectMany(caller => caller.Locations.Select(location => (name, Line(location), Column(location)))));
+      }
+
+      var expectedSites = expected.SelectMany(entry => entry.Value.Select(site => (entry.Key, site.Line, site.Column))).ToList();
+      Assert.Equivalent(expectedSites, references, strict: true);
+      Assert.Equivalent(expectedSites, callers, strict: true);
+   }
+
+   /// <summary>
+   /// First and Second each compile Shared.cs, and Third refers to First alone. So C adds First's copy of IClear to
+   /// List&lt;int&gt;, and Over overrides First's copy of Base.Dispose, whichever copy the search starts from.
+   /// </summary>
+   [Theory]
+   [InlineData(false, false)]
+   [InlineData(false, true)]
+   [InlineData(true, false)]
+   [InlineData(true, true)]
+   public async Task FindReferencesAndFindCallers_SiblingThroughMetadataMember_FollowEachCopyOfALinkedDeclaration(bool sameAssemblyName, bool searchSecondCopy)
+   {
+      var shared = """
+using System;
+public interface IClear { void Clear(); }
+public class Base : IDisposable { public virtual void Dispose() { } }
+""";
+      var own = """
+using System.Collections.Generic;
+public sealed class D : Queue<int>, IClear { }
+public static class FirstUses
+{
+    public static void Run(D d) => d.Clear();
+}
+""";
+      var third = """
+using System.Collections.Generic;
+public sealed class C : List<int>, IClear { }
+public sealed class S : IClear { public void Clear() { } }
+public sealed class Over : Base { public override void Dispose() { } }
+public static class U
+{
+    public static void Run(C c, List<int> l, IClear m, S s, Over over)
+    {
+        c.Clear();
+        l.Clear();
+        m.Clear();
+        s.Clear();
+        over.Dispose();
+    }
+}
+""";
+      var expected = new Dictionary<string, (string File, int Line, int Column)[]>
+      {
+         ["IClear.Clear"] = [("Own.cs", 5, 38), ("Third.cs", 9, 11), ("Third.cs", 10, 11), ("Third.cs", 11, 11), ("Third.cs", 12, 11)],
+         ["Base.Dispose"] = [("Third.cs", 13, 14)],
+      };
+      using var workspace = new AdhocWorkspace();
+      var (solution, first) = AddProject(workspace.CurrentSolution, "First", sameAssemblyName ? "Linked" : "First", [], [("Shared.cs", shared), ("Own.cs", own)]);
+      (solution, var second) = AddProject(solution, "Second", sameAssemblyName ? "Linked" : "Second", [], [("Shared.cs", shared)]);
+      (solution, var thirdId) = AddProject(solution, "Third", "Third", [], [("Third.cs", third)], [first]);
+      foreach (var project in solution.Projects)
+      {
+         var projectCompilation = await project.GetCompilationAsync(CT) ?? throw new InvalidOperationException("The project compiles");
+         Assert.Empty(projectCompilation.GetDiagnostics(CT).Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error));
+      }
+
+      var compilation = await (solution.GetProject(searchSecondCopy ? second : first) ?? throw new InvalidOperationException("The solution holds the project")).GetCompilationAsync(CT)
+         ?? throw new InvalidOperationException("The project compiles");
+      var references = new List<(string Member, string? File, int Line, int Column)>();
+      var callers = new List<(string Member, string? File, int Line, int Column)>();
+      foreach (var name in expected.Keys)
+      {
+         var separator = name.IndexOf('.');
+         var member = Assert.Single(compilation.GetTypeByMetadataName(name[..separator])?.GetMembers(name[(separator + 1)..]) ?? []);
+         references.AddRange((await ReferenceSearch.FindReferencesAsync(member, solution, CT))
+            .Select(reference => (name, Path.GetFileName(reference.Location.SourceTree?.FilePath), Line(reference.Location), Column(reference.Location))));
+         callers.AddRange((await ReferenceSearch.FindCallersAsync(member, solution, CT))
+            .SelectMany(caller => caller.Locations.Select(location => (name, Path.GetFileName(location.SourceTree?.FilePath), Line(location), Column(location)))));
+      }
+
+      var expectedSites = expected.SelectMany(entry => entry.Value.Select(site => (entry.Key, (string?)site.File, site.Line, site.Column))).ToList();
+      Assert.Equivalent(expectedSites, references, strict: true);
+      Assert.Equivalent(expectedSites, callers, strict: true);
    }
 
    private static IReadOnlyWorkspace FakeWorkspace(Solution solution, Document document)
