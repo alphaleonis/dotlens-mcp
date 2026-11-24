@@ -1,5 +1,4 @@
 using System.ComponentModel;
-using System.Globalization;
 using DotLens.Infrastructure;
 using DotLens.Tools.Shared;
 
@@ -23,34 +22,44 @@ public record EditDiagnosticsResult
 
 internal static class EditingHelpers
 {
+   /// <summary>
+   /// Returns the diagnostics of the document's file in every project that compiles it, merged by
+   /// <see cref="DiagnosticMerge.Merge"/>, without hidden diagnostics.
+   /// </summary>
+   /// <remarks>
+   /// The counts take in every merged diagnostic, and <paramref name="maxDiagnostics"/> caps only the list.
+   /// </remarks>
    public static async Task<EditDiagnosticsResult> GetFileDiagnosticsAsync(
       Document document,
       IReadOnlyWorkspace workspace,
       int maxDiagnostics,
       CancellationToken cancellationToken)
    {
-      var semanticModel = await document.GetSemanticModelAsync(cancellationToken);
-      if (semanticModel is null)
+      var solution = document.Project.Solution;
+      var copies = document.FilePath is { } filePath ? DiagnosticMerge.GetDocumentsWithFilePath(solution, filePath) : [document];
+      var reported = new List<ReportedDiagnostic>();
+      var projectsRead = new HashSet<ProjectId>();
+      foreach (var copy in copies)
       {
-         return new EditDiagnosticsResult
-         {
-            ErrorCount = 0,
-            WarningCount = 0,
-            Diagnostics = []
-         };
-      }
+         cancellationToken.ThrowIfCancellationRequested();
+         projectsRead.Add(copy.Project.Id);
 
-      var rawDiagnostics = semanticModel.GetDiagnostics(cancellationToken: cancellationToken);
+         var semanticModel = await copy.GetSemanticModelAsync(cancellationToken);
+         if (semanticModel is null)
+            continue;
+
+         reported.AddRange(semanticModel.GetDiagnostics(cancellationToken: cancellationToken)
+            .Where(d => d.Severity != DiagnosticSeverity.Hidden)
+            .Select(d => new ReportedDiagnostic(d, copy.Project)));
+      }
 
       int errorCount = 0;
       int warningCount = 0;
       var entries = new List<DiagnosticEntry>();
 
-      foreach (var d in rawDiagnostics)
+      foreach (var merged in DiagnosticMerge.Merge(solution, reported, projectsRead))
       {
-         if (d.Severity == DiagnosticSeverity.Hidden)
-            continue;
-
+         var d = merged.Diagnostic;
          if (d.Severity == DiagnosticSeverity.Error)
             errorCount++;
          else if (d.Severity == DiagnosticSeverity.Warning)
@@ -58,13 +67,13 @@ internal static class EditingHelpers
 
          if (entries.Count < maxDiagnostics)
          {
-            var lineSpan = d.Location.GetLineSpan();
             entries.Add(new DiagnosticEntry
             {
                Id = d.Id,
                Severity = d.Severity.ToDtoSeverity(),
-               Message = d.GetMessage(CultureInfo.InvariantCulture),
-               Location = lineSpan.ToSourceSpan(workspace.FormatPath)
+               Message = merged.Message,
+               Location = d.Location.GetLineSpan().ToSourceSpan(workspace.FormatPath),
+               Projects = DiagnosticMerge.ReportingProjectsUnlessAll(solution, merged, projectsRead)
             });
          }
       }
@@ -76,5 +85,4 @@ internal static class EditingHelpers
          Diagnostics = entries
       };
    }
-
 }

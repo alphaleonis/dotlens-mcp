@@ -67,6 +67,22 @@ public class EditFileToolTests : IsolatedProjectTestBase
    }
 
    [Fact]
+   public async Task EditIntroducesError_SingleTargetFile_EntryNamesNoProjects()
+   {
+      var filePath = GetCoreTestProjectPath("Editing/EditTarget.cs");
+
+      var result = await _tool.EditFileAsync(
+         filePath,
+         [new EditOperation { Find = "public int Add(int a, int b)", Replace = "public string Add(int a, int b)" }],
+         CT);
+
+      Assert.Equal(
+         [("CS0029", "Cannot implicitly convert type 'int' to 'string'", "CoreTestProject/Editing/EditTarget.cs", 7, 14, (IReadOnlyList<string>?)null)],
+         result.Data.Diagnostics.Select(d => (d.Id, d.Message, d.Location.FilePath, d.Location.StartLine, d.Location.StartColumn, d.Projects)));
+      Assert.Equal((1, 0), (result.Data.ErrorCount, result.Data.WarningCount));
+   }
+
+   [Fact]
    public async Task EditValidCode_ZeroDiagnostics()
    {
       var filePath = GetCoreTestProjectPath("Editing/EditTarget.cs");

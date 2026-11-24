@@ -67,6 +67,30 @@ public class WriteFileToolTests : IsolatedProjectTestBase
    }
 
    [Fact]
+   public async Task WriteContentWithErrors_SingleTargetFile_EntryNamesNoProjects()
+   {
+      var filePath = GetCoreTestProjectPath("Editing/EditTarget.cs");
+      var badContent = """
+         namespace CoreTestProject.Editing;
+
+         public class EditTarget
+         {
+            public string Add(int a, int b)
+            {
+               return a + b;
+            }
+         }
+         """;
+
+      var result = await _tool.WriteFileAsync(filePath, badContent, CT);
+
+      Assert.Equal(
+         [("CS0029", "Cannot implicitly convert type 'int' to 'string'", "CoreTestProject/Editing/EditTarget.cs", 7, 14, (IReadOnlyList<string>?)null)],
+         result.Data.Diagnostics.Select(d => (d.Id, d.Message, d.Location.FilePath, d.Location.StartLine, d.Location.StartColumn, d.Projects)));
+      Assert.Equal((1, 0), (result.Data.ErrorCount, result.Data.WarningCount));
+   }
+
+   [Fact]
    public async Task EmptyContent_ThrowsToolException()
    {
       var filePath = GetCoreTestProjectPath("Editing/EditTarget.cs");
