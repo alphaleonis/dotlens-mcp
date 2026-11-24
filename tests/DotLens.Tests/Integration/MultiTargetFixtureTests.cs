@@ -1,10 +1,12 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using DotLens.Infrastructure;
 using DotLens.Infrastructure.Results;
 using DotLens.Infrastructure.SymbolLookup;
 using DotLens.Tools.Analysis;
 using DotLens.Tools.Search;
 using DotLens.Tools.Shared;
+using FakeItEasy;
 using Microsoft.CodeAnalysis;
 using Xunit;
 
@@ -358,13 +360,106 @@ public class MultiTargetFixtureTests : IClassFixture<MultiTargetFixtureWorkspace
       Assert.Equal(Json(unnamed), Json(named));
    }
 
+   [Fact]
+   public async Task GetDiagnostics_MultiTarget_WholeSolution_ListsEachDiagnosticOnce()
+   {
+      var tool = new GetDiagnosticsTool(_fixture.Workspace);
+
+      var result = await tool.GetDiagnosticsAsync(severity: DiagnosticSeverityDto.Warning, cancellationToken: CT);
+
+      Assert.Equal(FrameworkDiagnosticsWarnings, Diagnostics(result));
+      Assert.Equal(3, result.Data.WarningCount);
+      Assert.Equal(0, result.Data.ErrorCount);
+   }
+
+   [Fact]
+   public async Task GetDiagnostics_MultiTarget_FilePath_ReadsEveryFramework()
+   {
+      var tool = new GetDiagnosticsTool(_fixture.Workspace);
+
+      var result = await tool.GetDiagnosticsAsync(
+         filePath: _fixture.GetPath("FrameworkDiagnostics.cs"), severity: DiagnosticSeverityDto.Warning, cancellationToken: CT);
+
+      Assert.Equal(FrameworkDiagnosticsWarnings, Diagnostics(result));
+      Assert.Equal(3, result.Data.WarningCount);
+      Assert.Equal(0, result.Data.ErrorCount);
+   }
+
+   [Fact]
+   public async Task GetDiagnostics_MultiTarget_ProjectPath_ReadsEveryFramework()
+   {
+      var tool = new GetDiagnosticsTool(_fixture.Workspace);
+
+      var result = await tool.GetDiagnosticsAsync(
+         projectPath: Path.Combine(_fixture.ProjectDirectory, "MultiTargetTestProject.csproj"),
+         severity: DiagnosticSeverityDto.Warning,
+         cancellationToken: CT);
+
+      Assert.Equal(FrameworkDiagnosticsWarnings, Diagnostics(result));
+      Assert.Equal(3, result.Data.WarningCount);
+      Assert.Equal(0, result.Data.ErrorCount);
+   }
+
+   /// <summary>
+   /// The two frameworks report four warnings, three of them distinct, so a cap of three applied before the merge would
+   /// leave two entries.
+   /// </summary>
+   [Fact]
+   public async Task GetDiagnostics_MultiTarget_MaxDiagnostics_CountsEachMergedEntryOnce()
+   {
+      var workspace = A.Fake<IReadOnlyWorkspace>(options => options.Wrapping(_fixture.Workspace));
+      A.CallTo(() => workspace.MaxDiagnostics).Returns(3);
+      var tool = new GetDiagnosticsTool(workspace);
+
+      var result = await tool.GetDiagnosticsAsync(severity: DiagnosticSeverityDto.Warning, cancellationToken: CT);
+
+      Assert.Equal(FrameworkDiagnosticsWarnings, Diagnostics(result));
+      Assert.Equal(3, result.Data.WarningCount);
+   }
+
+   [Fact]
+   public async Task GetDiagnostics_MultiTarget_DiagnosticInEveryFramework_OmitsProjectsField()
+   {
+      var tool = new GetDiagnosticsTool(_fixture.Workspace);
+
+      var result = await tool.GetDiagnosticsAsync(
+         filePath: _fixture.GetPath("FrameworkDiagnostics.cs"), severity: DiagnosticSeverityDto.Warning, cancellationToken: CT);
+
+      var entries = JsonSerializer.SerializeToNode(result.Data, DotLensJsonOptions.Default).GetArray("diagnostics")
+         .Select(entry => Assert.IsType<JsonObject>(entry))
+         .OrderBy(entry => entry.GetObject("location").GetInt("startLine"))
+         .ToList();
+      Assert.Equal(
+         [
+            (11, null),
+            (13, """["MultiTargetTestProject(net11.0)"]"""),
+            (15, """["MultiTargetTestProject(net10.0)"]"""),
+         ],
+         entries.Select(entry => (
+            entry.GetObject("location").GetInt("startLine"),
+            entry.ContainsKey("projects") ? entry["projects"]?.ToJsonString() : null)));
+   }
+
    private const string PlainName = "MultiTargetTestProject";
 
    /// <summary>
-   /// The fixture's types and members in source order: FrameworkSpecific.cs, InternalOnly.cs, then Program.cs.
+   /// The warnings of FrameworkDiagnostics.cs, ordered by line, with the projects each names.
+   /// </summary>
+   private static readonly (string Id, string Message, string FilePath, int Line, int Column, string? Projects)[] FrameworkDiagnosticsWarnings =
+   [
+      ("CS0168", "The variable 'shared' is declared but never used", "FrameworkDiagnostics.cs", 11, 11, null),
+      ("CS0168", "The variable 'only11' is declared but never used", "FrameworkDiagnostics.cs", 13, 11, "MultiTargetTestProject(net11.0)"),
+      ("CS0168", "The variable 'only10' is declared but never used", "FrameworkDiagnostics.cs", 15, 11, "MultiTargetTestProject(net10.0)"),
+   ];
+
+   /// <summary>
+   /// The fixture's types and members in source order: FrameworkDiagnostics.cs, FrameworkSpecific.cs, InternalOnly.cs,
+   /// then Program.cs.
    /// </summary>
    private static readonly (string Name, string? FilePath, int Line)[] AllSymbols =
    [
+      ("FrameworkDiagnostics", "FrameworkDiagnostics.cs", 5),
+      ("DeclareUnusedLocals", "FrameworkDiagnostics.cs", 9),
       ("FrameworkSpecific", "FrameworkSpecific.cs", 3),
       ("Shared", "FrameworkSpecific.cs", 5),
       ("Legacy", "FrameworkSpecific.cs", 8),
@@ -380,6 +475,7 @@ public class MultiTargetFixtureTests : IClassFixture<MultiTargetFixtureWorkspace
 
    private static readonly (string Name, string? FilePath, int Line)[] AllMethods =
    [
+      ("DeclareUnusedLocals", "FrameworkDiagnostics.cs", 9),
       ("Legacy", "FrameworkSpecific.cs", 8),
       ("Describe", "FrameworkSpecific.cs", 11),
       ("UsedOnlyUnderNet11", "FrameworkSpecific.cs", 20),
@@ -388,6 +484,19 @@ public class MultiTargetFixtureTests : IClassFixture<MultiTargetFixtureWorkspace
       ("Inner", "InternalOnly.cs", 7),
       ("Main", "Program.cs", 5),
    ];
+
+   /// <summary>
+   /// Orders the entries by file and line, because the order of the framework projects is not fixed.
+   /// </summary>
+   private static List<(string Id, string Message, string FilePath, int Line, int Column, string? Projects)> Diagnostics(
+      ToolResult<GetDiagnosticsResponse> result) =>
+      result.Data.Diagnostics
+         .Select(d => (
+            d.Id, d.Message, d.Location.FilePath, d.Location.StartLine, d.Location.StartColumn,
+            d.Projects is { } projects ? string.Join(", ", projects) : null))
+         .OrderBy(d => d.FilePath, StringComparer.Ordinal)
+         .ThenBy(d => d.StartLine)
+         .ToList();
 
    private static List<(Type, string, string?, int)> Unused(ToolResult<FindUnusedCodeResponse> result) =>
       result.Data.UnusedSymbols.Select(s => (s.GetType(), s.Name, s.Location?.FilePath, s.Location?.Line ?? 0)).ToList();

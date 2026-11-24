@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using DotLens.Tests;
 using DotLens.Tools.Analysis;
 using Xunit;
@@ -93,6 +94,23 @@ public class GetDiagnosticsToolTests : TestFixtureTestBase
       AssertSuccess(result);
       var data = GetData(result);
       Assert.NotNull(GetNode(data, "Diagnostics"));
+   }
+
+   [Fact]
+   public async Task GetDiagnostics_SingleTargetProjects_NoEntryHasProjectsField()
+   {
+      var wholeSolution = await _tool.GetDiagnosticsAsync(cancellationToken: CT);
+      var file = await _tool.GetDiagnosticsAsync(filePath: GetAnalyzerTestProjectPath("CompilerWarnings.cs"), cancellationToken: CT);
+      var project = await _tool.GetDiagnosticsAsync(
+         projectPath: Path.Combine(TestFixturesDirectory, "AnalyzerTestProject", "AnalyzerTestProject.csproj"),
+         cancellationToken: CT);
+
+      foreach (var result in new[] { wholeSolution, file, project })
+      {
+         var diagnostics = GetData(result).GetArray("diagnostics");
+         Assert.NotEmpty(diagnostics);
+         Assert.All(diagnostics, entry => Assert.False(Assert.IsType<JsonObject>(entry).ContainsKey("projects")));
+      }
    }
 
    [Fact]
