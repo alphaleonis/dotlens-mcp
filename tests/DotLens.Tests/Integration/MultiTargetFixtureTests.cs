@@ -291,6 +291,10 @@ public class MultiTargetFixtureTests : IClassFixture<MultiTargetFixtureWorkspace
       Assert.Equal(unnamed.Data.CountByKind, named.Data.CountByKind);
    }
 
+   /// <summary>
+   /// The fixture references no packages, so the response cannot show which projects the name selected, and the test
+   /// checks the selection that the tool uses directly.
+   /// </summary>
    [Fact]
    public async Task GetProjectPackages_PlainNameOfMultiTargetProject_MatchesEveryFramework()
    {
@@ -299,6 +303,10 @@ public class MultiTargetFixtureTests : IClassFixture<MultiTargetFixtureWorkspace
       var named = await tool.GetProjectPackagesAsync(CT, projectName: PlainName);
       var unnamed = await tool.GetProjectPackagesAsync(CT);
 
+      Assert.Equal(
+         ["MultiTargetTestProject(net10.0)", "MultiTargetTestProject(net11.0)"],
+         ProjectFilter.Select(_fixture.Workspace.EnsureSolutionLoaded(), PlainName).Select(p => p.Name));
+      Assert.Equal(0, named.Data.TotalPackages);
       Assert.Equal(Json(unnamed), Json(named));
    }
 
