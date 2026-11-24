@@ -37,7 +37,7 @@ public class CSharp15FixtureTests : IClassFixture<CSharp15FixtureWorkspace>
          .OfType<string>()
          .Where(path => !path.StartsWith(_fixture.GetPath("obj/"), StringComparison.Ordinal))
          .Select(Path.GetFileName);
-      Assert.Equivalent(new[] { "Unions.cs", "LabeledLoops.cs", "ExtensionIndexer.cs", "ExtensionMembers.cs", "ExtensionBlockHeaders.cs", "MultiLineSignatures.cs", "RefReceiverExtensions.cs", "PrimaryConstructors.cs", "IndexerUses.cs", "IndexerWrites.cs", "AmbiguousMembers.cs", "EnumsAndDelegates.cs", "DelegateSignatures.cs", "InheritedMembers.cs", "AccessorNames.cs", "ExtensionContainers.cs", "ImplicitTypeUses.cs", "SelfReferences.cs", "ModuleInitializers.cs", "SelfReferencingMembers.cs", "AttributedFields.cs", "NullConditionalIndexers.cs", "DeclarationFidelity.cs", "OutlineFidelity.cs", "PartialBaseLists.cs", "CustomUnions.cs" }, sourceFiles, strict: true);
+      Assert.Equivalent(new[] { "Unions.cs", "LabeledLoops.cs", "ExtensionIndexer.cs", "ExtensionMembers.cs", "ExtensionBlockHeaders.cs", "MultiLineSignatures.cs", "RefReceiverExtensions.cs", "PrimaryConstructors.cs", "IndexerUses.cs", "IndexerWrites.cs", "AmbiguousMembers.cs", "EnumsAndDelegates.cs", "DelegateSignatures.cs", "InheritedMembers.cs", "AccessorNames.cs", "ExtensionContainers.cs", "ImplicitTypeUses.cs", "SelfReferences.cs", "ModuleInitializers.cs", "SelfReferencingMembers.cs", "AttributedFields.cs", "NullConditionalIndexers.cs", "DeclarationFidelity.cs", "OutlineFidelity.cs", "PartialBaseLists.cs", "CustomUnions.cs", "PartialAttributes.cs" }, sourceFiles, strict: true);
 
       var tool = new GetDiagnosticsTool(_fixture.Workspace);
       var result = await tool.GetDiagnosticsAsync(severity: DiagnosticSeverityDto.Error, cancellationToken: CT);
@@ -2375,6 +2375,8 @@ public class CSharp15FixtureTests : IClassFixture<CSharp15FixtureWorkspace>
       "OutlineFidelity.cs:94:4 Low",
       "OutlineFidelity.cs:96:4 High",
       "OutlineFidelity.cs:9:24 Changed",
+      "PartialAttributes.cs:12:22 MixedAttributeParts",
+      "PartialAttributes.cs:6:22 SecondPartAttributed",
       "PartialBaseLists.cs:10:22 MergedLedger",
       "PartialBaseLists.cs:12:15 CompareTo",
       "PartialBaseLists.cs:17:16 Dispose",
@@ -2502,6 +2504,34 @@ public class CSharp15FixtureTests : IClassFixture<CSharp15FixtureWorkspace>
 
       static bool IsInDial(SymbolResponse symbol) =>
          symbol.Location is { FilePath: "OutlineFidelity.cs", Line: >= 26 and <= 41 };
+   }
+
+   /// <summary>
+   /// SecondPartAttributed carries the attribute on its second part, and each type is listed at its first part.
+   /// </summary>
+   [Fact]
+   public async Task GetAttributes_PartialTypes_ListedOnceEach()
+   {
+      var tool = new GetAttributesTool(_fixture.Workspace);
+
+      var result = await tool.GetAttributesAsync("ExcludeFromCodeCoverage", cancellationToken: CT);
+
+      Assert.Equal(
+         ["PartialAttributes.cs:6:22 SecondPartAttributed", "PartialAttributes.cs:12:22 MixedAttributeParts"],
+         result.Data.Select(FormatPositionAndName));
+   }
+
+   /// <summary>
+   /// MixedAttributeParts carries ExcludeFromCodeCoverage on its first part and DebuggerNonUserCode on its second.
+   /// </summary>
+   [Fact]
+   public async Task GetAttributes_AttributeOnOtherPartOfPartialType_ListedOnce()
+   {
+      var tool = new GetAttributesTool(_fixture.Workspace);
+
+      var result = await tool.GetAttributesAsync("DebuggerNonUserCode", cancellationToken: CT);
+
+      Assert.Equal(["PartialAttributes.cs:12:22 MixedAttributeParts"], result.Data.Select(FormatPositionAndName));
    }
 
    private static string FormatPositionAndName(SymbolResponse symbol) =>

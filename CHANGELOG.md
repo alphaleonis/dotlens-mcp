@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Fixed
 
 - `find_unused_code`, `find_symbols`, `search_symbols`, `get_attributes` and `find_string_literals` list each result once in a project that targets several frameworks, rather than once per framework, and `find_unused_code` counts it once in `countByKind`. `maxResults`, `offset` and `hasMore` count the merged results.
+- `get_attributes` lists a partial type once, at its first part, rather than once for each part that declares it.
 - `get_diagnostics` on a project that targets several frameworks reads every framework's project in a `filePath` or `projectPath` request, where it read only one, and lists a diagnostic that several frameworks report once in every request, rather than once per framework. `errorCount`, `warningCount` and the result cap count the merged entries. A new `projects` field on an entry names the projects that report it, and is present only when a project read that compiles its file does not report it. For a diagnostic outside the source files, only the other frameworks of its project count.
 - `find_callers` lists a call made through `base` (`base.M()`, `base.P`, `base[i]`, `base.E += h`) only under the member it binds to, not under that member's overrides or the members it overrides.
 - `find_callers` no longer lists a call on a member that hides another with `new` under the hidden member or its interface member, which Roslyn's search returns when nothing overrides the hidden member.
