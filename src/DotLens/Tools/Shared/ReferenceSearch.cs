@@ -3228,7 +3228,7 @@ internal static class ReferenceSearch
       foreach (var callerInfo in callerInfos)
       {
          var isIndexer = GetIndexer(callerInfo.CalledSymbol) is not null;
-         var through = GetThrough(directForms, callerInfo.CalledSymbol);
+         var through = GetThrough(symbol, directForms, callerInfo.CalledSymbol);
          var calls = new List<CallSite>();
          foreach (var location in callerInfo.Locations)
          {
@@ -3260,7 +3260,7 @@ internal static class ReferenceSearch
                continue;
 
             if (GetCallingSymbol(binding.Model, binding.Syntax.SpanStart, cancellationToken) is { } callingSymbol)
-               callers.Add(callingSymbol, [new CallSite(binding.Location, GetThrough(directForms, bound))]);
+               callers.Add(callingSymbol, [new CallSite(binding.Location, GetThrough(symbol, directForms, bound))]);
          }
       }
 
@@ -3279,7 +3279,7 @@ internal static class ReferenceSearch
 
          sites.Add(call.Location);
          if (GetCallingSymbol(call.Model, call.Location.SourceSpan.Start, cancellationToken) is { } callingSymbol)
-            callers.Add(callingSymbol, [new CallSite(call.Location, GetThrough(directForms, bound))]);
+            callers.Add(callingSymbol, [new CallSite(call.Location, GetThrough(symbol, directForms, bound))]);
       }
 
       return callers.ToSourceOrderedList();
@@ -3335,10 +3335,23 @@ internal static class ReferenceSearch
    /// Returns the member that a call binding to <paramref name="called"/> goes through, or null when it is one of
    /// <paramref name="directForms"/> or a copy of one in another project that compiles its file.
    /// </summary>
-   private static ISymbol? GetThrough(List<ISymbol> directForms, ISymbol called)
+   /// <remarks>
+   /// When <paramref name="symbol"/> is a property accessor and the call binds to a property, the call goes through that
+   /// property's accessor of the same kind, the member that SymbolFinder.FindCallersAsync reports for a written use, see
+   /// RoslynCallerParityTests.
+   /// </remarks>
+   private static ISymbol? GetThrough(ISymbol symbol, List<ISymbol> directForms, ISymbol called)
    {
       ISymbol[] calledForms = [called, GetCallTarget(called), GetAssociatedMember(called)];
-      return calledForms.Any(calledForm => directForms.Any(form => IsSameSymbol(form, calledForm))) ? null : called.OriginalDefinition;
+      if (calledForms.Any(calledForm => directForms.Any(form => IsSameSymbol(form, calledForm))))
+         return null;
+
+      return (symbol, called.OriginalDefinition) switch
+      {
+         (IMethodSymbol { MethodKind: MethodKind.PropertyGet }, IPropertySymbol { GetMethod: { } getter }) => getter,
+         (IMethodSymbol { MethodKind: MethodKind.PropertySet }, IPropertySymbol { SetMethod: { } setter }) => setter,
+         (_, var definition) => definition,
+      };
    }
 
    private static ISymbol GetAssociatedMember(ISymbol member) =>
