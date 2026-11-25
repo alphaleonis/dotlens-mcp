@@ -244,3 +244,7 @@
 - A plan example can contradict the plan's own rule (2.1's "not in find_references" vs "inserted = written" and the metadata-link rule as built). Check each example against the code it names before briefing; the 5euc implementer caught it only because the brief asked for doubts.
 - Fresh implementers per task (each predecessor near 450k tokens) with a shared scratch differential in the scratchpad kept every task to one pass; the parity task then needed no production fix because the differential had already run against Roslyn twice.
 - Stashing run state works only while the index is clean: commit the last task first, stash `.decaf/auto-deliver`, then `reset --soft` to the group tag.
+
+## dotlens-tqra — get_outgoing_calls mirrors find_callers (2026-11-25)
+- Unifying two paths (written and inserted calls) into one rule exposed an order dependence the separate paths hid: first-entry-wins de-duplication let an override entry take a direct call's slot. When merging paths that feed one de-duplicated list, decide the precedence explicitly (direct before override before base) instead of relying on discovery order.
+- A fix-verifier with an explicit baseline commit (the tree before the fix round) is enough for a single Medium fix; the baseline must be stated, since HEAD sits at the group tag during the review.
