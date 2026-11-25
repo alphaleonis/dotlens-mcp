@@ -89,8 +89,8 @@ internal static class ReferenceSearch
    }
 
    /// <summary>
-   /// Returns the references of <see cref="FindReferencesAsync(ISymbol, Solution, CancellationToken)"/> without the
-   /// event accessor rule, filtered by <see cref="DispatchRule.All"/>.
+   /// Returns the references in source to <paramref name="symbol"/> and to the symbols that find-references cascades to,
+   /// filtered by <see cref="DispatchRule.All"/>.
    /// </summary>
    public static Task<IReadOnlyList<SourceReference>> FindDispatchedReferencesAsync(
       ISymbol symbol, Solution solution, CancellationToken cancellationToken) =>
