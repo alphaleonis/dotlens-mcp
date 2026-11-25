@@ -228,3 +228,8 @@
 - Implementing five nibs serially and reviewing once found 1 Medium + 1 Low over five commits, all in the one nib that added a search to a hot path (9ga7). Per-nib review would have spent four empty review rounds; a single pass over the range was enough for the rest.
 - A performance fix that replaces a Roslyn search with local reasoning needs a differential check against the replaced code that includes metadata-library shapes: fixture corpora had siblings for 4 of 592 targets, and the regression (metadata subclasses) lived only in library shapes.
 - Implementers should time a new search on a widely overridden member (object.ToString) before handing back; the 50x slowdown passed every filtered test.
+
+## dotlens-9atc — find_callers as Roslyn's callers plus inserted calls (2026-11-25)
+- A plan decision resting on a probe ("Roslyn finds the PoolBase case") held only for the probed shape; the implementer found the override-and-reimplement shape Roslyn misses. When a plan removes code because "the library already does it", brief the implementer to list which shapes the removed code covered and check each against the library, not just the probed one.
+- A test that pins one tool to the library it wraps (RoslynCallerParityTests over 107 fixture members) found a `through` bug the targeted tests missed; for "answers like X" phases, build the parity test first in the group, not last.
+- Removing a reachability filter grows answers far more than it costs time (43 -> 786 sites, same latency); measure answer size, not just latency, when a change widens a search.
