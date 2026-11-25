@@ -150,4 +150,109 @@ public class GetOutgoingCallsToolTests : TestFixtureTestBase
       var eventNames = eventCalls.Select(c => c.GetObject("symbol").GetString("name")).ToList();
       Assert.Equivalent(new[] { "StatusChanged", "DataReceived", "MessageSent" }, eventNames);
    }
+
+   #region Calls Through Another Member
+
+   private const string OutgoingThroughFixture = "Calls/OutgoingThrough.cs";
+
+   private async Task<List<(string Callee, string Kinds, string? Through)>> ListCalleesAsync(string method)
+   {
+      var result = await _tool.GetOutgoingCallsAsync(new LookupByName { Name = method, Project = "CoreTestProject" }, ToolResultVerbosity.Full, cancellationToken: CT);
+      var callees = result.Data.OutgoingCalls ?? throw new InvalidOperationException("Full verbosity lists the callees");
+      Assert.Equal(callees.Count, result.Data.OutgoingCallCount);
+      Assert.All(callees, callee => Assert.Equal(GetCoreTestProjectPath(OutgoingThroughFixture), GetAbsolutePath(callee.Symbol.Location?.FilePath ?? "")));
+      return [.. callees.Select(callee => (Describe(callee.Symbol), string.Join(", ", callee.CallKinds), callee.Through is { } through ? Describe(through) : null))];
+
+      // Names a member by its type and name, with the fixture's namespace left out.
+      static string Describe(SymbolResponse symbol)
+      {
+         const string Namespace = "CoreTestProject.Calls.";
+         var type = symbol.ContainingType ?? "";
+         return $"{(type.StartsWith(Namespace, StringComparison.Ordinal) ? type[Namespace.Length..] : type)}.{symbol.Name}";
+      }
+   }
+
+   [Fact]
+   public async Task GetOutgoingCalls_CallThroughAnInterfaceMember_ListsEachImplementationThroughTheInterfaceMember()
+   {
+      var callees = await ListCalleesAsync("OutboundCalls.GreetThroughInterface");
+
+      Assert.Equal(
+         [
+            ("IOutboundGreeter.Greet", "Explicit", null),
+            ("OutboundLoudGreeter.Greet", "Explicit", "IOutboundGreeter.Greet"),
+            ("OutboundLouderGreeter.Greet", "Explicit", "IOutboundGreeter.Greet"),
+            ("OutboundPlainGreeter.Greet", "Explicit", "IOutboundGreeter.Greet"),
+         ],
+         callees);
+   }
+
+   [Fact]
+   public async Task GetOutgoingCalls_ReadThroughAnInterfaceProperty_ListsEachImplementationThroughTheInterfaceProperty()
+   {
+      var callees = await ListCalleesAsync("OutboundCalls.NameThroughInterface");
+
+      Assert.Equal(
+         [
+            ("IOutboundGreeter.Name", "Explicit", null),
+            ("OutboundLoudGreeter.Name", "Explicit", "IOutboundGreeter.Name"),
+            ("OutboundLouderGreeter.Name", "Explicit", "IOutboundGreeter.Name"),
+            ("OutboundPlainGreeter.Name", "Explicit", "IOutboundGreeter.Name"),
+         ],
+         callees);
+   }
+
+   [Fact]
+   public async Task GetOutgoingCalls_DirectCallOfAnImplementation_ListsTheImplementationWithoutThroughAndTheInterfaceMemberThroughIt()
+   {
+      var callees = await ListCalleesAsync("OutboundCalls.GreetDirectly");
+
+      Assert.Equal(
+         [
+            ("OutboundText.Shout", "Explicit", null),
+            ("OutboundPlainGreeter.Greet", "Explicit", null),
+            ("IOutboundGreeter.Greet", "Explicit", "OutboundPlainGreeter.Greet"),
+         ],
+         callees);
+   }
+
+   [Fact]
+   public async Task GetOutgoingCalls_CallThroughBase_ListsOnlyTheMemberItNames()
+   {
+      var callees = await ListCalleesAsync("OutboundLouderGreeter.Greet");
+
+      Assert.Equal([("OutboundLoudGreeter.Greet", "Explicit", null)], callees);
+   }
+
+   /// <summary>
+   /// Nothing overrides OutboundLabel.Text, and OutboundHidingLabel.Text hides it with new.
+   /// </summary>
+   [Fact]
+   public async Task GetOutgoingCalls_CallsOfAHiddenAndAHidingMember_ListEachOnlyUnderTheMemberItBindsTo()
+   {
+      var callees = await ListCalleesAsync("OutboundCalls.TextOfLabels");
+
+      Assert.Equal(
+         [
+            ("OutboundLabel.Text", "Explicit", null),
+            ("OutboundHidingLabel.Text", "Explicit", null),
+         ],
+         callees);
+   }
+
+   [Fact]
+   public async Task GetOutgoingCalls_MethodGroupOfAVirtualMember_ListsItsInterfaceMemberAndOverrideThroughIt()
+   {
+      var callees = await ListCalleesAsync("OutboundCalls.GreetingOfLoud");
+
+      Assert.Equal(
+         [
+            ("OutboundLoudGreeter.Greet", "MethodGroup", null),
+            ("IOutboundGreeter.Greet", "MethodGroup", "OutboundLoudGreeter.Greet"),
+            ("OutboundLouderGreeter.Greet", "MethodGroup", "OutboundLoudGreeter.Greet"),
+         ],
+         callees);
+   }
+
+   #endregion
 }

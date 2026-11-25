@@ -16,12 +16,12 @@ public record OutgoingCallsResponse
    public required string MethodName { get; init; }
    public string? ContainingType { get; init; }
    public required int OutgoingCallCount { get; init; }
-   /// <summary>The distinct callees, those the method calls first and then those reached only by dispatch, each in the order of their first call. Null when verbosity is Summary.</summary>
+   /// <summary>The distinct pairs of callee and through, those under overrides and implementations last, each in the order of its first call. Null when verbosity is Summary.</summary>
    public IReadOnlyList<OutgoingCalleeInfo>? OutgoingCalls { get; init; }
 }
 
 /// <summary>
-/// A member that a method calls, with the kinds of its calls.
+/// A member that a method calls, with the kinds of its calls and the member they bind to.
 /// </summary>
 public record OutgoingCalleeInfo
 {
@@ -30,6 +30,12 @@ public record OutgoingCalleeInfo
 
    [Description("The distinct ways the method calls the member.")]
    public required IReadOnlyList<OutgoingCallKind> CallKinds { get; init; }
+
+   [Description("""
+      The member that the calls bind to when it is not this one: a member that this one overrides or implements, or an
+      override or implementation of this one. Absent for a direct call.
+      """)]
+   public SymbolResponse? Through { get; init; }
 }
 
 #endregion
@@ -50,9 +56,10 @@ public class GetOutgoingCallsTool
    [McpServerTool(Name = "get_outgoing_calls", ReadOnly = true, Idempotent = true, OpenWorld = false)]
    [Description("""
       Get the members that a method calls, its lambdas and local functions included, each with the kinds of its calls.
-      A call that names its callee (invocation, object creation, member or element access, constructor initializer) is listed whatever declares the callee, as the member it binds to. Unless the call is made through base, it is also listed with the same kind under each member declared in the solution that the bound member overrides or implements, directly or through other members, where find_callers lists it. When the bound member is virtual, abstract or an interface member and the call is not made through base, the call is also listed with the kind dispatch under each override or implementation declared in the solution that find_callers lists it under, abstract ones included. Callees reached only by dispatch come after the method's own callees, so maxResults cuts them first.
+      A call that names its callee (invocation, object creation, member or element access, constructor initializer) is listed whatever declares the callee, as the member it binds to. It is also listed, with the same kind and with `through` naming the bound member, under each member declared in the solution that the bound member overrides or implements and each override or implementation of it, abstract ones included, so a method lists X exactly where find_callers on X lists the call. A call through base is listed only under the member it names, and a call of a member that only hides another is not listed under that other.
+      An entry is one callee with one `through`, so a callee that the method calls both directly and through another member has an entry for each. Entries come in the order of their first call, those under the overrides and implementations of bound members last, so maxResults cuts those first.
       A method group, a method that code hands over as a delegate or function pointer without calling it (list.Select(Parse), Func<int> f = Compute, button.Click += OnClick, &M), is listed under the same members as a call that names that method, with the kind methodGroup in place of explicit.
-      A call made without naming the callee (operator, conversion, delegate invocation without Invoke, foreach, using, await, deconstruction, pattern, collection expression or initializer, spread, query, interpolated string handler, async method builder and the like) is listed under each member declared in the solution that it can run: the implementation or override to which each type that its receiver's value can have dispatches it. Through generic types or type parameters with complex constraints, this can include members that no construction reaches.
+      A call made without naming the callee (operator, conversion, delegate invocation without Invoke, foreach, using, await, deconstruction, pattern, collection expression or initializer, spread, query, interpolated string handler, async method builder and the like) is listed under each member declared in the solution that it can run: the implementation or override to which each type that its receiver's value can have dispatches it, with `through` naming the member the call binds to when that is another. Through generic types or type parameters with complex constraints, this can include members that no construction reaches.
       Not listed: nameof operands, attributes, and for a constructor, field initializers and the implicit base constructor call.
       """)]
    public async Task<ToolResult<OutgoingCallsResponse>> GetOutgoingCallsAsync(
@@ -82,7 +89,7 @@ public class GetOutgoingCallsTool
       var solution = _workspace.EnsureSolutionLoaded();
 
       var callees = (await OutgoingCalls.FindAsync(methodSymbol, solution, cancellationToken))
-         .GroupBy(call => call.Callee, ReferenceSearch.DeclarationComparer.Instance)
+         .GroupBy(call => (call.Callee, call.Through), CalleeAndThroughComparer.Instance)
          .ToList();
 
       var totalCount = callees.Count;
@@ -92,8 +99,11 @@ public class GetOutgoingCallsTool
       {
          distinctCalls.Add(new OutgoingCalleeInfo
          {
-            Symbol = await RoslynHelpers.CreateSymbolResponseAsync(callee.Key, verbosity, solution, _workspace.SolutionPath, _workspace.UseAbsolutePaths, cancellationToken),
+            Symbol = await RoslynHelpers.CreateSymbolResponseAsync(callee.Key.Callee, verbosity, solution, _workspace.SolutionPath, _workspace.UseAbsolutePaths, cancellationToken),
             CallKinds = [.. callee.Select(call => call.Kind).Distinct().Order()],
+            Through = callee.Key.Through is { } through
+               ? await RoslynHelpers.CreateSymbolResponseAsync(through, verbosity, solution, _workspace.SolutionPath, _workspace.UseAbsolutePaths, cancellationToken)
+               : null,
          });
       }
 
@@ -118,5 +128,21 @@ public class GetOutgoingCallsTool
          suggestedNextTools: suggestions.ToArray(),
          totalCount: totalCount,
          returnedCount: verbosity == ToolResultVerbosity.Summary ? 0 : distinctCalls.Count);
+   }
+
+   /// <summary>
+   /// Compares pairs of callee and through by declaration, see <see cref="ReferenceSearch.DeclarationComparer"/>.
+   /// </summary>
+   private sealed class CalleeAndThroughComparer : IEqualityComparer<(ISymbol Callee, ISymbol? Through)>
+   {
+      public static readonly CalleeAndThroughComparer Instance = new();
+
+      public bool Equals((ISymbol Callee, ISymbol? Through) first, (ISymbol Callee, ISymbol? Through) second) =>
+         ReferenceSearch.DeclarationComparer.Instance.Equals(first.Callee, second.Callee)
+         && ReferenceSearch.DeclarationComparer.Instance.Equals(first.Through, second.Through);
+
+      public int GetHashCode((ISymbol Callee, ISymbol? Through) key) => HashCode.Combine(
+         ReferenceSearch.DeclarationComparer.Instance.GetHashCode(key.Callee),
+         key.Through is null ? 0 : ReferenceSearch.DeclarationComparer.Instance.GetHashCode(key.Through));
    }
 }

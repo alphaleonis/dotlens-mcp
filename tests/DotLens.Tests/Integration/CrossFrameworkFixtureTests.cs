@@ -26,25 +26,25 @@ public class CrossFrameworkFixtureTests : IClassFixture<CrossFrameworkFixtureWor
 
    private static CancellationToken CT => TestContext.Current.CancellationToken;
 
-   private static readonly Dictionary<string, (string Callee, int Line, int Column, OutgoingCallKind Kind)[]> ExpectedCalls = new()
+   private static readonly Dictionary<string, (string Callee, int Line, int Column, OutgoingCallKind Kind, string? Through)[]> ExpectedCalls = new()
    {
       ["Describe"] =
       [
-         ("object.ToString()", 14, 57, OutgoingCallKind.Explicit),
-         ("CrossFrameworkLibrary.ReflectedNote.ToString()", 14, 57, OutgoingCallKind.Dispatch),
-         ("CrossFrameworkLibrary.SharedNote.ToString()", 14, 57, OutgoingCallKind.Dispatch),
+         ("object.ToString()", 14, 57, OutgoingCallKind.Explicit, null),
+         ("CrossFrameworkLibrary.ReflectedNote.ToString()", 14, 57, OutgoingCallKind.Explicit, "object.ToString()"),
+         ("CrossFrameworkLibrary.SharedNote.ToString()", 14, 57, OutgoingCallKind.Explicit, "object.ToString()"),
       ],
       ["Compare"] =
       [
-         ("object.Equals(object?)", 16, 69, OutgoingCallKind.Explicit),
-         ("CrossFrameworkLibrary.ReflectedNote.Equals(object?)", 16, 69, OutgoingCallKind.Dispatch),
-         ("CrossFrameworkLibrary.SharedNote.Equals(object?)", 16, 69, OutgoingCallKind.Dispatch),
+         ("object.Equals(object?)", 16, 69, OutgoingCallKind.Explicit, null),
+         ("CrossFrameworkLibrary.ReflectedNote.Equals(object?)", 16, 69, OutgoingCallKind.Explicit, "object.Equals(object?)"),
+         ("CrossFrameworkLibrary.SharedNote.Equals(object?)", 16, 69, OutgoingCallKind.Explicit, "object.Equals(object?)"),
       ],
       ["Start"] =
       [
-         ("CrossFrameworkLibrary.ISharedTask.Run()", 18, 55, OutgoingCallKind.Explicit),
-         ("CrossFrameworkLibrary.LibraryTask.Run()", 18, 55, OutgoingCallKind.Dispatch),
-         ("CrossFrameworkTestProject.LocalTask.Run()", 18, 55, OutgoingCallKind.Dispatch),
+         ("CrossFrameworkLibrary.ISharedTask.Run()", 18, 55, OutgoingCallKind.Explicit, null),
+         ("CrossFrameworkLibrary.LibraryTask.Run()", 18, 55, OutgoingCallKind.Explicit, "CrossFrameworkLibrary.ISharedTask.Run()"),
+         ("CrossFrameworkTestProject.LocalTask.Run()", 18, 55, OutgoingCallKind.Explicit, "CrossFrameworkLibrary.ISharedTask.Run()"),
       ],
    };
 
@@ -52,44 +52,44 @@ public class CrossFrameworkFixtureTests : IClassFixture<CrossFrameworkFixtureWor
    /// The calls of each method of CrossInterfaceUses, and of LibraryInterfaceCalls.Read, that reach implementations of
    /// framework interfaces in the project of the other target framework.
    /// </summary>
-   private static readonly Dictionary<string, (string Callee, int Line, int Column, OutgoingCallKind Kind)[]> ExpectedInterfaceCalls = new()
+   private static readonly Dictionary<string, (string Callee, int Line, int Column, OutgoingCallKind Kind, string? Through)[]> ExpectedInterfaceCalls = new()
    {
       ["Use"] =
       [
-         ("CrossFrameworkLibrary.ReflectedCursor.Dispose()", 7, 7, OutgoingCallKind.Using),
-         ("CrossFrameworkLibrary.ReflectedExplicitResource.System.IDisposable.Dispose()", 7, 7, OutgoingCallKind.Using),
-         ("CrossFrameworkLibrary.ReflectedResource.Dispose()", 7, 7, OutgoingCallKind.Using),
+         ("CrossFrameworkLibrary.ReflectedCursor.Dispose()", 7, 7, OutgoingCallKind.Using, "System.IDisposable.Dispose()"),
+         ("CrossFrameworkLibrary.ReflectedExplicitResource.System.IDisposable.Dispose()", 7, 7, OutgoingCallKind.Using, "System.IDisposable.Dispose()"),
+         ("CrossFrameworkLibrary.ReflectedResource.Dispose()", 7, 7, OutgoingCallKind.Using, "System.IDisposable.Dispose()"),
       ],
       ["UseAsync"] =
       [
-         ("CrossFrameworkLibrary.ReflectedAsyncResource.DisposeAsync()", 14, 7, OutgoingCallKind.Using),
+         ("CrossFrameworkLibrary.ReflectedAsyncResource.DisposeAsync()", 14, 7, OutgoingCallKind.Using, "System.IAsyncDisposable.DisposeAsync()"),
       ],
       ["Loop"] =
       [
-         ("CrossFrameworkLibrary.ReflectedCursor.Current", 21, 7, OutgoingCallKind.ForEach),
-         ("CrossFrameworkLibrary.ReflectedCursor.Dispose()", 21, 7, OutgoingCallKind.ForEach),
-         ("CrossFrameworkLibrary.ReflectedCursor.MoveNext()", 21, 7, OutgoingCallKind.ForEach),
-         ("CrossFrameworkLibrary.ReflectedSequence.GetEnumerator()", 21, 7, OutgoingCallKind.ForEach),
+         ("CrossFrameworkLibrary.ReflectedCursor.Current", 21, 7, OutgoingCallKind.ForEach, "System.Collections.Generic.IEnumerator<T>.Current"),
+         ("CrossFrameworkLibrary.ReflectedCursor.Dispose()", 21, 7, OutgoingCallKind.ForEach, "System.IDisposable.Dispose()"),
+         ("CrossFrameworkLibrary.ReflectedCursor.MoveNext()", 21, 7, OutgoingCallKind.ForEach, "System.Collections.IEnumerator.MoveNext()"),
+         ("CrossFrameworkLibrary.ReflectedSequence.GetEnumerator()", 21, 7, OutgoingCallKind.ForEach, "System.Collections.Generic.IEnumerable<T>.GetEnumerator()"),
       ],
       ["Find"] =
       [
-         ("System.IServiceProvider.GetService(System.Type)", 26, 70, OutgoingCallKind.Explicit),
-         ("CrossFrameworkLibrary.ReflectedExplicitProvider.System.IServiceProvider.GetService(System.Type)", 26, 70, OutgoingCallKind.Dispatch),
-         ("CrossFrameworkLibrary.ReflectedProvider.GetService(System.Type)", 26, 70, OutgoingCallKind.Dispatch),
+         ("System.IServiceProvider.GetService(System.Type)", 26, 70, OutgoingCallKind.Explicit, null),
+         ("CrossFrameworkLibrary.ReflectedExplicitProvider.System.IServiceProvider.GetService(System.Type)", 26, 70, OutgoingCallKind.Explicit, "System.IServiceProvider.GetService(System.Type)"),
+         ("CrossFrameworkLibrary.ReflectedProvider.GetService(System.Type)", 26, 70, OutgoingCallKind.Explicit, "System.IServiceProvider.GetService(System.Type)"),
       ],
       ["Same"] =
       [
-         ("System.IEquatable<T>.Equals(T?)", 28, 83, OutgoingCallKind.Explicit),
-         ("CrossFrameworkLibrary.ReflectedOrderKey.Equals(CrossFrameworkLibrary.ReflectedOrderKey?)", 28, 83, OutgoingCallKind.Dispatch),
+         ("System.IEquatable<T>.Equals(T?)", 28, 83, OutgoingCallKind.Explicit, null),
+         ("CrossFrameworkLibrary.ReflectedOrderKey.Equals(CrossFrameworkLibrary.ReflectedOrderKey?)", 28, 83, OutgoingCallKind.Explicit, "System.IEquatable<T>.Equals(T?)"),
       ],
       ["Order"] =
       [
-         ("System.IComparable<T>.CompareTo(T?)", 30, 84, OutgoingCallKind.Explicit),
-         ("CrossFrameworkLibrary.ReflectedOrderKey.CompareTo(CrossFrameworkLibrary.ReflectedOrderKey?)", 30, 84, OutgoingCallKind.Dispatch),
+         ("System.IComparable<T>.CompareTo(T?)", 30, 84, OutgoingCallKind.Explicit, null),
+         ("CrossFrameworkLibrary.ReflectedOrderKey.CompareTo(CrossFrameworkLibrary.ReflectedOrderKey?)", 30, 84, OutgoingCallKind.Explicit, "System.IComparable<T>.CompareTo(T?)"),
       ],
       ["Read"] =
       [
-         ("CrossFrameworkTestProject.LocalWords.GetEnumerator()", 9, 7, OutgoingCallKind.ForEach),
+         ("CrossFrameworkTestProject.LocalWords.GetEnumerator()", 9, 7, OutgoingCallKind.ForEach, "System.Collections.Generic.IEnumerable<T>.GetEnumerator()"),
       ],
    };
 
@@ -106,7 +106,7 @@ public class CrossFrameworkFixtureTests : IClassFixture<CrossFrameworkFixtureWor
 
       var calls = await OutgoingCalls.FindAsync(Assert.Single(uses.GetMembers(method).OfType<IMethodSymbol>()), solution, CT);
 
-      Assert.Equal(ExpectedCalls[method], calls.Select(call => (call.Callee.ToDisplayString(), Line(call.Location), Column(call.Location), call.Kind)));
+      Assert.Equal(ExpectedCalls[method], calls.Select(call => (call.Callee.ToDisplayString(), Line(call.Location), Column(call.Location), call.Kind, call.Through?.ToDisplayString())));
    }
 
    /// <summary>
@@ -122,7 +122,7 @@ public class CrossFrameworkFixtureTests : IClassFixture<CrossFrameworkFixtureWor
 
       var calls = await OutgoingCalls.FindAsync(Assert.Single(uses.SelectMany(type => type.GetMembers(method)).OfType<IMethodSymbol>()), solution, CT);
 
-      Assert.Equal(ExpectedInterfaceCalls[method], calls.Select(call => (call.Callee.ToDisplayString(), Line(call.Location), Column(call.Location), call.Kind)));
+      Assert.Equal(ExpectedInterfaceCalls[method], calls.Select(call => (call.Callee.ToDisplayString(), Line(call.Location), Column(call.Location), call.Kind, call.Through?.ToDisplayString())));
    }
 
    [Fact]
@@ -343,7 +343,7 @@ public class CrossFrameworkFixtureTests : IClassFixture<CrossFrameworkFixtureWor
       Assert.Equal(["Call"], appCallers.Select(caller => caller.CallingSymbol?.Name));
       Assert.Empty(libraryReferences);
       Assert.Equal(
-         [("SideBySide.IThing.Run()", OutgoingCallKind.Explicit), ("CrossFrameworkTestProject.AppThing.Run()", OutgoingCallKind.Dispatch)],
+         [("SideBySide.IThing.Run()", OutgoingCallKind.Explicit), ("CrossFrameworkTestProject.AppThing.Run()", OutgoingCallKind.Explicit)],
          calls.Select(outgoing => (outgoing.Callee.ToDisplayString(), outgoing.Kind)));
       Assert.False(await usage.IsUsedAsync(GetMember(library, "CrossFrameworkLibrary.LibraryThing", "RunLibrary"), CT));
       Assert.True(await usage.IsUsedAsync(GetMember(app, "CrossFrameworkTestProject.AppThing", "RunApp"), CT));
@@ -415,6 +415,10 @@ public class CrossFrameworkFixtureTests : IClassFixture<CrossFrameworkFixtureWor
 
    /// <param name="findCallersOnly">The sites that find_callers lists and get_outgoing_calls does not, by callee, each as
    /// the calling method's name, the line and the column.</param>
+   /// <remarks>
+   /// The two tools can name a framework member's copies of different target frameworks as through, such as
+   /// object.Equals(object?) and object.Equals(object), so through compares by documentation ID.
+   /// </remarks>
    private static async Task AssertOutgoingCallsMatchFindCallersAsync(
       Solution solution,
       IReadOnlyList<INamedTypeSymbol> types,
@@ -432,17 +436,18 @@ public class CrossFrameworkFixtureTests : IClassFixture<CrossFrameworkFixtureWor
       var differences = new List<string>();
       foreach (var callee in callees)
       {
+         var onlyFindCallers = findCallersOnly?.GetValueOrDefault(callee.ToDisplayString()) ?? [];
          var listed = calls
             .Where(entry => ReferenceSearch.DeclarationComparer.Instance.Equals(entry.Call.Callee, callee))
-            .Select(entry => (entry.Method.Name, Line(entry.Call.Location), Column(entry.Call.Location)))
-            .Concat(findCallersOnly?.GetValueOrDefault(callee.ToDisplayString()) ?? [])
+            .Select(entry => (entry.Method.Name, Line(entry.Call.Location), Column(entry.Call.Location), entry.Call.Through?.GetDocumentationCommentId()))
             .Order()
             .ToList();
          var reported = (await ReferenceSearch.FindCallersAsync(callee, solution, CT))
             .Where(caller => methods.Any(method => ReferenceSearch.DeclarationComparer.Instance.Equals(caller.CallingSymbol, method)))
-            .SelectMany(caller => caller.Locations.Select(location => (caller.CallingSymbol?.Name ?? "", Line(location), Column(location))))
-            .Order()
+            .SelectMany(caller => caller.Sites.Select(site => (caller.CallingSymbol?.Name ?? "", Line(site.Location), Column(site.Location), site.Through?.GetDocumentationCommentId())))
             .ToList();
+         Assert.All(onlyFindCallers, site => Assert.Contains((site.Method, site.Line, site.Column), reported.Select(entry => (entry.Item1, entry.Item2, entry.Item3))));
+         reported = [.. reported.Where(entry => !onlyFindCallers.Contains((entry.Item1, entry.Item2, entry.Item3))).Order()];
 
          if (!listed.SequenceEqual(reported))
             differences.Add($"{callee.ToDisplayString()}: get_outgoing_calls with the known differences lists [{string.Join(", ", listed)}], find_callers lists [{string.Join(", ", reported)}]");

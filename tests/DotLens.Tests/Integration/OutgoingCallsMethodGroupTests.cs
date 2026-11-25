@@ -53,20 +53,20 @@ public class OutgoingCallsMethodGroupTests : IClassFixture<ReferenceSearchFixtur
       ["GroupedUses.Virtual"] =
       [
          ("GroupedBase.Compute", 110, 64, OutgoingCallKind.MethodGroup),
-         ("GroupedDerived.Compute", 110, 64, OutgoingCallKind.Dispatch),
-         ("GroupedLeaf.Compute", 110, 64, OutgoingCallKind.Dispatch),
+         ("GroupedDerived.Compute", 110, 64, OutgoingCallKind.MethodGroup),
+         ("GroupedLeaf.Compute", 110, 64, OutgoingCallKind.MethodGroup),
       ],
       ["GroupedUses.Abstract"] =
       [
          ("GroupedShape.Area", 112, 66, OutgoingCallKind.MethodGroup),
-         ("GroupedCircle.Area", 112, 66, OutgoingCallKind.Dispatch),
-         ("GroupedSquare.Area", 112, 66, OutgoingCallKind.Dispatch),
+         ("GroupedCircle.Area", 112, 66, OutgoingCallKind.MethodGroup),
+         ("GroupedSquare.Area", 112, 66, OutgoingCallKind.MethodGroup),
       ],
       ["GroupedUses.Interface"] =
       [
          ("IGroupedSource.Next", 114, 71, OutgoingCallKind.MethodGroup),
-         ("GroupedNumbers.Next", 114, 71, OutgoingCallKind.Dispatch),
-         ("GroupedWords.Next", 114, 71, OutgoingCallKind.Dispatch),
+         ("GroupedNumbers.Next", 114, 71, OutgoingCallKind.MethodGroup),
+         ("GroupedWords.Next", 114, 71, OutgoingCallKind.MethodGroup),
       ],
       ["GroupedDerived.BaseGroup"] = [("GroupedBase.Compute", 29, 41, OutgoingCallKind.MethodGroup)],
       ["GroupedUses.Both"] =
@@ -159,15 +159,15 @@ public class OutgoingCallsMethodGroupTests : IClassFixture<ReferenceSearchFixtur
          var listed = callsByMethod
             .SelectMany(entry => entry.Calls
                .Where(call => ReferenceSearch.DeclarationComparer.Instance.Equals(call.Callee, member))
-               .Select(call => (entry.Method.Name, Line(call.Location), Column(call.Location))))
+               .Select(call => (entry.Method.Name, Line(call.Location), Column(call.Location), call.Through?.ToDisplayString())))
             .Distinct()
             .Order()
             .ToList();
-         var reported = new List<(string Method, int Line, int Column)>();
+         var reported = new List<(string Method, int Line, int Column, string? Through)>();
          foreach (var caller in await ReferenceSearch.FindCallersAsync(member, solution, CT))
          {
             foreach (var (method, _) in callsByMethod.Where(entry => IsDeclaredIn(caller.CallingSymbol, entry.Method)))
-               reported.AddRange(caller.Locations.Select(location => (method.Name, Line(location), Column(location))));
+               reported.AddRange(caller.Sites.Select(site => (method.Name, Line(site.Location), Column(site.Location), site.Through?.ToDisplayString())));
          }
 
          var found = reported.Distinct().Order().ToList();

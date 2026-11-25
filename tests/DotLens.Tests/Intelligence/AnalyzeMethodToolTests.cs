@@ -151,6 +151,32 @@ public class AnalyzeMethodToolTests : TestFixtureTestBase
    }
 
    [Fact]
+   public async Task AnalyzeMethod_CallThroughAnInterfaceMember_ListsEachImplementationThroughTheInterfaceMember()
+   {
+      var result = await _tool.AnalyzeMethodAsync(
+         new LookupByName { Name = "OutboundCalls.GreetThroughInterface", Project = "CoreTestProject" },
+         includeCalls: IncludeCalls.Outgoing,
+         cancellationToken: CT);
+
+      var calls = result.Data.OutgoingCalls ?? throw new InvalidOperationException("Compact verbosity lists the calls");
+      Assert.Equal(4, result.Data.OutgoingCallCount);
+      Assert.Equal(
+         [
+            ("CoreTestProject.Calls.IOutboundGreeter", "Greet", 48, 84, OutgoingCallKind.Explicit, null),
+            ("CoreTestProject.Calls.OutboundLoudGreeter", "Greet", 48, 84, OutgoingCallKind.Explicit, "CoreTestProject.Calls.IOutboundGreeter.Greet"),
+            ("CoreTestProject.Calls.OutboundLouderGreeter", "Greet", 48, 84, OutgoingCallKind.Explicit, "CoreTestProject.Calls.IOutboundGreeter.Greet"),
+            ("CoreTestProject.Calls.OutboundPlainGreeter", "Greet", 48, 84, OutgoingCallKind.Explicit, "CoreTestProject.Calls.IOutboundGreeter.Greet"),
+         ],
+         calls.Select(call => (
+            call.Symbol.ContainingType,
+            call.Symbol.Name,
+            call.CallSite.Line,
+            call.CallSite.Column,
+            call.Kind,
+            call.Through is { } through ? $"{through.ContainingType}.{through.Name}" : null)));
+   }
+
+   [Fact]
    public async Task AnalyzeMethod_MethodNotFound_ThrowsToolException()
    {
       var ex = await Assert.ThrowsAsync<DotLens.Infrastructure.ToolException>(() =>

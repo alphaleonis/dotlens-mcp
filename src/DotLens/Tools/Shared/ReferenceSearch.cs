@@ -320,37 +320,31 @@ internal static class ReferenceSearch
    }
 
    /// <summary>
-   /// Finds the members in source, other than the one a named call binds to, that get_outgoing_calls lists the call
-   /// under: the overrides and implementations that the call can dispatch to, and the members that the bound member
-   /// overrides or implements.
+   /// Finds the members in source, other than the one a named call binds to, whose find-callers search lists the call:
+   /// the members that the bound member overrides or implements, and its overrides and implementations.
    /// </summary>
    /// <remarks>
-   /// A member counts when a <see cref="DispatchFilter"/> for it, with <see cref="DispatchRule.Implicit"/> and
-   /// <see cref="UseScope.Calls"/>, lets the call through. One finder keeps the searches of each member, so it serves
-   /// the calls of one method.
+   /// A member counts when <see cref="CallRules"/> for it counts the call, as find-callers decides. One finder keeps the
+   /// searches of each member, so it serves the calls of one method.
    /// </remarks>
    internal sealed class NamedCallTargets(Solution solution)
    {
       private readonly Dictionary<ISymbol, List<ISymbol>> _hierarchies = new(SymbolEqualityComparer.Default);
       private readonly Dictionary<ISymbol, List<ISymbol>> _baseMembers = new(SymbolEqualityComparer.Default);
-      private readonly Dictionary<ISymbol, DispatchFilter> _filters = new(SymbolEqualityComparer.Default);
+      private readonly Dictionary<ISymbol, CallRules> _rules = new(SymbolEqualityComparer.Default);
 
       /// <summary>
-      /// Returns the members in source, other than <paramref name="member"/>, that the call at
-      /// <paramref name="location"/> reaches by dispatch.
+      /// Returns the members in source that override or implement <paramref name="member"/>, and their overrides in
+      /// turn, abstract ones included, whose find-callers search lists the call at <paramref name="location"/>.
       /// </summary>
       /// <param name="member">The member that the call binds to.</param>
-      /// <param name="document">The document that holds the call, or null when no document of the solution holds it.</param>
       /// <param name="location">Where find-callers reports the call.</param>
       /// <param name="cancellationToken">The token to cancel the search.</param>
-      /// <returns>The members, or an empty list when no override or implementation can replace the member, as for a call
+      /// <returns>The members, or an empty list when nothing can override or implement the member, or the call is made
       /// through base.</returns>
-      /// <remarks>
-      /// A member counts when it overrides or implements the called member, abstract ones included, see
-      /// <see cref="FindHierarchyMembersAsync"/>.
-      /// </remarks>
-      public async Task<List<ISymbol>> FindAsync(ISymbol member, Document? document, Location location, CancellationToken cancellationToken)
+      public async Task<List<ISymbol>> FindOverridesAndImplementationsAsync(ISymbol member, Location location, CancellationToken cancellationToken)
       {
+         // CallRules counts a call through base for none of these members, so the search is skipped.
          var called = GetMemberTarget(member.OriginalDefinition);
          if (called is not ({ IsVirtual: true } or { IsAbstract: true } or { IsOverride: true, IsSealed: false })
             || await IsThroughBaseAsync(location, cancellationToken))
@@ -359,50 +353,49 @@ internal static class ReferenceSearch
          if (!_hierarchies.TryGetValue(called, out var hierarchy))
             _hierarchies[called] = hierarchy = await FindHierarchyMembersAsync(called, solution, cancellationToken);
 
-         var reached = new List<ISymbol>();
+         var listed = new List<ISymbol>();
          var seen = new HashSet<ISymbol>(DeclarationComparer.Instance) { called };
          foreach (var candidate in hierarchy.Where(candidate => candidate.Locations.Any(site => site.IsInSource) && seen.Add(candidate)))
          {
-            if (await ListsCallUnderAsync(candidate, member, document, location, cancellationToken))
-               reached.Add(candidate);
+            if (await ListsCallUnderAsync(candidate, member, location, cancellationToken))
+               listed.Add(candidate);
          }
 
-         return reached;
+         return listed;
       }
 
       /// <summary>
-      /// Returns the members in source that <paramref name="member"/> overrides or implements, and theirs in turn, that
-      /// the call at <paramref name="location"/> reaches, see <see cref="NamedCallTargets"/>.
+      /// Returns the members in source that <paramref name="member"/> overrides or implements, and theirs in turn, whose
+      /// find-callers search lists the call at <paramref name="location"/>.
       /// </summary>
       /// <param name="member">The member that the call binds to.</param>
-      /// <param name="document">The document that holds the call, or null when no document of the solution holds it.</param>
       /// <param name="location">Where find-callers reports the call.</param>
       /// <param name="cancellationToken">The token to cancel the search.</param>
       /// <returns>The members in the order of <see cref="GetBaseMembersAsync"/>, or an empty list when none is in source or
-      /// the call reaches none of them, as for a call through base.</returns>
-      public async Task<List<ISymbol>> FindBaseMembersAsync(ISymbol member, Document? document, Location location, CancellationToken cancellationToken)
+      /// none lists the call, as for a call through base.</returns>
+      public async Task<List<ISymbol>> FindBaseMembersAsync(ISymbol member, Location location, CancellationToken cancellationToken)
       {
          var called = GetMemberTarget(member.OriginalDefinition);
-         var reached = new List<ISymbol>();
+         var listed = new List<ISymbol>();
          var seen = new HashSet<ISymbol>(DeclarationComparer.Instance) { called };
          foreach (var found in await GetBaseMembersAsync(called, _baseMembers, solution, cancellationToken))
          {
             var candidate = GetMemberTarget(found.OriginalDefinition);
             if (candidate.Locations.Any(site => site.IsInSource)
                && seen.Add(candidate)
-               && await ListsCallUnderAsync(candidate, member, document, location, cancellationToken))
-               reached.Add(candidate);
+               && await ListsCallUnderAsync(candidate, member, location, cancellationToken))
+               listed.Add(candidate);
          }
 
-         return reached;
+         return listed;
       }
 
-      private async Task<bool> ListsCallUnderAsync(ISymbol candidate, ISymbol member, Document? document, Location location, CancellationToken cancellationToken)
+      private async Task<bool> ListsCallUnderAsync(ISymbol candidate, ISymbol member, Location location, CancellationToken cancellationToken)
       {
-         if (!_filters.TryGetValue(candidate, out var filter))
-            _filters[candidate] = filter = new DispatchFilter(candidate, solution, DispatchRule.Implicit, UseScope.Calls);
+         if (!_rules.TryGetValue(candidate, out var rules))
+            _rules[candidate] = rules = new CallRules(candidate, solution, _baseMembers);
 
-         return await filter.ReachesExplicitlyAsync(member, document, location, cancellationToken);
+         return await rules.CountsAsync(member, location, cancellationToken);
       }
    }
 
@@ -1480,6 +1473,15 @@ internal static class ReferenceSearch
          }
       }
    }
+
+   /// <summary>
+   /// Returns whether <paramref name="first"/> and <paramref name="second"/> compare as one member, as a property and
+   /// its accessors do, or two forms of one extension method. See <see cref="GetMemberTarget"/>.
+   /// </summary>
+   internal static bool IsSameMember(ISymbol first, ISymbol second) =>
+      DeclarationComparer.Instance.Equals(
+         GetMemberTarget(GetAccessorOwner(first.OriginalDefinition)),
+         GetMemberTarget(GetAccessorOwner(second.OriginalDefinition)));
 
    /// <summary>
    /// Returns the member that a use of <paramref name="member"/> compares as: the property of a get accessor, or the

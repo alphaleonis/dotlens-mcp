@@ -2735,8 +2735,8 @@ public static class Uses
    /// Each ref struct implements IDisposable, IEnumerator or IWaitable. A ref struct converts to no interface, class,
    /// object or dynamic, so only a receiver of its own type or of a type parameter that allows ref structs holds one.
    /// See ReferenceSearch.CanHoldRefStruct. find_callers and find_references also list the calls through the interface
-   /// members, written or inserted, whatever their receivers can hold. get_outgoing_calls leaves those out until
-   /// dotlens-tqra.
+   /// members, written or inserted, whatever their receivers can hold. get_outgoing_calls leaves the inserted ones out
+   /// until dotlens-tqra.
    /// </summary>
    [Fact]
    public async Task OutgoingCallsAndFindCallers_RefStructsBehindAnInterface_ReachOnlyTheReceiversThatCanHoldARefStruct()
@@ -2843,13 +2843,11 @@ public static class Uses
 
    /// <summary>
    /// Each call names the member it calls on a receiver of an interface, object, class or type parameter type, or of
-   /// the ref struct itself. A type parameter that allows ref structs has no object members to call, so only a receiver
-   /// of its own type reaches RefRes.ToString. See ReferenceSearch.CanHoldRefStruct. find_callers lists every call
-   /// through a member that the ref struct's member overrides or implements, whatever its receiver can hold, and so
-   /// does find_references. get_outgoing_calls leaves the other receivers out until dotlens-tqra.
+   /// the ref struct itself. get_outgoing_calls and find_callers list every call through a member that the ref struct's
+   /// member overrides or implements, whatever its receiver can hold, and so does find_references.
    /// </summary>
    [Fact]
-   public async Task OutgoingCallsAndFindCallers_ExplicitCallsOnARefStructsInterfaces_ReachOnlyTheReceiversThatCanHoldARefStruct()
+   public async Task OutgoingCallsAndFindCallers_ExplicitCallsOnARefStructsInterfaces_ListEveryReceiver()
    {
       var code = """
 using System;
@@ -2908,7 +2906,10 @@ public static class Uses
          Assert.Equivalent(
             new[]
             {
+               ("ViaInterface", "RefRes.Dispose()", 15), ("ViaConditional", "RefRes.Dispose()", 16), ("ViaObject", "RefRes.ToString()", 17),
+               ("ViaValueType", "RefRes.ToString()", 18), ("ViaNoRef", "RefRes.Dispose()", 19),
                ("ViaAllowsRef", "RefRes.Dispose()", 20), ("ViaItself", "RefRes.Dispose()", 21), ("ViaItself", "RefRes.ToString()", 21),
+               ("ViaList", "RefList.this[int]", 22), ("ViaList", "RefList.Count", 22), ("ViaListBinding", "RefList.this[int]", 23),
                ("ViaListAllowsRef", "RefList.this[int]", 24), ("ViaListAllowsRef", "RefList.Count", 24),
                ("ViaListItself", "RefList.this[int]", 25), ("ViaListItself", "RefList.Count", 25),
             },
@@ -3733,15 +3734,16 @@ public static class Uses
          var uses = compilation.GetTypeByMetadataName("Uses") ?? throw new InvalidOperationException("The code declares Uses");
          string[] members = ["En.MoveNext()", "DerivedRes.Dispose()", "Waitable.GetAwaiter()"];
          var inserted = new List<(string Callee, string Method, int Line, int Column)>();
-         var dispatched = new List<(string Callee, string Method, int Line, int Column)>();
+         var namedThrough = new List<(string Callee, string Method, int Line, int Column, string? Through)>();
          foreach (var method in uses.GetMembers().OfType<IMethodSymbol>().Where(method => method.MethodKind == MethodKind.Ordinary))
          {
-            inserted.AddRange((await OutgoingCalls.FindAsync(method, solution, CT))
-               .Where(call => call.Kind is not (OutgoingCallKind.Explicit or OutgoingCallKind.Dispatch) && members.Contains(call.Callee.ToDisplayString()))
+            var calls = await OutgoingCalls.FindAsync(method, solution, CT);
+            inserted.AddRange(calls
+               .Where(call => call.Kind != OutgoingCallKind.Explicit && members.Contains(call.Callee.ToDisplayString()))
                .Select(call => (call.Callee.ToDisplayString(), method.Name, Line(call.Location), Column(call.Location))));
-            dispatched.AddRange((await OutgoingCalls.FindAsync(method, solution, CT))
-               .Where(call => call.Kind == OutgoingCallKind.Dispatch && members.Contains(call.Callee.ToDisplayString()))
-               .Select(call => (call.Callee.ToDisplayString(), method.Name, Line(call.Location), Column(call.Location))));
+            namedThrough.AddRange(calls
+               .Where(call => call.Kind == OutgoingCallKind.Explicit && members.Contains(call.Callee.ToDisplayString()))
+               .Select(call => (call.Callee.ToDisplayString(), method.Name, Line(call.Location), Column(call.Location), call.Through?.ToDisplayString())));
          }
 
          var reported = new List<(string Callee, string Method, int Line, int Column)>();
@@ -3766,7 +3768,7 @@ public static class Uses
          Assert.Equivalent(reachable, inserted, strict: true);
          (string Callee, string Method, int Line, int Column)[] named =
             [("En.MoveNext()", "Explicit", 39, 43), ("En.MoveNext()", "Explicit", 40, 28), ("En.MoveNext()", "Explicit", 41, 45)];
-         Assert.Equivalent(named, dispatched, strict: true);
+         Assert.Equivalent(named.Select(site => (site.Callee, site.Method, site.Line, site.Column, "System.Collections.IEnumerator.MoveNext()")), namedThrough, strict: true);
          (string Callee, string Method, int Line, int Column)[] throughInterfaceOrBase =
          [
             ("En.MoveNext()", "OtherLoop", 24, 63), ("En.MoveNext()", "OtherParameterLoop", 29, 87), ("En.MoveNext()", "Explicit", 39, 9),
@@ -4042,103 +4044,105 @@ public static class Uses
    private const string HidingDispatchFixture = "NamedCallDispatchHiding.cs";
 
    /// <summary>
-   /// The calls of each method of the named-call dispatch fixtures, as in <see cref="ExpectedCalls"/>, the method's own
-   /// calls first and then its Dispatch entries.
+   /// The calls of each method of the named-call dispatch fixtures, as in <see cref="ExpectedCalls"/>, each with the
+   /// member it binds to when that is another: the method's own calls first, then the entries under the overrides and
+   /// implementations of the members they bind to.
    /// </summary>
    /// <remarks>
-   /// Sources lists RoutedWords.Next, and Constrained the Area of the two classes, though their receivers cannot hold
-   /// those types. Find-callers lists both, as it checks no receiver of a named call.
+   /// Sources lists RoutedWords.Next, Constrained the Area of the two classes, and Spans the ref struct's Width, though
+   /// their receivers cannot hold those types. Find-callers lists each, as it checks no receiver of a named call.
    /// </remarks>
-   private static readonly Dictionary<string, (string Callee, int Line, int Column, OutgoingCallKind Kind)[]> ExpectedDispatchCalls = new()
+   private static readonly Dictionary<string, (string Callee, int Line, int Column, OutgoingCallKind Kind, string? Through)[]> ExpectedDispatchCalls = new()
    {
       ["RoutedUses.Shapes"] =
       [
-         ("IRoutedShape.Describe", 112, 13, OutgoingCallKind.Explicit),
-         ("IRoutedShape.Area", 113, 20, OutgoingCallKind.Explicit),
-         ("IRoutedShape.Label", 113, 35, OutgoingCallKind.Explicit),
-         ("string.Length", 113, 41, OutgoingCallKind.Explicit),
-         ("RoutedSquare.Area", 113, 57, OutgoingCallKind.Explicit),
-         ("IRoutedShape.Area", 113, 57, OutgoingCallKind.Explicit),
-         ("RoutedPoint.Area", 113, 72, OutgoingCallKind.Explicit),
-         ("IRoutedShape.Area", 113, 72, OutgoingCallKind.Explicit),
-         ("RoutedCircle.Describe", 112, 13, OutgoingCallKind.Dispatch),
-         ("RoutedCircle.IRoutedShape.Area", 113, 20, OutgoingCallKind.Dispatch),
-         ("RoutedPoint.Area", 113, 20, OutgoingCallKind.Dispatch),
-         ("RoutedSquare.Area", 113, 20, OutgoingCallKind.Dispatch),
-         ("RoutedCircle.Label", 113, 35, OutgoingCallKind.Dispatch),
-         ("RoutedPoint.Label", 113, 35, OutgoingCallKind.Dispatch),
-         ("RoutedSquare.Label", 113, 35, OutgoingCallKind.Dispatch),
+         ("IRoutedShape.Describe", 112, 13, OutgoingCallKind.Explicit, null),
+         ("IRoutedShape.Area", 113, 20, OutgoingCallKind.Explicit, null),
+         ("IRoutedShape.Label", 113, 35, OutgoingCallKind.Explicit, null),
+         ("string.Length", 113, 41, OutgoingCallKind.Explicit, null),
+         ("RoutedSquare.Area", 113, 57, OutgoingCallKind.Explicit, null),
+         ("IRoutedShape.Area", 113, 57, OutgoingCallKind.Explicit, "RoutedSquare.Area"),
+         ("RoutedPoint.Area", 113, 72, OutgoingCallKind.Explicit, null),
+         ("IRoutedShape.Area", 113, 72, OutgoingCallKind.Explicit, "RoutedPoint.Area"),
+         ("RoutedCircle.Describe", 112, 13, OutgoingCallKind.Explicit, "IRoutedShape.Describe"),
+         ("RoutedCircle.IRoutedShape.Area", 113, 20, OutgoingCallKind.Explicit, "IRoutedShape.Area"),
+         ("RoutedPoint.Area", 113, 20, OutgoingCallKind.Explicit, "IRoutedShape.Area"),
+         ("RoutedSquare.Area", 113, 20, OutgoingCallKind.Explicit, "IRoutedShape.Area"),
+         ("RoutedCircle.Label", 113, 35, OutgoingCallKind.Explicit, "IRoutedShape.Label"),
+         ("RoutedPoint.Label", 113, 35, OutgoingCallKind.Explicit, "IRoutedShape.Label"),
+         ("RoutedSquare.Label", 113, 35, OutgoingCallKind.Explicit, "IRoutedShape.Label"),
       ],
       ["RoutedUses.Animals"] =
       [
-         ("RoutedAnimal.Sound", 117, 14, OutgoingCallKind.Explicit),
-         ("RoutedAnimal.Move", 117, 31, OutgoingCallKind.Explicit),
-         ("RoutedBird.Move", 117, 45, OutgoingCallKind.Explicit),
-         ("RoutedAnimal.Move", 117, 45, OutgoingCallKind.Explicit),
-         ("RoutedParrot.Sound", 117, 61, OutgoingCallKind.Explicit),
-         ("RoutedBird.Sound", 117, 61, OutgoingCallKind.Explicit),
-         ("RoutedAnimal.Sound", 117, 61, OutgoingCallKind.Explicit),
-         ("RoutedBird.Sound", 117, 14, OutgoingCallKind.Dispatch),
-         ("RoutedDog.Sound", 117, 14, OutgoingCallKind.Dispatch),
-         ("RoutedParrot.Sound", 117, 14, OutgoingCallKind.Dispatch),
-         ("RoutedPet.Sound", 117, 14, OutgoingCallKind.Dispatch),
-         ("RoutedBird.Move", 117, 31, OutgoingCallKind.Dispatch),
-         ("RoutedPenguin.Move", 117, 31, OutgoingCallKind.Dispatch),
-         ("RoutedPenguin.Move", 117, 45, OutgoingCallKind.Dispatch),
+         ("RoutedAnimal.Sound", 117, 14, OutgoingCallKind.Explicit, null),
+         ("RoutedAnimal.Move", 117, 31, OutgoingCallKind.Explicit, null),
+         ("RoutedBird.Move", 117, 45, OutgoingCallKind.Explicit, null),
+         ("RoutedAnimal.Move", 117, 45, OutgoingCallKind.Explicit, "RoutedBird.Move"),
+         ("RoutedParrot.Sound", 117, 61, OutgoingCallKind.Explicit, null),
+         ("RoutedBird.Sound", 117, 61, OutgoingCallKind.Explicit, "RoutedParrot.Sound"),
+         ("RoutedAnimal.Sound", 117, 61, OutgoingCallKind.Explicit, "RoutedParrot.Sound"),
+         ("RoutedBird.Sound", 117, 14, OutgoingCallKind.Explicit, "RoutedAnimal.Sound"),
+         ("RoutedDog.Sound", 117, 14, OutgoingCallKind.Explicit, "RoutedAnimal.Sound"),
+         ("RoutedParrot.Sound", 117, 14, OutgoingCallKind.Explicit, "RoutedAnimal.Sound"),
+         ("RoutedPet.Sound", 117, 14, OutgoingCallKind.Explicit, "RoutedAnimal.Sound"),
+         ("RoutedBird.Move", 117, 31, OutgoingCallKind.Explicit, "RoutedAnimal.Move"),
+         ("RoutedPenguin.Move", 117, 31, OutgoingCallKind.Explicit, "RoutedAnimal.Move"),
+         ("RoutedPenguin.Move", 117, 45, OutgoingCallKind.Explicit, "RoutedBird.Move"),
       ],
       ["RoutedUses.Sources"] =
       [
-         ("IRoutedSource<T>.Next", 119, 69, OutgoingCallKind.Explicit),
-         ("RoutedNumbers.Next", 119, 69, OutgoingCallKind.Dispatch),
-         ("RoutedWords.Next", 119, 69, OutgoingCallKind.Dispatch),
+         ("IRoutedSource<T>.Next", 119, 69, OutgoingCallKind.Explicit, null),
+         ("RoutedNumbers.Next", 119, 69, OutgoingCallKind.Explicit, "IRoutedSource<T>.Next"),
+         ("RoutedWords.Next", 119, 69, OutgoingCallKind.Explicit, "IRoutedSource<T>.Next"),
       ],
       ["RoutedUses.Constrained"] =
       [
-         ("IRoutedShape.Area", 123, 13, OutgoingCallKind.Explicit),
-         ("RoutedCircle.IRoutedShape.Area", 123, 13, OutgoingCallKind.Dispatch),
-         ("RoutedPoint.Area", 123, 13, OutgoingCallKind.Dispatch),
-         ("RoutedSquare.Area", 123, 13, OutgoingCallKind.Dispatch),
+         ("IRoutedShape.Area", 123, 13, OutgoingCallKind.Explicit, null),
+         ("RoutedCircle.IRoutedShape.Area", 123, 13, OutgoingCallKind.Explicit, "IRoutedShape.Area"),
+         ("RoutedPoint.Area", 123, 13, OutgoingCallKind.Explicit, "IRoutedShape.Area"),
+         ("RoutedSquare.Area", 123, 13, OutgoingCallKind.Explicit, "IRoutedShape.Area"),
       ],
       ["RoutedUses.Spans"] =
       [
-         ("IRoutedSpan.Width", 127, 12, OutgoingCallKind.Explicit),
-         ("IRoutedSpan.Width", 127, 28, OutgoingCallKind.Explicit),
-         ("RoutedSpanShape.Width", 127, 28, OutgoingCallKind.Dispatch),
+         ("IRoutedSpan.Width", 127, 12, OutgoingCallKind.Explicit, null),
+         ("IRoutedSpan.Width", 127, 28, OutgoingCallKind.Explicit, null),
+         ("RoutedSpanShape.Width", 127, 12, OutgoingCallKind.Explicit, "IRoutedSpan.Width"),
+         ("RoutedSpanShape.Width", 127, 28, OutgoingCallKind.Explicit, "IRoutedSpan.Width"),
       ],
       ["RoutedUses.Made"] =
       [
-         ("IRoutedMaker.Make", 131, 9, OutgoingCallKind.Explicit),
-         ("RoutedMaker.Make", 131, 9, OutgoingCallKind.Dispatch),
+         ("IRoutedMaker.Make", 131, 9, OutgoingCallKind.Explicit, null),
+         ("RoutedMaker.Make", 131, 9, OutgoingCallKind.Explicit, "IRoutedMaker.Make"),
       ],
       ["RoutedPenguin.Move"] =
       [
-         ("RoutedBird.Move", 70, 42, OutgoingCallKind.Explicit),
+         ("RoutedBird.Move", 70, 42, OutgoingCallKind.Explicit, null),
       ],
       ["RoutedAbstractUses.Vehicles"] =
       [
-         ("RoutedVehicle.Wheels", 37, 65, OutgoingCallKind.Explicit),
-         ("RoutedBike.Wheels", 37, 65, OutgoingCallKind.Dispatch),
-         ("RoutedTruck.Wheels", 37, 65, OutgoingCallKind.Dispatch),
+         ("RoutedVehicle.Wheels", 37, 65, OutgoingCallKind.Explicit, null),
+         ("RoutedBike.Wheels", 37, 65, OutgoingCallKind.Explicit, "RoutedVehicle.Wheels"),
+         ("RoutedTruck.Wheels", 37, 65, OutgoingCallKind.Explicit, "RoutedVehicle.Wheels"),
       ],
       ["RoutedAbstractUses.Tools"] =
       [
-         ("IRoutedTool.Use", 39, 55, OutgoingCallKind.Explicit),
-         ("IRoutedSealedTool.IRoutedTool.Use", 39, 55, OutgoingCallKind.Dispatch),
-         ("RoutedHammer.Use", 39, 55, OutgoingCallKind.Dispatch),
+         ("IRoutedTool.Use", 39, 55, OutgoingCallKind.Explicit, null),
+         ("IRoutedSealedTool.IRoutedTool.Use", 39, 55, OutgoingCallKind.Explicit, "IRoutedTool.Use"),
+         ("RoutedHammer.Use", 39, 55, OutgoingCallKind.Explicit, "IRoutedTool.Use"),
       ],
       ["RoutedHidingUses.Lamps"] =
       [
-         ("RoutedLamp.Glow", 49, 79, OutgoingCallKind.Explicit),
-         ("RoutedNewLamp.Glow", 49, 96, OutgoingCallKind.Explicit),
-         ("RoutedNewLampChild.Glow", 49, 96, OutgoingCallKind.Dispatch),
+         ("RoutedLamp.Glow", 49, 79, OutgoingCallKind.Explicit, null),
+         ("RoutedNewLamp.Glow", 49, 96, OutgoingCallKind.Explicit, null),
+         ("RoutedNewLampChild.Glow", 49, 96, OutgoingCallKind.Explicit, "RoutedNewLamp.Glow"),
       ],
       ["RoutedHidingUses.Switches"] =
       [
-         ("IRoutedSwitch.Flip", 53, 15, OutgoingCallKind.Explicit),
-         ("RoutedSwitch.Flip", 54, 13, OutgoingCallKind.Explicit),
-         ("IRoutedSwitch.Flip", 54, 13, OutgoingCallKind.Explicit),
-         ("RoutedResetSwitch.Flip", 53, 15, OutgoingCallKind.Dispatch),
-         ("RoutedSwitch.Flip", 53, 15, OutgoingCallKind.Dispatch),
+         ("IRoutedSwitch.Flip", 53, 15, OutgoingCallKind.Explicit, null),
+         ("RoutedSwitch.Flip", 54, 13, OutgoingCallKind.Explicit, null),
+         ("IRoutedSwitch.Flip", 54, 13, OutgoingCallKind.Explicit, "RoutedSwitch.Flip"),
+         ("RoutedResetSwitch.Flip", 53, 15, OutgoingCallKind.Explicit, "IRoutedSwitch.Flip"),
+         ("RoutedSwitch.Flip", 53, 15, OutgoingCallKind.Explicit, "IRoutedSwitch.Flip"),
       ],
    };
 
@@ -4158,31 +4162,39 @@ public static class Uses
 
       Assert.Equal(
          ExpectedDispatchCalls[method],
-         calls.Select(c => (c.Callee.ToDisplayString().Replace("ReferenceSearchTestProject.", "").Replace("()", ""), Line(c.Location), Column(c.Location), c.Kind)));
+         calls.Select(c => (Name(c.Callee), Line(c.Location), Column(c.Location), c.Kind, c.Through is { } through ? Name(through) : null)));
       var listed = result.Data.OutgoingCalls ?? throw new InvalidOperationException("Compact verbosity lists outgoing calls");
-      Assert.Equal(ExpectedDispatchCalls[method].Select(c => (c.Line, c.Column, c.Kind)), listed.Select(c => (c.CallSite.Line, c.CallSite.Column, c.Kind)));
+      Assert.Equal(
+         ExpectedDispatchCalls[method].Select(c => (c.Line, c.Column, c.Kind, c.Through)),
+         listed.Select(c => (c.CallSite.Line, c.CallSite.Column, c.Kind, c.Through is { } through ? Describe(through) : null)));
       Assert.Equal(ExpectedDispatchCalls[method].Length, result.Data.OutgoingCallCount);
       Assert.All(listed, c => Assert.Contains(c.CallSite.FilePath, new[] { DispatchFixture, AbstractDispatchFixture, HidingDispatchFixture }));
    }
 
    [Fact]
-   public async Task GetOutgoingCalls_NamedCallsThroughVirtualMembers_ListEachOverrideWithTheDispatchKind()
+   public async Task GetOutgoingCalls_NamedCallsThroughVirtualMembers_ListEachOverrideWithTheKindOfTheSiteThroughTheBoundMember()
    {
       var result = await GetOutgoingCallsAsync(new LookupByName { Name = "RoutedUses.Animals" });
 
       Assert.Equal(
          [
-            ("RoutedAnimal.Sound", Kinds(OutgoingCallKind.Explicit)),
-            ("RoutedAnimal.Move", Kinds(OutgoingCallKind.Explicit)),
-            ("RoutedBird.Move", Kinds(OutgoingCallKind.Explicit, OutgoingCallKind.Dispatch)),
-            ("RoutedParrot.Sound", Kinds(OutgoingCallKind.Explicit, OutgoingCallKind.Dispatch)),
-            ("RoutedBird.Sound", Kinds(OutgoingCallKind.Explicit, OutgoingCallKind.Dispatch)),
-            ("RoutedDog.Sound", Kinds(OutgoingCallKind.Dispatch)),
-            ("RoutedPet.Sound", Kinds(OutgoingCallKind.Dispatch)),
-            ("RoutedPenguin.Move", Kinds(OutgoingCallKind.Dispatch)),
+            ("RoutedAnimal.Sound", Kinds(OutgoingCallKind.Explicit), null),
+            ("RoutedAnimal.Move", Kinds(OutgoingCallKind.Explicit), null),
+            ("RoutedBird.Move", Kinds(OutgoingCallKind.Explicit), null),
+            ("RoutedAnimal.Move", Kinds(OutgoingCallKind.Explicit), "RoutedBird.Move"),
+            ("RoutedParrot.Sound", Kinds(OutgoingCallKind.Explicit), null),
+            ("RoutedBird.Sound", Kinds(OutgoingCallKind.Explicit), "RoutedParrot.Sound"),
+            ("RoutedAnimal.Sound", Kinds(OutgoingCallKind.Explicit), "RoutedParrot.Sound"),
+            ("RoutedBird.Sound", Kinds(OutgoingCallKind.Explicit), "RoutedAnimal.Sound"),
+            ("RoutedDog.Sound", Kinds(OutgoingCallKind.Explicit), "RoutedAnimal.Sound"),
+            ("RoutedParrot.Sound", Kinds(OutgoingCallKind.Explicit), "RoutedAnimal.Sound"),
+            ("RoutedPet.Sound", Kinds(OutgoingCallKind.Explicit), "RoutedAnimal.Sound"),
+            ("RoutedBird.Move", Kinds(OutgoingCallKind.Explicit), "RoutedAnimal.Move"),
+            ("RoutedPenguin.Move", Kinds(OutgoingCallKind.Explicit), "RoutedAnimal.Move"),
+            ("RoutedPenguin.Move", Kinds(OutgoingCallKind.Explicit), "RoutedBird.Move"),
          ],
-         Callees(result));
-      Assert.Equal(8, result.Data.OutgoingCallCount);
+         CalleesWithThrough(result));
+      Assert.Equal(14, result.Data.OutgoingCallCount);
    }
 
    /// <summary>
@@ -4209,23 +4221,26 @@ public static class Uses
    }
 
    /// <summary>
-   /// The limit of 4 callees ends at the site of parrot.Sound(), whose bound member comes before the members it overrides.
+   /// The limit of 6 callees ends inside the site of parrot.Sound(), whose bound member comes before the members it
+   /// overrides.
    /// </summary>
    [Fact]
    public async Task GetOutgoingCalls_LimitInsideASiteWithBaseMembers_KeepsTheBoundMemberOfTheSite()
    {
       var result = await new GetOutgoingCallsTool(_fixture.Workspace, new SymbolLookupService(_fixture.Workspace))
-         .GetOutgoingCallsAsync(new LookupByName { Name = "RoutedUses.Animals" }, maxResults: 4, cancellationToken: CT);
+         .GetOutgoingCallsAsync(new LookupByName { Name = "RoutedUses.Animals" }, maxResults: 6, cancellationToken: CT);
 
       Assert.Equal(
          [
-            ("RoutedAnimal.Sound", Kinds(OutgoingCallKind.Explicit)),
-            ("RoutedAnimal.Move", Kinds(OutgoingCallKind.Explicit)),
-            ("RoutedBird.Move", Kinds(OutgoingCallKind.Explicit, OutgoingCallKind.Dispatch)),
-            ("RoutedParrot.Sound", Kinds(OutgoingCallKind.Explicit, OutgoingCallKind.Dispatch)),
+            ("RoutedAnimal.Sound", Kinds(OutgoingCallKind.Explicit), null),
+            ("RoutedAnimal.Move", Kinds(OutgoingCallKind.Explicit), null),
+            ("RoutedBird.Move", Kinds(OutgoingCallKind.Explicit), null),
+            ("RoutedAnimal.Move", Kinds(OutgoingCallKind.Explicit), "RoutedBird.Move"),
+            ("RoutedParrot.Sound", Kinds(OutgoingCallKind.Explicit), null),
+            ("RoutedBird.Sound", Kinds(OutgoingCallKind.Explicit), "RoutedParrot.Sound"),
          ],
-         Callees(result));
-      Assert.Equal(8, result.Data.OutgoingCallCount);
+         CalleesWithThrough(result));
+      Assert.Equal(14, result.Data.OutgoingCallCount);
    }
 
    /// <summary>
@@ -4235,10 +4250,6 @@ public static class Uses
    /// override below it, a re-abstracted interface member, members that hide a virtual member with new and their
    /// overrides, and a class that implements an interface again.
    /// </summary>
-   /// <remarks>
-   /// find_callers lists the call of IRoutedSpan.Width on an IRoutedSpan, which cannot hold the ref struct
-   /// RoutedSpanShape, under RoutedSpanShape.Width. get_outgoing_calls leaves it out until dotlens-tqra.
-   /// </remarks>
    [Fact]
    public async Task OutgoingCallsAndFindCallers_NamedCallsThroughVirtualMembers_ListEachOtherInBothDirections()
    {
@@ -4262,24 +4273,22 @@ public static class Uses
          var listed = callsByMethod
             .SelectMany(entry => entry.Calls
                .Where(call => ReferenceSearch.DeclarationComparer.Instance.Equals(call.Callee, member))
-               .Select(call => (entry.Method.Name, Line(call.Location), Column(call.Location))))
+               .Select(call => (entry.Method.Name, Line(call.Location), Column(call.Location), call.Through?.ToDisplayString())))
             .Distinct()
             .Order()
             .ToList();
-         var reported = new List<(string Method, int Line, int Column)>();
+         var reported = new List<(string Method, int Line, int Column, string? Through)>();
          foreach (var caller in await ReferenceSearch.FindCallersAsync(member, solution, CT))
          {
             foreach (var (method, _) in callsByMethod.Where(entry => IsDeclaredIn(caller.CallingSymbol, entry.Method)))
-               reported.AddRange(caller.Locations.Select(location => (method.Name, Line(location), Column(location))));
+               reported.AddRange(caller.Sites.Select(site => (method.Name, Line(site.Location), Column(site.Location), site.Through?.ToDisplayString())));
          }
 
          var found = reported.Distinct().Order().ToList();
-         List<(string, int, int)> findCallersOnly = member.ToDisplayString() == "ReferenceSearchTestProject.RoutedSpanShape.Width()" ? [("Spans", 127, 12)] : [];
-         if (!listed.Concat(findCallersOnly).Order().SequenceEqual(found))
+         if (!listed.SequenceEqual(found))
             differences.Add($"{member.ToDisplayString()}: get_outgoing_calls lists [{string.Join(", ", listed)}], find_callers lists [{string.Join(", ", found)}]");
       }
 
-      Assert.Contains(members, member => member.ToDisplayString() == "ReferenceSearchTestProject.RoutedSpanShape.Width()");
       Assert.Empty(differences);
    }
 
@@ -4323,7 +4332,8 @@ public static class Uses
    /// written or inserted: under every implementation of the member, whatever the receiver can hold.
    /// </summary>
    /// <remarks>
-   /// get_outgoing_calls lists such a call only under the implementations that its receiver can hold until dotlens-tqra.
+   /// get_outgoing_calls lists an inserted call only under the implementations that its receiver can hold until
+   /// dotlens-tqra.
    /// find_references lists the calls under every implementation too, see <see cref="WithEveryType"/>.
    /// </remarks>
    private static IEnumerable<(string Type, string Method)> UnderEveryImplementation(IEnumerable<string> types, IEnumerable<string> methods) =>
@@ -4812,10 +4822,10 @@ public static class Creations
    private static string CallerName(IMethodSymbol constructor) => constructor.ContainingType.ToDisplayString().Replace("Shapes.", "");
 
    /// <summary>
-   /// A call of ToString on object reaches the ToString of 50 classes, more than analyze_method lists by default.
+   /// A call of ToString on object is listed under the ToString of 50 classes, more than analyze_method lists by default.
    /// </summary>
    [Fact]
-   public async Task OutgoingCalls_MoreDispatchEntriesThanTheLimit_ListEveryCallOfTheMethodBeforeAnyDispatchEntry()
+   public async Task OutgoingCalls_MoreOverridesThanTheLimit_ListEveryCallOfTheMethodBeforeAnyEntryUnderAnOverride()
    {
       var code = """
 public static class Uses
@@ -4847,7 +4857,9 @@ public sealed class Res : System.IDisposable { public void Dispose() { } }
       Assert.Equal(
          [(5, 15, OutgoingCallKind.Explicit), (6, 9, OutgoingCallKind.Using), (6, 34, OutgoingCallKind.Explicit), (7, 16, OutgoingCallKind.Explicit)],
          calls.Take(4).Select(c => (c.CallSite.Line, c.CallSite.Column, c.Kind)));
-      Assert.Equal(Enumerable.Repeat((5, 15, OutgoingCallKind.Dispatch), 46), calls.Skip(4).Select(c => (c.CallSite.Line, c.CallSite.Column, c.Kind)));
+      Assert.Equal(
+         Enumerable.Repeat<(int, int, OutgoingCallKind, string?)>((5, 15, OutgoingCallKind.Explicit, "object.ToString"), 46),
+         calls.Skip(4).Select(c => (c.CallSite.Line, c.CallSite.Column, c.Kind, c.Through is { } through ? $"{through.ContainingType}.{through.Name}" : null)));
       Assert.Equal(54, analysis.Data.OutgoingCallCount);
       Assert.Equal(
          ["object.ToString", "Res.Dispose", "Res..ctor", "Uses.Later"],
@@ -4896,8 +4908,8 @@ public static class Uses
       [
          ("Base.M()", 7, 48, OutgoingCallKind.Explicit),
          ("Hide.M()", 7, 55, OutgoingCallKind.Explicit),
-         .. withOverride ? [("Over.M()", 7, 48, OutgoingCallKind.Dispatch)] : Array.Empty<(string, int, int, OutgoingCallKind)>(),
-         ("Hide2.M()", 7, 55, OutgoingCallKind.Dispatch),
+         .. withOverride ? [("Over.M()", 7, 48, OutgoingCallKind.Explicit)] : Array.Empty<(string, int, int, OutgoingCallKind)>(),
+         ("Hide2.M()", 7, 55, OutgoingCallKind.Explicit),
       ];
       Assert.Equal(expected, calls.Select(call => (call.Callee.ToDisplayString(), Line(call.Location), Column(call.Location), call.Kind)));
       Assert.Equivalent(expected.Select(call => (call.Callee, call.Line, call.Column)), reported, strict: true);
@@ -5959,6 +5971,10 @@ public static class Uses
       [.. (result.Data.OutgoingCalls ?? throw new InvalidOperationException("Compact verbosity lists outgoing calls"))
          .Select(c => (Describe(c.Symbol), Kinds([.. c.CallKinds])))];
 
+   private static List<(string Callee, string Kinds, string? Through)> CalleesWithThrough(ToolResult<OutgoingCallsResponse> result) =>
+      [.. (result.Data.OutgoingCalls ?? throw new InvalidOperationException("Compact verbosity lists outgoing calls"))
+         .Select(c => (Describe(c.Symbol), Kinds([.. c.CallKinds]), c.Through is { } through ? Describe(through) : null))];
+
    private static string Kinds(params OutgoingCallKind[] kinds) => string.Join(", ", kinds);
 
    /// <summary>
@@ -6005,4 +6021,6 @@ public static class Uses
 
    private static string Describe(SymbolResponse symbol) =>
       $"{symbol.ContainingType}.{symbol.Name}".Replace("ReferenceSearchTestProject.", "");
+
+   private static string Name(ISymbol symbol) => symbol.ToDisplayString().Replace("ReferenceSearchTestProject.", "").Replace("()", "");
 }

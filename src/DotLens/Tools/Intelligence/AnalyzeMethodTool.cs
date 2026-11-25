@@ -26,8 +26,8 @@ public class AnalyzeMethodTool
       Get comprehensive method analysis in ONE CALL: signature + callers + outgoing calls + location.
       Outgoing calls are those that get_outgoing_calls lists, one entry per call, with its kind.
       A method group, a method handed over as a delegate or function pointer, has an entry of kind methodGroup.
-      A call or method group that binds to a member overriding or implementing other members in the solution has an entry of its own kind for each of those that find_callers lists it under, unless it is made through base.
-      A call or method group through a virtual, abstract or interface member has one more entry, of kind dispatch, for each override or implementation in the solution that find_callers lists it under, abstract ones included. These entries come after the method's own calls, so maxOutgoingCalls cuts them first.
+      A call or method group also has an entry of its own kind, with `through` naming the member it binds to, for each member in the solution that the bound member overrides or implements and each override or implementation of it, abstract ones included, so the entries match where find_callers lists the call. A call through base has only the entry of the member it names, and a call of a member that only hides another has none for that other.
+      The entries under the overrides and implementations of bound members come after all others, so maxOutgoingCalls cuts them first.
       A call that the compiler inserts through generic types or type parameters with complex constraints can be listed for implementations that no construction reaches.
       """)]
    public async Task<ToolResult<AnalyzeMethodResponse>> AnalyzeMethodAsync(
@@ -144,7 +144,11 @@ public class AnalyzeMethodTool
             Symbol = await RoslynHelpers.CreateSymbolResponseAsync(
                call.Callee, verbosity, solution, _workspaceManager.SolutionPath, _workspaceManager.UseAbsolutePaths, cancellationToken),
             CallSite = call.Location.GetLineSpan().ToSymbolLocation(_workspaceManager.FormatPath),
-            Kind = call.Kind
+            Kind = call.Kind,
+            Through = call.Through is { } through
+               ? await RoslynHelpers.CreateSymbolResponseAsync(
+                  through, verbosity, solution, _workspaceManager.SolutionPath, _workspaceManager.UseAbsolutePaths, cancellationToken)
+               : null,
          });
       }
 
@@ -177,7 +181,7 @@ public record AnalyzeMethodResponse
    [Description("Total outgoing call count (useful when OutgoingCalls list is truncated or null in Summary mode).")]
    public int? OutgoingCallCount { get; init; }
 
-   [Description("Each call that this method makes, with its site and kind: its own calls in source order, then its dispatch entries. Null when verbosity is Summary.")]
+   [Description("Each call that this method makes, with its site and kind: in source order, then the entries under overrides and implementations. Null when verbosity is Summary.")]
    public IReadOnlyList<OutgoingCallInfo>? OutgoingCalls { get; init; }
 }
 
@@ -194,6 +198,12 @@ public record OutgoingCallInfo
 
    [Description("How the method makes the call.")]
    public required OutgoingCallKind Kind { get; init; }
+
+   [Description("""
+      The member that the call binds to when it is not this one: a member that this one overrides or implements, or an
+      override or implementation of this one. Absent for a direct call.
+      """)]
+   public SymbolResponse? Through { get; init; }
 }
 
 /// <summary>
