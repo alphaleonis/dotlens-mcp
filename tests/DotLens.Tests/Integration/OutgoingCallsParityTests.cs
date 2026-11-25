@@ -349,7 +349,7 @@ public class OutgoingCallsParityTests : IClassFixture<ReferenceSearchFixtureWork
       [ImplicitCallShapes.DelegateInvoke] = "ParityUses.Callback",
       [ImplicitCallShapes.Conversion] = "ParityUses.Convert",
       [ImplicitCallShapes.TrueOrFalse] = "ParityUses.Condition",
-      [ImplicitCallShapes.TypeParameterUsing] = "ParityUses.GenericRelease",
+      [ImplicitCallShapes.Using] = "ParityUses.GenericRelease",
       [ImplicitCallShapes.TupleEquality] = "ParityUses.TupleEquals",
       [ImplicitCallShapes.CollectionExpression] = "ParityUses.Collect",
       [ImplicitCallShapes.AsyncMethodBuilder] = "ParityUses.Built",
@@ -458,8 +458,8 @@ public class OutgoingCallsParityTests : IClassFixture<ReferenceSearchFixtureWork
 
    /// <summary>
    /// The method awaits a Task, loops over a List&lt;int&gt; and interpolates a string. The await and the loop call
-   /// framework members. The string converts to no handler, and Task names no async method builder, so neither makes a
-   /// call to list.
+   /// framework members, the Dispose of the struct List&lt;int&gt;.Enumerator included. The string converts to no
+   /// handler, and Task names no async method builder, so neither makes a call to list.
    /// </summary>
    [Fact]
    public async Task OutgoingCalls_LibraryCallees_ListTheFrameworkMembersThatTheAwaitAndTheLoopCall()
@@ -467,7 +467,6 @@ public class OutgoingCallsParityTests : IClassFixture<ReferenceSearchFixtureWork
       var lookup = new LookupByName { Name = "ParityUses.Library" };
       var compilation = await _fixture.Workspace.EnsureSolutionLoaded().Projects.First().GetCompilationAsync(CT)
          ?? throw new InvalidOperationException("The fixture project compiles");
-      var dispose = Assert.Single(compilation.GetSpecialType(SpecialType.System_IDisposable).GetMembers("Dispose"));
       var unsafeOnCompleted = Assert.Single(compilation.GetTypeByMetadataName("System.Runtime.CompilerServices.ICriticalNotifyCompletion")?.GetMembers("UnsafeOnCompleted") ?? []);
 
       var callees = await GetOutgoingCallsAsync(lookup);
@@ -481,16 +480,15 @@ public class OutgoingCallsParityTests : IClassFixture<ReferenceSearchFixtureWork
          ("System.Runtime.CompilerServices.TaskAwaiter.IsCompleted", 411, 7, OutgoingCallKind.Await),
          ("System.Threading.Tasks.Task.GetAwaiter", 411, 7, OutgoingCallKind.Await),
          ("System.Collections.Generic.List<T>.Enumerator.Current", 412, 7, OutgoingCallKind.ForEach),
+         ("System.Collections.Generic.List<T>.Enumerator.Dispose", 412, 7, OutgoingCallKind.ForEach),
          ("System.Collections.Generic.List<T>.Enumerator.MoveNext", 412, 7, OutgoingCallKind.ForEach),
          ("System.Collections.Generic.List<T>.GetEnumerator", 412, 7, OutgoingCallKind.ForEach),
-         ("System.IDisposable.Dispose", 412, 7, OutgoingCallKind.ForEach),
          ("System.Console.WriteLine", 413, 18, OutgoingCallKind.Explicit),
          ("ParityUses.Trace", 414, 7, OutgoingCallKind.Explicit),
       ];
       var calls = analysis.Data.OutgoingCalls ?? throw new InvalidOperationException("Compact verbosity lists outgoing calls");
       Assert.Equal(bound, calls.Take(bound.Length).Select(c => (Describe(c.Symbol), c.CallSite.Line, c.CallSite.Column, c.Kind)));
       var hierarchy = SourceHierarchy(compilation, unsafeOnCompleted).Select(member => (Name(member.ContainingType) + "." + member.Name, 411, 7, OutgoingCallKind.Await, "System.Runtime.CompilerServices.ICriticalNotifyCompletion.UnsafeOnCompleted"))
-         .Concat(SourceHierarchy(compilation, dispose).Select(member => (Name(member.ContainingType) + "." + member.Name, 412, 7, OutgoingCallKind.ForEach, "System.IDisposable.Dispose")))
          .ToList();
       Assert.Equivalent(
          hierarchy,
@@ -2652,6 +2650,101 @@ public static class Uses
    }
 
    /// <summary>
+   /// Each using, await using and foreach disposes a resource or an enumerator of a class or struct, explicit
+   /// implementations and a nullable struct included, or of an interface. See ImplicitCalls.BindDispose.
+   /// </summary>
+   [Fact]
+   public async Task OutgoingCallsAndFindCallers_UsingsAndLoops_BindDisposeToTheImplementationOfTheStaticType()
+   {
+      var code = """
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+
+public class Res : IDisposable { public void Dispose() { } }
+public sealed class Other : IDisposable { public void Dispose() { } }
+public sealed class Hidden : IDisposable { void IDisposable.Dispose() { } }
+public struct Value : IDisposable { public void Dispose() { } }
+public sealed class AsyncHidden : IAsyncDisposable { ValueTask IAsyncDisposable.DisposeAsync() => default; }
+public struct Cursor : IEnumerator<int> { public int Current => 0; object IEnumerator.Current => 0; public bool MoveNext() => false; public void Reset() { } public void Dispose() { } }
+public sealed class Cursors { public Cursor GetEnumerator() => default; }
+
+public static class Uses
+{
+    public static void Typed() { using (IDisposable d = new Res()) { } }
+    public static void Concrete(Res r) { using (r) { } }
+    public static void Declared() { using var h = new Hidden(); }
+    public static void Explicit(Hidden h) { using (h) { } }
+    public static void Nullable(Value? v) { using (v) { } }
+    public static async Task AsyncExplicit(AsyncHidden a) { await using (a) { } }
+    public static void LoopStruct(Cursors c) { foreach (var i in c) { } }
+    public static void LoopInterface(IEnumerable<int> e) { foreach (var i in e) { } }
+}
+""";
+      const string Dispose = "System.IDisposable.Dispose()";
+      const string HiddenDispose = "Hidden.System.IDisposable.Dispose()";
+      const string HiddenDisposeAsync = "AsyncHidden.System.IAsyncDisposable.DisposeAsync()";
+      string[] implementations = ["Res.Dispose()", "Other.Dispose()", HiddenDispose, "Value.Dispose()", "Cursor.Dispose()"];
+      var (workspace, document) = TestHelpers.CreateWorkspaceWithCode(code);
+      try
+      {
+         var solution = workspace.CurrentSolution;
+         var compilation = await document.Project.GetCompilationAsync(CT) ?? throw new InvalidOperationException("The project compiles");
+         var uses = compilation.GetTypeByMetadataName("Uses") ?? throw new InvalidOperationException("The code declares Uses");
+
+         var outgoing = new List<(string Member, string Caller, int Line, string? Through)>();
+         foreach (var method in uses.GetMembers().OfType<IMethodSymbol>().Where(method => method.MethodKind == MethodKind.Ordinary))
+         {
+            outgoing.AddRange((await OutgoingCalls.FindAsync(method, solution, CT))
+               .Where(call => call.Callee.Name.EndsWith("Dispose", StringComparison.Ordinal) || call.Callee.Name.EndsWith("DisposeAsync", StringComparison.Ordinal))
+               .Select(call => (call.Callee.ToDisplayString(), method.Name, Line(call.Location), call.Through?.ToDisplayString())));
+         }
+
+         var callers = new List<(string Member, string Caller, int Line, string? Through)>();
+         var references = new List<(string Member, int Line, string Definition)>();
+         var members = new[] { "Res", "Other", "Hidden", "Value", "Cursor", "AsyncHidden" }
+            .SelectMany(type => compilation.GetTypeByMetadataName(type)?.GetMembers().OfType<IMethodSymbol>() ?? [])
+            .Where(method => method.Name.EndsWith("Dispose", StringComparison.Ordinal) || method.Name.EndsWith("DisposeAsync", StringComparison.Ordinal));
+         foreach (var member in members)
+         {
+            foreach (var caller in await ReferenceSearch.FindCallersAsync(member, solution, CT))
+               callers.AddRange(caller.Sites.Select(site => (member.ToDisplayString(), caller.CallingSymbol?.Name ?? "", Line(site.Location), site.Through?.ToDisplayString())));
+            foreach (var reference in await ReferenceSearch.FindReferencesAsync(member, solution, CT))
+               references.Add((member.ToDisplayString(), Line(reference.Location), reference.Definition.ToDisplayString()));
+         }
+
+         (string Member, string Caller, int Line, string? Through)[] throughInterface =
+         [
+            .. implementations.Select(member => (member, "Typed", 16, (string?)Dispose)),
+            .. implementations.Select(member => (member, "LoopInterface", 23, (string?)Dispose)),
+         ];
+         (string Member, string Caller, int Line, string? Through)[] direct =
+         [
+            ("Res.Dispose()", "Concrete", 17, null),
+            (HiddenDispose, "Declared", 18, null),
+            (HiddenDispose, "Explicit", 19, null),
+            ("Value.Dispose()", "Nullable", 20, null),
+            (HiddenDisposeAsync, "AsyncExplicit", 21, null),
+            ("Cursor.Dispose()", "LoopStruct", 22, null),
+         ];
+         Assert.Equivalent(
+            direct.Concat(throughInterface).Concat([(Dispose, "Typed", 16, null), (Dispose, "LoopInterface", 23, null)]),
+            outgoing,
+            strict: true);
+         Assert.Equivalent(direct.Concat(throughInterface), callers, strict: true);
+         Assert.Equivalent(
+            direct.Select(call => (call.Member, call.Line, call.Member)).Concat(throughInterface.Select(call => (call.Member, call.Line, Dispose))),
+            references,
+            strict: true);
+      }
+      finally
+      {
+         workspace.Dispose();
+      }
+   }
+
+   /// <summary>
    /// Each ref struct implements IDisposable, IEnumerator or IWaitable. A ref struct converts to no interface, class,
    /// object or dynamic, so only a receiver of its own type or of a type parameter that allows ref structs holds one.
    /// See ReferenceSearch.CanHoldRefStruct. get_outgoing_calls, find_callers and find_references also list the calls
@@ -2725,7 +2818,8 @@ public static class Uses
          Assert.Equivalent(
             new[]
             {
-               ("Interface", "System.IDisposable.Dispose()", 18), ("Class", "Res.Dispose()", 20), ("AllowsRef", "System.IDisposable.Dispose()", 21),
+               ("Interface", "System.IDisposable.Dispose()", 18), ("Dynamic", "System.IDisposable.Dispose()", 19), ("Class", "Res.Dispose()", 20),
+               ("AllowsRef", "System.IDisposable.Dispose()", 21),
                ("NoRef", "System.IDisposable.Dispose()", 22), ("Itself", "RefRes.Dispose()", 23),
                ("Loop", "System.Collections.IEnumerable.GetEnumerator()", 24), ("Loop", "System.Collections.IEnumerator.MoveNext()", 24),
                ("Loop", "System.Collections.IEnumerator.Current", 24), ("Loop", "System.IDisposable.Dispose()", 24),
@@ -2751,10 +2845,10 @@ public static class Uses
          ];
          (string Member, string Caller)[] throughInterfaceCallers =
          [
-            ("RefRes.Dispose", "Interface"), ("RefRes.Dispose", "ExplicitInterface"), ("RefRes.Dispose", "NoRef"),
+            ("RefRes.Dispose", "Interface"), ("RefRes.Dispose", "Dynamic"), ("RefRes.Dispose", "ExplicitInterface"), ("RefRes.Dispose", "NoRef"),
             ("RefRes.Dispose", "Loop"), ("RefRes.Dispose", "LoopAllowsRef"), ("RefRes.Dispose", "LoopNoRef"),
             ("RefCursor.MoveNext", "Loop"), ("RefCursor.MoveNext", "LoopNoRef"),
-            ("RefCursor.Dispose", "Interface"), ("RefCursor.Dispose", "ExplicitInterface"), ("RefCursor.Dispose", "NoRef"),
+            ("RefCursor.Dispose", "Interface"), ("RefCursor.Dispose", "Dynamic"), ("RefCursor.Dispose", "ExplicitInterface"), ("RefCursor.Dispose", "NoRef"),
             ("RefCursor.Dispose", "Loop"), ("RefCursor.Dispose", "LoopNoRef"),
             ("RefWait.GetAwaiter", "Wait"),
          ];
@@ -2766,10 +2860,10 @@ public static class Uses
          Assert.Equivalent(
             new[]
             {
-               ("RefRes.Dispose", 18), ("RefRes.Dispose", 21), ("RefRes.Dispose", 22), ("RefRes.Dispose", 23),
+               ("RefRes.Dispose", 18), ("RefRes.Dispose", 19), ("RefRes.Dispose", 21), ("RefRes.Dispose", 22), ("RefRes.Dispose", 23),
                ("RefRes.Dispose", 24), ("RefRes.Dispose", 25), ("RefRes.Dispose", 26),
                ("RefCursor.MoveNext", 24), ("RefCursor.MoveNext", 25), ("RefCursor.MoveNext", 26), ("RefCursor.MoveNext", 27),
-               ("RefCursor.Dispose", 18), ("RefCursor.Dispose", 21), ("RefCursor.Dispose", 22), ("RefCursor.Dispose", 24),
+               ("RefCursor.Dispose", 18), ("RefCursor.Dispose", 19), ("RefCursor.Dispose", 21), ("RefCursor.Dispose", 22), ("RefCursor.Dispose", 24),
                ("RefCursor.Dispose", 25), ("RefCursor.Dispose", 26), ("RefCursor.Dispose", 27),
                ("RefWait.GetAwaiter", 28), ("RefWait.GetAwaiter", 29),
             },
@@ -3781,32 +3875,14 @@ public static class Uses
       ],
       ["ParityDerivedResource.Dispose"] =
       [
-         ("Fill", "CompilerInsertedAnonymousCollections.cs", 135, 56),
          ("Fill", "CompilerInsertedAnonymousCollections.cs", 137, 49),
-         ("Fill", "CompilerInsertedAnonymousContexts.cs", 85, 52),
-         ("Fill", "CompilerInsertedAnonymousContexts.cs", 86, 51),
-         ("Loops", "CompilerInsertedBoundaries.cs", 59, 7),
          ("Loops", "CompilerInsertedBoundaries.cs", 61, 7),
-         ("Loops", "CompilerInsertedBoundaries.cs", 63, 7),
          ("Loops", "CompilerInsertedDispatch.cs", 199, 7),
-         ("Loops", "CompilerInsertedDispatch.cs", 201, 7),
-         ("Loops", "CompilerInsertedDispatch.cs", 203, 7),
-         ("Loops", "CompilerInsertedDispatch.cs", 205, 7),
          ("Count", "CompilerInsertedGenericReceivers.cs", 40, 7),
          ("Sum", "CompilerInsertedGenericReceivers.cs", 49, 7),
          ("Release", "CompilerInsertedGenericReceivers.cs", 57, 7),
          ("Rows", "CompilerInsertedGenericReceivers.cs", 85, 7),
-         ("ToList", "CompilerInsertedSpreadConversions.cs", 65, 64),
-         ("FromSpan", "CompilerInsertedSpreadConversions.cs", 90, 70),
-         ("Initial", "CompilerInsertedSpreads.cs", 79, 45),
-         ("ToArray", "CompilerInsertedSpreads.cs", 81, 59),
-         ("ToImmutable", "CompilerInsertedSpreads.cs", 85, 79),
-         ("FromSources", "CompilerInsertedSpreads.cs", 87, 98),
-         ("FromSources", "CompilerInsertedSpreads.cs", 87, 109),
-         ("Later", "CompilerInsertedSpreads.cs", 89, 69),
-         ("Constrained", "CompilerInsertedSpreads.cs", 91, 77),
          ("GenericRelease", Fixture, 328, 7),
-         ("Library", Fixture, 412, 7),
          ("NoEnumerator", Fixture, 537, 7),
          ("OneEnumerator", Fixture, 544, 7),
          ("TwoEnumerators", Fixture, 551, 7),

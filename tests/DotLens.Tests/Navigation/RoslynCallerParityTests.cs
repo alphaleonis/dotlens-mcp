@@ -14,7 +14,7 @@ namespace DotLens.Tests.Navigation;
 /// Covers find_callers against Roslyn's own caller search: for every method and accessor of the fixture, find_callers
 /// lists the sites that SymbolFinder.FindCallersAsync lists, plus the calls that the compiler inserts and the written
 /// calls that Roslyn misses, minus the calls through <c>base</c> that bind to another member and the calls on members
-/// related only by hiding.
+/// related only by hiding. A using on a resource typed as an interface goes through IDisposable.Dispose.
 /// </summary>
 [Collection("TestFixtures")]
 public class RoslynCallerParityTests : TestFixtureTestBase
@@ -154,6 +154,16 @@ public class RoslynCallerParityTests : TestFixtureTestBase
    };
 
    /// <summary>
+   /// The using statements on a resource typed as an interface, by searched member. Roslyn's caller search lists each
+   /// as a direct call of the class of the resource's value, but the call binds to IDisposable.Dispose, see
+   /// ImplicitCalls.BindDispose.
+   /// </summary>
+   private static readonly Dictionary<string, (string Caller, int Line, int Column, string Through)[]> InterfaceTypedUsings = new()
+   {
+      ["RcpResource.Dispose()"] = [("RcpCalls.Usings(RcpResource)", 333, 7, Dispose)],
+   };
+
+   /// <summary>
    /// The calling members that find_callers names as the member that declares the code, by the name Roslyn gives: the
    /// property whose initializer holds the call, where Roslyn names the backing field.
    /// </summary>
@@ -195,16 +205,24 @@ public class RoslynCallerParityTests : TestFixtureTestBase
       {
          var searched = Describe(member);
          var roslynSites = await FindRoslynSitesAsync(member, solution, document, renamedCallers, CT);
-         (int Line, int Column)[] removed = [.. BaseCalls.GetValueOrDefault(searched) ?? [], .. HidingCalls.GetValueOrDefault(searched) ?? []];
+         var rebound = InterfaceTypedUsings.GetValueOrDefault(searched) ?? [];
+         (int Line, int Column)[] removed =
+         [
+            .. BaseCalls.GetValueOrDefault(searched) ?? [],
+            .. HidingCalls.GetValueOrDefault(searched) ?? [],
+            .. rebound.Select(call => (call.Line, call.Column)),
+         ];
          var added = (InsertedCalls.GetValueOrDefault(searched) ?? [])
             .Concat(CallsRoslynMisses.GetValueOrDefault(searched) ?? [])
             .Select(call => new Site(searched, call.Caller, call.Line, call.Column, call.Through))
             .ToList();
 
          Assert.All(removed, site => Assert.Contains(roslynSites, roslynSite => (roslynSite.Line, roslynSite.Column) == site));
+         Assert.All(rebound, call => Assert.Contains(new Site(searched, call.Caller, call.Line, call.Column, Through: null), roslynSites));
          Assert.All(added, site => Assert.DoesNotContain(roslynSites, roslynSite => (roslynSite.Line, roslynSite.Column) == (site.Line, site.Column)));
          expected.AddRange(roslynSites.Where(site => !removed.Contains((site.Line, site.Column))));
          expected.AddRange(added);
+         expected.AddRange(rebound.Select(call => new Site(searched, call.Caller, call.Line, call.Column, call.Through)));
 
          var position = member.Locations[0].GetLineSpan().StartLinePosition;
          SymbolLookup lookup = member.DeclaringSyntaxReferences[0].GetSyntax(CT) is ArrowExpressionClauseSyntax
@@ -222,7 +240,7 @@ public class RoslynCallerParityTests : TestFixtureTestBase
       }
 
       Assert.Equivalent(DeclaringMembers.Keys, renamedCallers, strict: true);
-      Assert.All(InsertedCalls.Keys.Concat(CallsRoslynMisses.Keys).Concat(BaseCalls.Keys).Concat(HidingCalls.Keys), searched => Assert.Contains(searched, members.Select(member => Describe(member))));
+      Assert.All(InsertedCalls.Keys.Concat(CallsRoslynMisses.Keys).Concat(BaseCalls.Keys).Concat(HidingCalls.Keys).Concat(InterfaceTypedUsings.Keys), searched => Assert.Contains(searched, members.Select(member => Describe(member))));
       var missing = expected.Except(actual).ToList();
       var extra = actual.Except(expected).ToList();
       Assert.True(missing.Count == 0 && extra.Count == 0, $"Missing:\n{string.Join("\n", missing)}\nExtra:\n{string.Join("\n", extra)}");

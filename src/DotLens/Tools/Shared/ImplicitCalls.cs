@@ -54,8 +54,11 @@ internal enum ImplicitCallShapes
    /// <summary>The operator true or operator false that a condition, <c>&amp;&amp;</c> or <c>||</c> calls.</summary>
    TrueOrFalse = 1 << 12,
 
-   /// <summary>The Dispose call of a using on a value whose type is a type parameter.</summary>
-   TypeParameterUsing = 1 << 13,
+   /// <summary>
+   /// The Dispose call of a using statement or declaration without await. Find-references reports some of these calls
+   /// under another member than the one they bind to, see <see cref="ImplicitCalls.BindDispose"/>.
+   /// </summary>
+   Using = 1 << 13,
 
    /// <summary>The user-defined <c>==</c> or <c>!=</c> that a tuple equality calls for a pair of elements.</summary>
    TupleEquality = 1 << 14,
@@ -176,7 +179,7 @@ internal static class ImplicitCalls
       "GetAwaiter" or "GetResult" or "OnCompleted" or "UnsafeOnCompleted" => ImplicitCallShapes.Await,
       "GetAsyncEnumerator" or "MoveNextAsync" => ImplicitCallShapes.AsyncForEach,
       "DisposeAsync" => ImplicitCallShapes.AsyncForEach | ImplicitCallShapes.AsyncUsing,
-      "Dispose" => ImplicitCallShapes.ForEachDispose | ImplicitCallShapes.TypeParameterUsing | ImplicitCallShapes.Spread,
+      "Dispose" => ImplicitCallShapes.ForEachDispose | ImplicitCallShapes.Using | ImplicitCallShapes.Spread,
       "GetEnumerator" or "MoveNext" => ImplicitCallShapes.Spread,
       "Select" or "SelectMany" or "Where" or "Join" or "GroupJoin" or "OrderBy" or "OrderByDescending" or "ThenBy"
          or "ThenByDescending" or "GroupBy" or "Cast" => ImplicitCallShapes.Query,
@@ -316,12 +319,12 @@ internal static class ImplicitCalls
       CommonForEachStatementSyntax => ImplicitCallShapes.ForEachDispose | ImplicitCallShapes.Conversion,
       UsingStatementSyntax @using when @using.AwaitKeyword.IsKind(SyntaxKind.AwaitKeyword) =>
          ImplicitCallShapes.Await | ImplicitCallShapes.AsyncUsing,
-      UsingStatementSyntax => ImplicitCallShapes.TypeParameterUsing,
+      UsingStatementSyntax => ImplicitCallShapes.Using,
       LocalDeclarationStatementSyntax declaration
          when declaration.AwaitKeyword.IsKind(SyntaxKind.AwaitKeyword) && declaration.UsingKeyword.IsKind(SyntaxKind.UsingKeyword) =>
          ImplicitCallShapes.Await | ImplicitCallShapes.AsyncUsing,
       LocalDeclarationStatementSyntax declaration when declaration.UsingKeyword.IsKind(SyntaxKind.UsingKeyword) =>
-         ImplicitCallShapes.TypeParameterUsing,
+         ImplicitCallShapes.Using,
       QueryClauseSyntax or SelectOrGroupClauseSyntax or OrderingSyntax => ImplicitCallShapes.Query,
       InterpolatedStringExpressionSyntax => ImplicitCallShapes.InterpolatedStringHandler,
       FixedStatementSyntax => ImplicitCallShapes.Fixed,
@@ -654,13 +657,13 @@ internal static class ImplicitCalls
       {
          add.Add(ImplicitCallShapes.AsyncForEach, forEach.AwaitKeyword, info.GetEnumeratorMethod, model.GetTypeInfo(forEach.Expression).Type);
          add.Add(ImplicitCallShapes.AsyncForEach, forEach.AwaitKeyword, info.MoveNextMethod, enumerator);
-         add.Add(ImplicitCallShapes.AsyncForEach, forEach.AwaitKeyword, info.DisposeMethod, enumerator);
+         add.Add(ImplicitCallShapes.AsyncForEach, forEach.AwaitKeyword, BindDispose(info.DisposeMethod, enumerator), enumerator);
          AddAwaiterCalls(model, info.MoveNextAwaitableInfo, forEach.AwaitKeyword, includeGetAwaiter: true, add);
          AddAwaiterCalls(model, info.DisposeAwaitableInfo, forEach.AwaitKeyword, includeGetAwaiter: true, add);
       }
       else if (!loopsByIndex)
       {
-         add.Add(ImplicitCallShapes.ForEachDispose, forEach.ForEachKeyword, info.DisposeMethod, enumerator);
+         add.Add(ImplicitCallShapes.ForEachDispose, forEach.ForEachKeyword, BindDispose(info.DisposeMethod, enumerator), enumerator);
       }
 
       switch (forEach)
@@ -746,7 +749,7 @@ internal static class ImplicitCalls
          add.Add(ImplicitCallShapes.Spread, spread.OperatorToken, info.GetEnumeratorMethod, operand);
          add.Add(ImplicitCallShapes.Spread, spread.OperatorToken, info.MoveNextMethod, enumerator);
          add.Add(ImplicitCallShapes.Spread, spread.OperatorToken, info.CurrentProperty, enumerator);
-         add.Add(ImplicitCallShapes.Spread, spread.OperatorToken, info.DisposeMethod, enumerator);
+         add.Add(ImplicitCallShapes.Spread, spread.OperatorToken, BindDispose(info.DisposeMethod, enumerator), enumerator);
       }
 
       return [.. add.Sites];
@@ -817,8 +820,7 @@ internal static class ImplicitCalls
 
    /// <summary>
    /// Adds the calls of a using: for await using, the awaiter members and the DisposeAsync of each resource at the
-   /// await keyword, and for using, the Dispose of each resource whose type is a type parameter at the using keyword.
-   /// Find-references reports the Dispose of a using on a value of any other type itself.
+   /// await keyword, and for using, the Dispose of each resource at the using keyword.
    /// </summary>
    private static void AddUsingCalls(
       SemanticModel model,
@@ -836,13 +838,14 @@ internal static class ImplicitCalls
       }
       else
       {
-         AddDisposeCalls(model, statement, usingKeyword, ImplicitCallShapes.TypeParameterUsing, resources, disposeCalls, add, cancellationToken, onTypeParameters: true);
+         AddDisposeCalls(model, statement, usingKeyword, ImplicitCallShapes.Using, resources, disposeCalls, add, cancellationToken);
       }
    }
 
    /// <summary>
    /// Returns the Dispose or DisposeAsync call that a using statement or declaration makes on each of its resources,
-   /// whatever the resource's type, with the static type of the resource.
+   /// whatever the resource's type, with the static type of the resource. Each call has the member of
+   /// <see cref="BindDispose"/>.
    /// </summary>
    /// <param name="disposeCalls">The implicit calls of each body, which this fills and reuses, see <see cref="AddDisposeCalls"/>.</param>
    public static IEnumerable<(IMethodSymbol Method, ITypeSymbol? Receiver)> GetUsingDisposeCalls(
@@ -854,7 +857,7 @@ internal static class ImplicitCalls
       var (awaitKeyword, usingKeyword, resources) = GetUsingParts(statement);
       var (site, shape) = awaitKeyword.IsKind(SyntaxKind.AwaitKeyword)
          ? (awaitKeyword, ImplicitCallShapes.AsyncUsing)
-         : (usingKeyword, ImplicitCallShapes.TypeParameterUsing);
+         : (usingKeyword, ImplicitCallShapes.Using);
       var calls = new CallSites();
       AddDisposeCalls(model, statement, site, shape, resources, disposeCalls, calls, cancellationToken);
       return [.. calls.Sites.Where(call => call.Member is IMethodSymbol).Select(call => ((IMethodSymbol)call.Member, call.Receiver))];
@@ -868,7 +871,8 @@ internal static class ImplicitCalls
    };
 
    /// <summary>
-   /// Adds the Dispose or DisposeAsync call of each resource of a using, at <paramref name="site"/>.
+   /// Adds the Dispose or DisposeAsync call of each resource of a using, at <paramref name="site"/>, under the member
+   /// of <see cref="BindDispose"/>.
    /// </summary>
    /// <remarks>
    /// The semantic model does not expose the method, so the control flow graph of the enclosing body decides, where the
@@ -882,12 +886,8 @@ internal static class ImplicitCalls
       IReadOnlyList<SyntaxNode?> resources,
       Dictionary<SyntaxNode, List<IInvocationOperation>> disposeCalls,
       CallSites add,
-      CancellationToken cancellationToken,
-      bool onTypeParameters = false)
+      CancellationToken cancellationToken)
    {
-      if (onTypeParameters && !resources.Any(resource => GetResourceType(model, resource, cancellationToken) is ITypeParameterSymbol))
-         return;
-
       var operation = model.GetOperation(statement, cancellationToken);
       while (operation?.Parent is { } parent)
          operation = parent;
@@ -907,17 +907,29 @@ internal static class ImplicitCalls
       foreach (var invocation in invocations.Where(invocation => resources.Contains(invocation.Syntax)))
       {
          var receiver = GetReceiverType(invocation.Instance);
-         if (!onTypeParameters || receiver is ITypeParameterSymbol)
-            add.Add(shape, site, invocation.TargetMethod, receiver);
+         add.Add(shape, site, BindDispose(invocation.TargetMethod, receiver), receiver);
       }
    }
 
-   private static ITypeSymbol? GetResourceType(SemanticModel model, SyntaxNode? resource, CancellationToken cancellationToken) => resource switch
-   {
-      ExpressionSyntax expression => model.GetTypeInfo(expression, cancellationToken).Type,
-      VariableDeclaratorSyntax variable => (model.GetDeclaredSymbol(variable, cancellationToken) as ILocalSymbol)?.Type,
-      _ => null,
-   };
+   /// <summary>
+   /// Returns the member that a Dispose or DisposeAsync call of a using, a foreach or a spread binds to.
+   /// </summary>
+   /// <param name="method">The method that the compiler calls: IDisposable.Dispose, IAsyncDisposable.DisposeAsync, or
+   /// a pattern method such as a ref struct's Dispose.</param>
+   /// <param name="receiver">The static type of the value that the call is made on: the resource or the enumerator, or
+   /// null when it is not known.</param>
+   /// <returns>For a value of a class or struct, the type's implementation of the interface method, explicit ones
+   /// included. For any other value, and for a pattern method, <paramref name="method"/> itself.</returns>
+   /// <remarks>
+   /// The compiler names the interface method even on a class or struct. Taking the type's implementation lists the
+   /// call under that type's member, and not under every other implementation of the interface.
+   /// </remarks>
+   private static IMethodSymbol? BindDispose(IMethodSymbol? method, ITypeSymbol? receiver) =>
+      method is { ContainingType.TypeKind: TypeKind.Interface }
+      && receiver is INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Struct } type
+      && type.FindImplementationForInterfaceMember(method) is IMethodSymbol implementation
+         ? implementation
+         : method;
 
    private static ControlFlowGraph? CreateControlFlowGraph(IOperation root, CancellationToken cancellationToken) => root switch
    {

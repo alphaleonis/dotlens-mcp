@@ -68,9 +68,9 @@ internal static class ReferenceSearch
    /// </summary>
    /// <remarks>
    /// Each reference that <see cref="SymbolFinder"/> reports counts, except those that <see cref="UseScope.References"/>
-   /// leaves out. A call that the compiler inserts and that binds to one of the definitions left counts as a written call
-   /// there, see <see cref="FindInsertedReferencesAsync"/>, and a site that <see cref="SymbolFinder"/> reports is listed
-   /// once.
+   /// leaves out and the Dispose calls of usings, see <see cref="IsAtUsingAsync"/>. A call that the compiler inserts and
+   /// that binds to one of the definitions left counts as a written call there, see
+   /// <see cref="FindInsertedReferencesAsync"/>, and a site that <see cref="SymbolFinder"/> reports is listed once.
    /// <para>
    /// For an event's add or remove accessor, the references are the uses of the event that run the accessor, see
    /// <see cref="RunsEventAccessor"/>, as <see cref="SymbolFinder"/> reports no use of the accessor itself.
@@ -135,6 +135,7 @@ internal static class ReferenceSearch
          foreach (var location in referenced.Locations)
          {
             if (!location.Location.IsInSource
+               || (filter.Scope == UseScope.References && await IsAtUsingAsync(location.Location, cancellationToken))
                || (indexer is not null && await IsAtBindingAsync(location.Location, cancellationToken))
                || (eventAccessor is not null && !await RunsEventAccessorAsync(location.Document, location.Location, eventAccessor, cancellationToken))
                || (filter.Scope == UseScope.Calls && !await filter.ReachesAsync(referenced.Definition, location, cancellationToken)))
@@ -3273,7 +3274,8 @@ internal static class ReferenceSearch
    /// or implements and to the members that override or implement it. A use of one of those members counts as
    /// <see cref="CallRules"/> says, and carries that member as <see cref="CallSite.Through"/>, see
    /// <see cref="GetDirectForms"/>. A use that the compiler inserts and that find-references misses counts as a written
-   /// call to the member it binds to, see <see cref="FindInsertedCallsInHierarchyAsync"/>.
+   /// call to the member it binds to, see <see cref="FindInsertedCallsInHierarchyAsync"/>. So does the Dispose call of a
+   /// using, which find-references can report under another member, see <see cref="IsAtUsingAsync"/>.
    /// For an accessor, a reference counts only when it gets or sets the value with that accessor, or adds or removes a
    /// handler with it.
    /// A use in a file that several projects compile is listed once, under the calling symbol of the first project
@@ -3315,6 +3317,7 @@ internal static class ReferenceSearch
             // A site makes several calls, so one that the rules drop leaves the site to the others.
             if (!location.IsInSource
                || sites.Contains(location)
+               || await IsAtUsingAsync(location, cancellationToken)
                || (isIndexer && await IsAtBindingAsync(location, cancellationToken))
                || (eventAccessor is not null && !await RunsEventAccessorAsync(solution, callerInfo.CallingSymbol, location, eventAccessor, models, cancellationToken))
                || !await rules.CountsAsync(callerInfo.CalledSymbol, location, cancellationToken))
@@ -3782,6 +3785,26 @@ internal static class ReferenceSearch
       }
 
       return scope;
+   }
+
+   /// <summary>
+   /// Returns whether <paramref name="location"/> is the using keyword of a using statement or declaration.
+   /// </summary>
+   /// <remarks>
+   /// Find-references reports the Dispose call of a using statement there under the implementation of the type of the
+   /// resource's value, so it lists <c>using (IDisposable d = new R())</c> under R's Dispose. It reports no call of an
+   /// explicit implementation. So the searches skip these sites and take each using's call from the scan, see
+   /// <see cref="ImplicitCallShapes.Using"/>.
+   /// </remarks>
+   private static async Task<bool> IsAtUsingAsync(Location location, CancellationToken cancellationToken)
+   {
+      if (location.SourceTree is not { } tree)
+         return false;
+
+      var token = (await tree.GetRootAsync(cancellationToken)).FindToken(location.SourceSpan.Start);
+      return token.IsKind(SyntaxKind.UsingKeyword)
+         && token.Span == location.SourceSpan
+         && token.Parent is UsingStatementSyntax or LocalDeclarationStatementSyntax;
    }
 
    /// <summary>

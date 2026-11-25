@@ -38,40 +38,24 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
    private const string OutgoingCallsParity = "OutgoingCallsParity.cs";
 
    /// <summary>
-   /// The foreach loops, spreads and usings of the fixture project that dispose through IDisposable.Dispose.
+   /// The foreach loops, spreads and usings of the fixture project that dispose through IDisposable.Dispose: those whose
+   /// enumerator or resource is typed as an interface or a type parameter.
    /// </summary>
    /// <remarks>
    /// find_callers and find_references list each under every Dispose that implements IDisposable.Dispose, as they list a
-   /// written call through it.
+   /// written call through it. A loop, spread or using on a class or struct disposes through that type's implementation
+   /// instead, see ImplicitCalls.BindDispose.
    /// </remarks>
    internal static readonly (string Caller, string File, int Line, int Column)[] DisposeThroughInterfaceSites =
    [
-      ("Method Fill", CompilerInsertedAnonymousCollections, 135, 56),
       ("Method Fill", CompilerInsertedAnonymousCollections, 137, 49),
-      ("Method Fill", CompilerInsertedAnonymousContexts, 85, 52),
-      ("Method Fill", CompilerInsertedAnonymousContexts, 86, 51),
-      ("Method Loops", CompilerInsertedBoundaries, 59, 7),
       ("Method Loops", CompilerInsertedBoundaries, 61, 7),
-      ("Method Loops", CompilerInsertedBoundaries, 63, 7),
       ("Method Loops", CompilerInsertedDispatch, 199, 7),
-      ("Method Loops", CompilerInsertedDispatch, 201, 7),
-      ("Method Loops", CompilerInsertedDispatch, 203, 7),
-      ("Method Loops", CompilerInsertedDispatch, 205, 7),
       ("Method Count", CompilerInsertedGenericReceivers, 40, 7),
       ("Method Sum", CompilerInsertedGenericReceivers, 49, 7),
       ("Method Release", CompilerInsertedGenericReceivers, 57, 7),
       ("Method Rows", CompilerInsertedGenericReceivers, 85, 7),
-      ("Method ToList", CompilerInsertedSpreadConversions, 65, 64),
-      ("Method FromSpan", CompilerInsertedSpreadConversions, 90, 70),
-      ("Field Initial", CompilerInsertedSpreads, 79, 45),
-      ("Method ToArray", CompilerInsertedSpreads, 81, 59),
-      ("Method ToImmutable", CompilerInsertedSpreads, 85, 79),
-      ("Method FromSources", CompilerInsertedSpreads, 87, 98),
-      ("Method FromSources", CompilerInsertedSpreads, 87, 109),
-      ("Method Later", CompilerInsertedSpreads, 89, 69),
-      ("Method Constrained", CompilerInsertedSpreads, 91, 77),
       ("Method GenericRelease", OutgoingCallsParity, 328, 7),
-      ("Method Library", OutgoingCallsParity, 412, 7),
       ("Method NoEnumerator", OutgoingCallsParity, 537, 7),
       ("Method OneEnumerator", OutgoingCallsParity, 544, 7),
       ("Method TwoEnumerators", OutgoingCallsParity, 551, 7),
@@ -202,7 +186,7 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
    }
 
    /// <summary>
-   /// ImplicitResource.Dispose implements IDisposable.Dispose, so the loops, spreads and usings of
+   /// ImplicitResource.Dispose implements IDisposable.Dispose, so the loops and usings of
    /// <see cref="DisposeThroughInterfaceSites"/> count too.
    /// </summary>
    [Fact]
@@ -464,7 +448,8 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
 
    /// <summary>
    /// Each Dispose implements IDisposable.Dispose, BoundaryResource's too, though no loop's enumerator is a
-   /// BoundaryResource, so every loop, spread and using through IDisposable.Dispose counts.
+   /// BoundaryResource, so every loop and using through IDisposable.Dispose counts. The loop over BoundarySequence
+   /// disposes its BoundaryEnumerator, which BoundaryDerivedEnumerator.Dispose overrides.
    /// </summary>
    [Theory]
    [InlineData("BoundaryResource")]
@@ -472,17 +457,19 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
    [InlineData("BoundaryDerivedEnumerator")]
    public async Task FindReferencesAndCallers_DisposeOfForeach_ListEveryLoopThroughIDisposable(string type)
    {
-      var (line, column) = type switch
+      (string Caller, string File, int Line, int Column)[] sequenceLoop = [("Method Loops", CompilerInsertedBoundaries, 59, 7)];
+      var (line, column, ownSites) = type switch
       {
-         "BoundaryResource" => (9, 16),
-         "BoundaryEnumerator" => (31, 24),
-         "BoundaryDerivedEnumerator" => (38, 25),
+         "BoundaryResource" => (9, 16, []),
+         "BoundaryEnumerator" => (31, 24, sequenceLoop),
+         "BoundaryDerivedEnumerator" => (38, 25, sequenceLoop),
          _ => throw new InvalidOperationException($"Unexpected type: {type}"),
       };
       var lookup = new LookupByPosition { FilePath = _fixture.GetPath(CompilerInsertedBoundaries), Line = line, Column = column };
+      (string Caller, string File, int Line, int Column)[] sites = [.. ownSites, .. DisposeThroughInterfaceSites];
 
-      await AssertReferencesAsync(lookup, [.. DisposeThroughInterfaceSites.Select(site => (site.File, site.Line, site.Column, ReferenceKind.Call))]);
-      await AssertCallersInAsync(lookup, DisposeThroughInterfaceSites);
+      await AssertReferencesAsync(lookup, [.. sites.Select(site => (site.File, site.Line, site.Column, ReferenceKind.Call))]);
+      await AssertCallersInAsync(lookup, sites);
    }
 
    /// <summary>
@@ -534,12 +521,12 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
       {
          "DispatchGenericEnumerator.Dispose" => (19, 16, DisposeThroughInterfaceSites),
          "DispatchAsyncEnumerator.MoveNextAsync" => (28, 27, [("Method AsyncLoop", CompilerInsertedDispatch, 213, 7)]),
-         "DispatchAsyncEnumerator.DisposeAsync" => (30, 21, [("Method Release", CompilerInsertedCalls, 294, 7), ("Method AsyncLoop", CompilerInsertedDispatch, 213, 7)]),
+         "DispatchAsyncEnumerator.DisposeAsync" => (30, 21, [("Method AsyncLoop", CompilerInsertedDispatch, 213, 7)]),
          "DispatchStringEnumerator.Dispose" => (45, 16, DisposeThroughInterfaceSites),
-         "DispatchBaseEnumerator.Dispose" => (62, 16, DisposeThroughInterfaceSites),
+         "DispatchBaseEnumerator.Dispose" => (62, 16, [("Method Loops", CompilerInsertedDispatch, 201, 7), .. DisposeThroughInterfaceSites]),
          "DispatchReimplementingEnumerator.Dispose" => (69, 21, DisposeThroughInterfaceSites),
-         "DispatchStructEnumerator.Dispose" => (91, 16, DisposeThroughInterfaceSites),
-         "IDispatchDisposable.Dispose" => (103, 21, DisposeThroughInterfaceSites),
+         "DispatchStructEnumerator.Dispose" => (91, 16, [("Method Loops", CompilerInsertedDispatch, 203, 7), .. DisposeThroughInterfaceSites]),
+         "IDispatchDisposable.Dispose" => (103, 21, [("Method Loops", CompilerInsertedDispatch, 205, 7), .. DisposeThroughInterfaceSites]),
          "DispatchList.Count" =>
          (
             128,
@@ -568,7 +555,7 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
    /// <summary>
    /// The loops of generic code dispose an IEnumerator&lt;T&gt; of the method's own T, the IEnumerator&lt;int&gt; of a
    /// collection type parameter or an IEnumerator&lt;T[]&gt;, and the using disposes a value of a type parameter. Each
-   /// Dispose implements IDisposable.Dispose, so every loop, spread and using through it counts, see
+   /// Dispose implements IDisposable.Dispose, so every loop and using through it counts, see
    /// <see cref="DisposeThroughInterfaceSites"/>. MoveNext counts at every loop and spread of the project whose MoveNext
    /// binds to IEnumerator.MoveNext.
    /// </summary>
@@ -937,7 +924,7 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
    [InlineData("ReferenceSearchTestProject.InsertedSpreads.SpreadCounted", "Count", "IndexOrRange, ListPattern, Spread")]
    [InlineData("ReferenceSearchTestProject.InsertedSpreads.SpreadCounted", "GetEnumerator", "Spread")]
    [InlineData("ReferenceSearchTestProject.InsertedSpreads.SpreadCountedEnumerator", "Current", "Spread")]
-   [InlineData("ReferenceSearchTestProject.InsertedSpreads.SpreadCountedEnumerator", "Dispose", "ForEachDispose, TypeParameterUsing, Spread")]
+   [InlineData("ReferenceSearchTestProject.InsertedSpreads.SpreadCountedEnumerator", "Dispose", "ForEachDispose, Using, Spread")]
    public async Task GetShapes_PatternNamedMember_GetsTheShapeOnlyForATypeThatCanPlayTheRole(string type, string name, string expected)
    {
       var solution = _fixture.Workspace.EnsureSolutionLoaded();
@@ -1101,9 +1088,11 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
       var lookup = new LookupByPosition { FilePath = _fixture.GetPath(CompilerInsertedSpreads), Line = declared.Line, Column = declared.Column };
 
       // SpreadCountedEnumerator.Dispose implements IDisposable.Dispose, see DisposeThroughInterfaceSites.
-      (string Caller, string File, int Line, int Column)[] sites = member == "SpreadCountedEnumerator.Dispose"
-         ? DisposeThroughInterfaceSites
-         : [.. declared.Uses.Select(use => (use.Caller, CompilerInsertedSpreads, use.Line, use.Column))];
+      (string Caller, string File, int Line, int Column)[] sites =
+      [
+         .. declared.Uses.Select(use => (use.Caller, CompilerInsertedSpreads, use.Line, use.Column)),
+         .. member == "SpreadCountedEnumerator.Dispose" ? DisposeThroughInterfaceSites : [],
+      ];
 
       await AssertReferencesAsync(lookup, [.. sites.Select(site => (site.File, site.Line, site.Column, declared.Kind))]);
       await AssertCallersInAsync(lookup, sites);

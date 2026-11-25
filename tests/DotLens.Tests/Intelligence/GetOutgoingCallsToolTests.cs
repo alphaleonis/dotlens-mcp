@@ -183,6 +183,33 @@ public class GetOutgoingCallsToolTests : TestFixtureTestBase
       }
    }
 
+   /// <summary>
+   /// The second using of RcpCalls.Usings disposes a RcpResource held in an IDisposable local. The first using and the
+   /// written call dispose a RcpResource local and parameter.
+   /// </summary>
+   [Fact]
+   public async Task GetOutgoingCalls_UsingOnInterfaceTypedResource_ListsTheClassDisposeThroughIDisposableDispose()
+   {
+      const string ResourceDispose = "CoreTestProject.CallerParity.RcpResource.Dispose()";
+      const string Dispose = "System.IDisposable.Dispose()";
+
+      var result = await _tool.GetOutgoingCallsAsync(
+         new LookupByName { Name = "RcpCalls.Usings", Project = "CoreTestProject" }, ToolResultVerbosity.Full, cancellationToken: CT);
+
+      var callees = result.Data.OutgoingCalls ?? throw new InvalidOperationException("Full verbosity lists the callees");
+      Assert.Equivalent(
+         new (string, string, string?)[]
+         {
+            (ResourceDispose, "Explicit, Using", null),
+            (Dispose, "Using", null),
+            (ResourceDispose, "Using", Dispose),
+         },
+         callees
+            .Where(callee => callee.Symbol.FullyQualifiedName is ResourceDispose or Dispose)
+            .Select(callee => (callee.Symbol.FullyQualifiedName, string.Join(", ", callee.CallKinds), callee.Through?.FullyQualifiedName)),
+         strict: true);
+   }
+
    [Fact]
    public async Task GetOutgoingCalls_CallThroughAnInterfaceMember_ListsEachImplementationThroughTheInterfaceMember()
    {

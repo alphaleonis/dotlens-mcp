@@ -12,7 +12,8 @@ namespace DotLens.Tests.Navigation;
 /// Covers find_references against Roslyn's own reference search: for every method, constructor, property, indexer,
 /// event and accessor of the fixtures, find_references lists the sites that SymbolFinder.FindReferencesAsync lists,
 /// minus the references of members related only by hiding or linked only through a member from metadata, plus the calls
-/// that the compiler inserts and the written sites that Roslyn misses.
+/// that the compiler inserts and the written sites that Roslyn misses. A using on a resource typed as an interface
+/// refers to IDisposable.Dispose.
 /// </summary>
 [Collection("TestFixtures")]
 public class RoslynReferenceParityTests : TestFixtureTestBase
@@ -123,6 +124,17 @@ public class RoslynReferenceParityTests : TestFixtureTestBase
       ["RrpAmount.implicit operator int(RrpAmount)"] = [(ReferenceFixture, 252, 19)],
    };
 
+   /// <summary>
+   /// The using statements on a resource typed as an interface, by searched member. Each binds to IDisposable.Dispose,
+   /// see ImplicitCalls.BindDispose, but Roslyn's reference search lists it under the class of the resource's value, a
+   /// member linked to the searched member only through IDisposable.Dispose.
+   /// </summary>
+   private static readonly Dictionary<string, (string File, int Line, int Column)[]> InterfaceTypedUsings = new()
+   {
+      ["RrpPoolBase.Dispose()"] = [(CallerFixture, 333, 7)],
+      ["RrpHandle.Dispose()"] = [(CallerFixture, 333, 7)],
+   };
+
    private static readonly (string File, int Line, int Column)[] NullConditionalGridSet = [(CallerFixture, 444, 12)];
 
    private static readonly (string File, int Line, int Column)[] NullConditionalSensorGet = [(ReferenceFixture, 273, 30)];
@@ -206,9 +218,14 @@ public class RoslynReferenceParityTests : TestFixtureTestBase
             .ToList();
 
          Assert.All(unrenamed, definition => Assert.Contains(roslynReferences, reference => reference.Definition == definition));
+         var rebound = (InterfaceTypedUsings.GetValueOrDefault(searched) ?? []).Select(site => new Site(searched, site.File, site.Line, site.Column)).ToList();
+
          Assert.All(added, site => Assert.DoesNotContain(roslynReferences, reference => reference.Site == site));
+         Assert.All(rebound, site => Assert.Contains(roslynReferences, reference => reference.Site == site));
+         Assert.All(rebound, site => Assert.DoesNotContain(roslynReferences, reference => reference.Site == site && !unrenamed.Contains(reference.Definition)));
          expected.AddRange(roslynReferences.Where(reference => !unrenamed.Contains(reference.Definition)).Select(reference => reference.Site));
          expected.AddRange(added);
+         expected.AddRange(rebound);
 
          var result = await _tool.FindReferencesAsync(GetLookup(member), maxResults: 10_000, verbosity: ToolResultVerbosity.Full, cancellationToken: CT);
          var references = result.Data.References ?? throw new InvalidOperationException("Full verbosity lists references");
@@ -222,7 +239,7 @@ public class RoslynReferenceParityTests : TestFixtureTestBase
       }
 
       Assert.All(
-         HidingOnlyMembers.Keys.Concat(LinkedThroughMetadata.Keys).Concat(InsertedCalls.Keys).Concat(SitesRoslynMisses.Keys),
+         HidingOnlyMembers.Keys.Concat(LinkedThroughMetadata.Keys).Concat(InsertedCalls.Keys).Concat(SitesRoslynMisses.Keys).Concat(InterfaceTypedUsings.Keys),
          searched => Assert.Contains(searched, descriptions));
       var missing = expected.Except(actual).ToList();
       var extra = actual.Except(expected).ToList();

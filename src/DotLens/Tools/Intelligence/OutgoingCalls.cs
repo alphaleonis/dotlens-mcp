@@ -172,7 +172,7 @@ internal static class OutgoingCalls
       ImplicitCallShapes.PositionalPattern => OutgoingCallKind.PositionalPattern,
       ImplicitCallShapes.Await => OutgoingCallKind.Await,
       ImplicitCallShapes.AsyncForEach or ImplicitCallShapes.ForEachDispose => OutgoingCallKind.ForEach,
-      ImplicitCallShapes.AsyncUsing or ImplicitCallShapes.TypeParameterUsing => OutgoingCallKind.Using,
+      ImplicitCallShapes.AsyncUsing or ImplicitCallShapes.Using => OutgoingCallKind.Using,
       ImplicitCallShapes.Query => OutgoingCallKind.Query,
       ImplicitCallShapes.InterpolatedStringHandler => OutgoingCallKind.InterpolatedStringHandler,
       ImplicitCallShapes.Fixed => OutgoingCallKind.Fixed,
@@ -273,12 +273,6 @@ internal static class OutgoingCalls
          case IDeconstructionAssignmentOperation { Syntax: AssignmentExpressionSyntax assignment }:
             AddDeconstructCalls(model, model.GetDeconstructionInfo(assignment), assignment.Left.GetLocation(), calls);
             break;
-         case IUsingOperation { Syntax: UsingStatementSyntax { AwaitKeyword.RawKind: (int)SyntaxKind.None } @using }:
-            AddDisposeCalls(model, @using.UsingKeyword, [@using.Expression, .. @using.Declaration?.Variables ?? []], calls);
-            break;
-         case IUsingDeclarationOperation { Syntax: LocalDeclarationStatementSyntax { AwaitKeyword.RawKind: (int)SyntaxKind.None } declaration }:
-            AddDisposeCalls(model, declaration.UsingKeyword, [.. declaration.Declaration.Variables], calls);
-            break;
          case ICollectionExpressionOperation { Syntax: CollectionExpressionSyntax syntax, ConstructMethod: { } construct }:
             calls.Add(model, construct, syntax.GetLocation(), OutgoingCallKind.CollectionExpression);
             break;
@@ -327,42 +321,6 @@ internal static class OutgoingCalls
       calls.Add(model, info.Method, site, OutgoingCallKind.Deconstruction);
       foreach (var nested in info.Nested)
          AddDeconstructCalls(model, nested, site, calls);
-   }
-
-   /// <summary>
-   /// Adds the Dispose of each resource of a using whose type is not a type parameter, at the using keyword.
-   /// </summary>
-   /// <remarks>
-   /// A resource of a class or struct type calls the type's implementation of IDisposable.Dispose, the member that
-   /// find-references reports the call under, see OutgoingCallsAndFindCallers_FixtureMethods_ListEachOtherInBothDirections.
-   /// A resource of any other type that converts to IDisposable calls IDisposable.Dispose, and a ref struct its own
-   /// Dispose. ImplicitCalls lists the Dispose of a resource whose type is a type parameter.
-   /// </remarks>
-   private static void AddDisposeCalls(SemanticModel model, SyntaxToken usingKeyword, IReadOnlyList<SyntaxNode?> resources, CallList calls)
-   {
-      var compilation = model.Compilation;
-      var disposable = compilation.GetSpecialType(SpecialType.System_IDisposable);
-      var dispose = disposable.GetMembers(nameof(IDisposable.Dispose)).FirstOrDefault();
-      foreach (var resource in resources)
-      {
-         var type = resource switch
-         {
-            ExpressionSyntax expression => model.GetTypeInfo(expression).Type,
-            VariableDeclaratorSyntax variable => (model.GetDeclaredSymbol(variable) as ILocalSymbol)?.Type,
-            _ => null,
-         };
-         if (type is null or ITypeParameterSymbol)
-            continue;
-
-         var called = compilation.ClassifyCommonConversion(type, disposable).IsImplicit
-            ? type.TypeKind is TypeKind.Class or TypeKind.Struct && dispose is not null
-               ? type.FindImplementationForInterfaceMember(dispose) ?? dispose
-               : dispose
-            : type.IsRefLikeType
-               ? type.GetMembers(nameof(IDisposable.Dispose)).OfType<IMethodSymbol>().FirstOrDefault(method => method is { IsStatic: false, Parameters: [] })
-               : null;
-         calls.Add(model, called, usingKeyword.GetLocation(), OutgoingCallKind.Using);
-      }
    }
 
    /// <summary>
