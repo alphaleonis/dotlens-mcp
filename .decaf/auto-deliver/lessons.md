@@ -239,3 +239,8 @@
 - `git stash push -- .decaf/auto-deliver` with staged code also records the staged index, so popping it after the commit conflicts. Commit the run state before a review instead of stashing it, or stash only when the index is clean.
 - A "wait for quiet" check must gate the command (loop until pgrep is empty); printing pgrep output first and running anyway overlapped another repo's coverage run.
 - Acceptance filters with a wildcard in the middle (`*AccessorOf*Event*`) match nothing under xUnit v3; write filters with wildcards only at the ends.
+
+## dotlens-nt9s — find_references as Roslyn's references plus inserted calls (2026-11-25)
+- A plan example can contradict the plan's own rule (2.1's "not in find_references" vs "inserted = written" and the metadata-link rule as built). Check each example against the code it names before briefing; the 5euc implementer caught it only because the brief asked for doubts.
+- Fresh implementers per task (each predecessor near 450k tokens) with a shared scratch differential in the scratchpad kept every task to one pass; the parity task then needed no production fix because the differential had already run against Roslyn twice.
+- Stashing run state works only while the index is clean: commit the last task first, stash `.decaf/auto-deliver`, then `reset --soft` to the group tag.
