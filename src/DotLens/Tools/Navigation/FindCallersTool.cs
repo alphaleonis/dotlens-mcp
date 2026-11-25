@@ -33,6 +33,12 @@ public record CallerInfo
 
    /// <summary>Location of the call within the calling symbol.</summary>
    public required CallerLocationInfo Location { get; init; }
+
+   [Description("""
+      The member that the call binds to when it is not the queried symbol: a member that the symbol overrides or
+      implements, or an override or implementation of the symbol. Absent for a direct call.
+      """)]
+   public SymbolResponse? Through { get; init; }
 }
 
 #endregion
@@ -53,6 +59,9 @@ public class FindCallersTool
    [McpServerTool(Name = "find_callers", ReadOnly = true, Idempotent = true, OpenWorld = false)]
    [Description("""
       Find all methods/properties that call or reference a specific symbol.
+      Also lists calls through the members that the symbol overrides or implements, and calls of its overrides and
+      implementations, each with `through` naming the member it calls. A call through `base` counts only for the member
+      it names, and a call of a member that only hides the symbol, or that the symbol only hides, does not count.
       Not found: the Add calls of a collection expression or params collection whose type is built on an anonymous type,
       when a generic method infers that type from the collection's own elements, or when its method wins overload
       resolution only on how those elements convert.
@@ -78,7 +87,7 @@ public class FindCallersTool
       var symbol = lookupResult.Symbol;
 
       var callers = await ReferenceSearch.FindCallersAsync(symbol, solution, cancellationToken);
-      var totalCallers = callers.Sum(caller => caller.Locations.Count);
+      var totalCallers = callers.Sum(caller => caller.Sites.Count);
 
       // Build caller list (respecting maxResults and verbosity)
       var callerList = new List<CallerInfo>();
@@ -88,7 +97,7 @@ public class FindCallersTool
          {
             var callingSymbol = caller.CallingSymbol;
 
-            foreach (var location in caller.Locations)
+            foreach (var (location, through) in caller.Sites)
             {
                if (callerList.Count >= maxResults)
                   break;
@@ -107,6 +116,7 @@ public class FindCallersTool
                callerList.Add(new CallerInfo
                {
                   CallingSymbol = callingSymbol is null ? null : await CreateSymbolResponseAsync(callingSymbol, solution, verbosity, cancellationToken),
+                  Through = through is null ? null : await CreateSymbolResponseAsync(through, solution, verbosity, cancellationToken),
                   Location = new CallerLocationInfo
                   {
                      FilePath = _workspace.FormatPath(callerDocument.FilePath),

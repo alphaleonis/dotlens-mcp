@@ -3,6 +3,7 @@ using DotLens.Infrastructure.Results;
 using DotLens.Infrastructure.SymbolLookup;
 using DotLens.Tools.Navigation;
 using DotLens.Tools.Search;
+using DotLens.Tools.Shared;
 using Xunit;
 
 namespace DotLens.Tests.Navigation;
@@ -133,6 +134,112 @@ public class FindCallersToolTests : TestFixtureTestBase
       Assert.Equal(1, data.GetInt("totalCallers"));
       // Summary verbosity should not include the callers list
       Assert.Null(data["callers"]);
+   }
+
+   #endregion
+
+   #region Calls Through Another Member
+
+   private const string CallerThroughFixture = "Types/CallerThrough.cs";
+
+   private async Task<List<(string Caller, int Line, int Column, string? Through)>> FindCallerSitesAsync(string member)
+   {
+      var result = await _tool.FindCallersAsync(new LookupByName { Name = member, Project = "CoreTestProject" }, cancellationToken: CT);
+      var callers = result.Data.Callers ?? throw new InvalidOperationException("Compact verbosity lists callers");
+      Assert.Equal(callers.Count, result.Data.TotalCallers);
+      Assert.All(callers, caller => Assert.Equal(GetCoreTestProjectPath(CallerThroughFixture), GetAbsolutePath(caller.Location.FilePath)));
+      return
+      [
+         .. callers.Select(caller => (
+            Describe(caller.CallingSymbol),
+            caller.Location.Line,
+            caller.Location.Column,
+            caller.Through is { } through ? Describe(through) : null)),
+      ];
+
+      // Names a member by its type and name, with the fixture's namespace left out.
+      static string Describe(SymbolResponse? symbol)
+      {
+         const string Namespace = "CoreTestProject.Types.";
+         var type = symbol?.ContainingType ?? "";
+         return $"{(type.StartsWith(Namespace, StringComparison.Ordinal) ? type[Namespace.Length..] : type)}.{symbol?.Name}";
+      }
+   }
+
+   /// <summary>
+   /// Only a ref struct implements IThroughRefGreeter, so no value of the interface type can be a ThroughRefGreeter.
+   /// </summary>
+   [Fact]
+   public async Task FindCallers_CallThroughAnInterfaceThatOnlyARefStructImplements_ListsTheCallThroughTheInterfaceMember()
+   {
+      var sites = await FindCallerSitesAsync("ThroughRefGreeter.RefGreet");
+
+      Assert.Equivalent(
+         new (string, int, int, string?)[]
+         {
+            ("ThroughRefGreeterCalls.RefGreetDirectly", 17, 71, null),
+            ("ThroughRefGreeterCalls.RefGreetThroughInterface", 19, 89, "IThroughRefGreeter.RefGreet"),
+         },
+         sites,
+         strict: true);
+   }
+
+   [Fact]
+   public async Task FindCallers_VirtualMemberCalledThroughBaseByItsOverride_ListsTheBaseCallAndTheCallThroughTheOverride()
+   {
+      var sites = await FindCallerSitesAsync("ThroughShape.ShapeOutline");
+
+      Assert.Equivalent(
+         new (string, int, int, string?)[]
+         {
+            ("ThroughCircle.ShapeOutline", 29, 50, null),
+            ("ThroughShapeCalls.OutlineOfShape", 34, 69, null),
+            ("ThroughShapeCalls.OutlineOfCircle", 36, 73, "ThroughCircle.ShapeOutline"),
+         },
+         sites,
+         strict: true);
+   }
+
+   /// <summary>
+   /// The override's base.ShapeOutline() binds to ThroughShape.ShapeOutline, so it runs only that member.
+   /// </summary>
+   [Fact]
+   public async Task FindCallers_OverrideThatCallsItsBaseMember_DoesNotListTheBaseCall()
+   {
+      var sites = await FindCallerSitesAsync("ThroughCircle.ShapeOutline");
+
+      Assert.Equivalent(
+         new (string, int, int, string?)[]
+         {
+            ("ThroughShapeCalls.OutlineOfCircle", 36, 73, null),
+            ("ThroughShapeCalls.OutlineOfShape", 34, 69, "ThroughShape.ShapeOutline"),
+         },
+         sites,
+         strict: true);
+   }
+
+   /// <summary>
+   /// Roslyn's own caller search lists the call of the hiding ThroughCaptionDerived.HiddenCaption for
+   /// ThroughCaptionBase.HiddenCaption, which no class overrides.
+   /// </summary>
+   [Fact]
+   public async Task FindCallers_MemberHiddenWithNew_DoesNotListTheCallOfTheHidingMember()
+   {
+      var solution = Workspace.EnsureSolutionLoaded();
+      var project = solution.Projects.Single(candidate => candidate.Name == "CoreTestProject");
+      var compilation = await project.GetCompilationAsync(CT) ?? throw new InvalidOperationException("The fixture project compiles");
+      var hidden = Assert.Single(compilation.GetTypeByMetadataName("CoreTestProject.Types.ThroughCaptionBase")?.GetMembers("HiddenCaption") ?? []);
+      var roslynCallers = await Microsoft.CodeAnalysis.FindSymbols.SymbolFinder.FindCallersAsync(hidden, solution, CT);
+
+      var sites = await FindCallerSitesAsync("ThroughCaptionBase.HiddenCaption");
+      var hidingSites = await FindCallerSitesAsync("ThroughCaptionDerived.HiddenCaption");
+
+      Assert.Equivalent(
+         new[] { "CaptionOfBase", "CaptionOfDerived" },
+         roslynCallers.Select(caller => caller.CallingSymbol.Name),
+         strict: true);
+      Assert.Equal(new (string, int, int, string?)[] { ("ThroughCaptionCalls.CaptionOfBase", 53, 78, null) }, sites);
+      Assert.Equal(new (string, int, int, string?)[] { ("ThroughCaptionCalls.CaptionOfDerived", 55, 84, null) }, hidingSites);
    }
 
    #endregion
