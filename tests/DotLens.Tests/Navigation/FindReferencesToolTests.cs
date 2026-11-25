@@ -269,9 +269,10 @@ public class FindReferencesToolTests : TestFixtureTestBase
    }
 
    /// <summary>
-   /// Point.ToString overrides object.ToString through ValueType.ToString, both from metadata. Of the fixture's ToString
-   /// calls, only m.ToString() binds to one of those members. The others bind to Int32.ToString, Uri.ToString,
-   /// StringBuilder.ToString and the ToString of records, which link to Point.ToString only through object.ToString.
+   /// Point.ToString overrides object.ToString through ValueType.ToString, both from metadata. Of the project's ToString
+   /// calls, only m.ToString() and the call on an object in RoslynReferenceParity.cs bind to one of those members. The
+   /// others bind to Int32.ToString, Uri.ToString, StringBuilder.ToString and the ToString of records, which link to
+   /// Point.ToString only through object.ToString.
    /// </summary>
    [Fact]
    public async Task FindReferences_SiblingThroughMetadataMember_ListsOnlyTheCallOfTheMetadataMember()
@@ -283,11 +284,13 @@ public class FindReferencesToolTests : TestFixtureTestBase
       var data = GetTypedData<FindReferencesResponse>(result);
       Assert.Equal("ToString", data.Symbol.Name);
       Assert.Equivalent(
-         new[] { ("CoreTestProject/Types/MethodKinds.cs", 31, 16) },
+         new[] { ("CoreTestProject/Types/MethodKinds.cs", 31, 16), (RoslynReferenceParity, 181, 77) },
          (data.References ?? throw new InvalidOperationException("Compact verbosity lists references")).Select(r => (r.FilePath, r.Line, r.Column)),
          strict: true);
-      Assert.Equal(1, data.TotalReferences);
+      Assert.Equal(2, data.TotalReferences);
    }
+
+   private const string RoslynReferenceParity = "CoreTestProject/References/RoslynReferenceParity.cs";
 
    private const string WrittenReferences = "CoreTestProject/References/WrittenReferences.cs";
 
@@ -315,12 +318,13 @@ public class FindReferencesToolTests : TestFixtureTestBase
 
    /// <summary>
    /// WrLabel's ToString, WrNote's generated ToString and WrTag.ToString each override object.ToString. Of the
-   /// project's ToString calls, only m.ToString() in MethodKinds.cs binds to object.ToString itself.
+   /// project's ToString calls, only m.ToString() in MethodKinds.cs and the call on an object in RoslynReferenceParity.cs
+   /// bind to object.ToString itself.
    /// </summary>
    [Fact]
    public async Task FindReferences_RecordToStringOverride_ListsNoCallOfAnotherToStringOverride()
    {
-      await AssertReferenceSitesAsync("WrLabel.ToString", [("CoreTestProject/Types/MethodKinds.cs", 31, 16), (WrittenReferences, 68, 80)]);
+      await AssertReferenceSitesAsync("WrLabel.ToString", [("CoreTestProject/Types/MethodKinds.cs", 31, 16), (RoslynReferenceParity, 181, 77), (WrittenReferences, 68, 80)]);
    }
 
    /// <summary>
