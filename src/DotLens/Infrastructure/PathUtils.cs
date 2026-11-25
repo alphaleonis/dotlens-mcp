@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Security;
 
 namespace DotLens.Infrastructure;
@@ -21,6 +22,82 @@ public static class PathUtils
    public static StringComparer PathComparer => OperatingSystem.IsWindows()
        ? StringComparer.OrdinalIgnoreCase
        : StringComparer.Ordinal;
+
+   private static readonly ConditionalWeakTable<SyntaxTree, string> FileIdentities = new();
+
+   /// <summary>
+   /// Returns whether the file paths of two syntax trees name one file.
+   /// </summary>
+   /// <remarks>
+   /// Paths that differ only in letter case name one file when the disk resolves both to one spelling, as on a
+   /// case-insensitive mount, and two files when it resolves them apart or holds only one of them. Paths that are not
+   /// on disk, such as those of documents held only in memory, compare ignoring case. Windows paths always compare
+   /// ignoring case. A hash of such paths must ignore case.
+   /// </remarks>
+   public static bool NameSameFile(SyntaxTree first, SyntaxTree second) =>
+      string.Equals(first.FilePath, second.FilePath, StringComparison.Ordinal)
+      || (string.Equals(first.FilePath, second.FilePath, StringComparison.OrdinalIgnoreCase)
+         && string.Equals(GetFileIdentity(first), GetFileIdentity(second), StringComparison.Ordinal));
+
+   /// <summary>
+   /// Returns a key that two syntax trees share exactly when <see cref="NameSameFile"/> says their paths name one file.
+   /// </summary>
+   /// <remarks>
+   /// The key lives as long as the tree, so a reload of the solution, which parses new trees, reads the disk again.
+   /// </remarks>
+   public static string GetFileIdentity(SyntaxTree tree) => FileIdentities.GetValue(tree, tree => GetFileIdentity(tree.FilePath));
+
+   // The "?" keeps a path the disk cannot resolve apart from every resolved one, which starts at its root.
+   private static string GetFileIdentity(string path) =>
+      PathComparison == StringComparison.OrdinalIgnoreCase
+         ? path.ToUpperInvariant()
+         : (Path.Exists(path) ? ResolveSpelling(path, ListDirectory) : null) ?? $"?{path.ToUpperInvariant()}";
+
+   /// <summary>
+   /// Returns the full path as the directory entries spell it, segment by segment.
+   /// </summary>
+   /// <param name="path">A full path.</param>
+   /// <param name="listEntries">Returns the names of a directory's entries, or null when the directory cannot be listed.</param>
+   /// <returns>
+   /// The path with each segment spelled as its exact entry, or else as the one entry that matches it ignoring case, or
+   /// null when a segment has no such entry, the path is relative, or it holds an empty, "." or ".." segment.
+   /// </returns>
+   internal static string? ResolveSpelling(string path, Func<string, IReadOnlyCollection<string>?> listEntries)
+   {
+      if (!Path.IsPathFullyQualified(path)
+         || Path.GetPathRoot(path) is not { Length: > 0 } root
+         || (Path.AltDirectorySeparatorChar != Path.DirectorySeparatorChar && path.Contains(Path.AltDirectorySeparatorChar)))
+         return null;
+
+      var resolved = root;
+      foreach (var segment in path[root.Length..].Split(Path.DirectorySeparatorChar))
+      {
+         if (segment is "" or "." or ".." || listEntries(resolved) is not { } entries)
+            return null;
+
+         var matches = entries.Contains(segment, StringComparer.Ordinal)
+            ? [segment]
+            : entries.Where(entry => string.Equals(entry, segment, StringComparison.OrdinalIgnoreCase)).Take(2).ToList();
+         if (matches.Count != 1)
+            return null;
+
+         resolved = Path.Join(resolved, matches[0]);
+      }
+
+      return resolved;
+   }
+
+   private static string[]? ListDirectory(string directory)
+   {
+      try
+      {
+         return [.. Directory.EnumerateFileSystemEntries(directory).Select(Path.GetFileName).OfType<string>()];
+      }
+      catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+      {
+         return null;
+      }
+   }
 
    /// <summary>
    /// Returns whether the full path is the directory or lies under it.

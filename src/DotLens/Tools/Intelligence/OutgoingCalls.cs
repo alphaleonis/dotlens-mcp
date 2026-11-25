@@ -1,3 +1,4 @@
+using DotLens.Infrastructure;
 using Microsoft.CodeAnalysis.Operations;
 
 namespace DotLens.Tools.Intelligence;
@@ -542,7 +543,7 @@ internal static class OutgoingCalls
 
    private static bool IsCompiledBy(ISymbol symbol, Compilation compilation) =>
       symbol.Locations.Any(location => location.SourceTree is { FilePath.Length: > 0 } tree
-         && compilation.SyntaxTrees.Any(compiled => string.Equals(compiled.FilePath, tree.FilePath, StringComparison.OrdinalIgnoreCase)));
+         && compilation.SyntaxTrees.Any(compiled => PathUtils.NameSameFile(compiled, tree)));
 
    /// <summary>
    /// Compares calls by callee and site, with the copies of one declaration in the projects that compile its file as

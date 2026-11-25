@@ -228,10 +228,10 @@ public class ReferenceSearchTests
    }
 
    /// <summary>
-   /// Shared links the file under a path that differs in letter case only, which the workspace treats as the same file.
+   /// Shared links the file under a path that differs in letter case only. Neither path is on disk, so they name one file.
    /// </summary>
    [Fact]
-   public async Task FindCallers_LinkedIndexer_PathDiffersInLetterCase_FindsSharedCallsOnce()
+   public async Task FindCallers_LinkedIndexer_PathNotOnDiskDiffersInLetterCase_FindsSharedCallsOnce()
    {
       var solution = await CreateLinkedSolutionAsync(LinkedLibrarySource, LinkedLibrarySource, sharedFileName: "LIBRARY.cs");
 
@@ -239,6 +239,26 @@ public class ReferenceSearchTests
 
       Assert.Equal(
          LinkedSites.Select(site => site.Site),
+         callers
+            .SelectMany(c => c.Locations.Select(l => Site(solution.GetDocument(l.SourceTree))))
+            .Order(StringComparer.Ordinal));
+   }
+
+   /// <summary>
+   /// Library.cs and LIBRARY.cs are two files on a disk that respects letter case, so Shared declares its own N.Box and
+   /// SharedApp calls another indexer.
+   /// </summary>
+   [Fact]
+   public async Task FindCallers_LinkedIndexer_TwoFilesDifferingInLetterCaseOnDisk_LeavesOutSharedCalls()
+   {
+      using var disk = new TempDirectory();
+      Assert.SkipUnless(disk.RespectsCase && !OperatingSystem.IsWindows(), "Needs a file system that respects letter case, off Windows.");
+      var solution = await CreateLinkedSolutionAsync(LinkedLibrarySource, LinkedLibrarySource, sharedFileName: "LIBRARY.cs", disk: disk);
+
+      var callers = await ReferenceSearch.FindCallersAsync(await GetIndexerAsync(solution, "Lib(net10.0)", "N.Box", "int"), solution, CT);
+
+      Assert.Equal(
+         [LibraryFile, "App10", "App11"],
          callers
             .SelectMany(c => c.Locations.Select(l => Site(solution.GetDocument(l.SourceTree))))
             .Order(StringComparer.Ordinal));
@@ -666,13 +686,23 @@ public class ReferenceSearchTests
    /// Creates Lib(net10.0) from <paramref name="net10Source"/>, and Lib(net11.0) and Shared from
    /// <paramref name="otherSource"/>, all three at one file path. Shared has its own assembly name. Each has an app.
    /// </summary>
-   private static async Task<Solution> CreateLinkedSolutionAsync(string net10Source, string otherSource, string sharedFileName = "Library.cs")
+   /// <param name="disk">The directory to write Library.cs and Shared's file to, or null to keep them only in memory.</param>
+   private static async Task<Solution> CreateLinkedSolutionAsync(
+      string net10Source, string otherSource, string sharedFileName = "Library.cs", TempDirectory? disk = null)
    {
-      var libraryPath = Path.Combine(Path.GetTempPath(), "ReferenceSearchTests", "Library.cs");
+      var directory = disk?.FullPath ?? Path.Combine(Path.GetTempPath(), "ReferenceSearchTests");
+      var libraryPath = Path.Combine(directory, "Library.cs");
+      var sharedPath = Path.Combine(directory, sharedFileName);
+      if (disk is not null)
+      {
+         disk.Write("Library.cs", net10Source);
+         disk.Write(sharedFileName, otherSource);
+      }
+
       var solution = new AdhocWorkspace().CurrentSolution;
       solution = AddProject(solution, "Lib(net10.0)", net10Source, [], assemblyName: "Lib", filePath: libraryPath);
       solution = AddProject(solution, "Lib(net11.0)", otherSource, [], assemblyName: "Lib", filePath: libraryPath);
-      solution = AddProject(solution, "Shared", otherSource, [], filePath: Path.Combine(Path.GetTempPath(), "ReferenceSearchTests", sharedFileName));
+      solution = AddProject(solution, "Shared", otherSource, [], filePath: sharedPath);
       var lib10 = solution.Projects.Single(p => p.Name == "Lib(net10.0)").Id;
       var lib11 = solution.Projects.Single(p => p.Name == "Lib(net11.0)").Id;
       var shared = solution.Projects.Single(p => p.Name == "Shared").Id;

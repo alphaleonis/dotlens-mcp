@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
+using DotLens.Infrastructure;
 using Microsoft.CodeAnalysis.FindSymbols;
 using Microsoft.CodeAnalysis.Operations;
 using Bindings = System.Collections.Immutable.ImmutableDictionary<Microsoft.CodeAnalysis.ITypeParameterSymbol, Microsoft.CodeAnalysis.ITypeSymbol>;
@@ -893,17 +894,17 @@ internal static class ReferenceSearch
    /// none for a platform symbol, as <see cref="IsSameSymbol"/> matches symbols from metadata. Null when a declaration in
    /// source has no file path.
    /// </returns>
-   /// <remarks>Paths compare ignoring letter case, as in <see cref="HaveSameDeclaration"/>.</remarks>
+   /// <remarks>Paths compare as in <see cref="HaveSameDeclaration"/>.</remarks>
    private static string? GetDeclarationKey(ISymbol definition, string id)
    {
       if (!IsInSource(definition))
          return IsPlatformSymbol(definition) ? $"{id}\0platform" : $"{id}\0assembly\0{definition.ContainingAssembly?.Identity.Name}";
 
-      var paths = definition.Locations.Where(location => location.IsInSource).Select(location => location.SourceTree?.FilePath).ToList();
-      if (paths.Any(path => string.IsNullOrEmpty(path)))
+      var trees = definition.Locations.Where(location => location.IsInSource).Select(location => location.SourceTree).ToList();
+      if (trees.Any(tree => string.IsNullOrEmpty(tree?.FilePath)))
          return null;
 
-      return string.Join('\0', [id, "source", .. paths.OfType<string>().Select(path => path.ToUpperInvariant()).Distinct().Order(StringComparer.Ordinal)]);
+      return string.Join('\0', [id, "source", .. trees.OfType<SyntaxTree>().Select(PathUtils.GetFileIdentity).Distinct().Order(StringComparer.Ordinal)]);
    }
 
    /// <summary>
@@ -3608,8 +3609,8 @@ internal static class ReferenceSearch
    /// Compares source locations as uses: the same span of one file, in any project that compiles the file.
    /// </summary>
    /// <remarks>
-   /// Paths compare ignoring letter case, as in <see cref="HaveSameDeclaration"/>. A location in a document without a
-   /// path matches only locations in the same syntax tree.
+   /// Paths compare as in <see cref="HaveSameDeclaration"/>. A location in a document without a path matches only
+   /// locations in the same syntax tree.
    /// </remarks>
    internal sealed class SiteComparer : IEqualityComparer<Location>
    {
@@ -3622,8 +3623,10 @@ internal static class ReferenceSearch
             && first.SourceSpan == second.SourceSpan
             && (first.SourceTree == second.SourceTree
                || (first.SourceTree is { FilePath.Length: > 0 } tree
-                  && string.Equals(tree.FilePath, second.SourceTree?.FilePath, StringComparison.OrdinalIgnoreCase))));
+                  && second.SourceTree is { } other
+                  && PathUtils.NameSameFile(tree, other))));
 
+      // Paths that name one file can differ in letter case, see PathUtils.NameSameFile.
       public int GetHashCode(Location location) => HashCode.Combine(
          location.SourceSpan,
          location.SourceTree is { FilePath.Length: > 0 } tree
@@ -3785,15 +3788,15 @@ internal static class ReferenceSearch
    /// Returns whether the two symbols are declared at the same span of one file path.
    /// </summary>
    /// <remarks>
-   /// Paths compare ignoring letter case, as <see cref="Solution.GetDocumentIdsWithFilePath"/> links documents; see
-   /// <see href="https://github.com/dotnet/roslyn/blob/1324e1d34a0490454837a22370e75bbaeecffb87/src/Workspaces/Core/Portable/Workspace/Solution/SolutionState.CachingFilePathComparer.cs#L32">CachingFilePathComparer</see>.
+   /// Paths compare by <see cref="PathUtils.NameSameFile"/>.
    /// </remarks>
    internal static bool HaveSameDeclaration(ISymbol first, ISymbol second) =>
       first.Locations.Any(location =>
          location.SourceTree is { FilePath.Length: > 0 } tree
          && second.Locations.Any(other =>
             other.SourceSpan == location.SourceSpan
-            && string.Equals(other.SourceTree?.FilePath, tree.FilePath, StringComparison.OrdinalIgnoreCase)));
+            && other.SourceTree is { } otherTree
+            && PathUtils.NameSameFile(otherTree, tree)));
 
    /// <summary>
    /// Returns the indexer that <paramref name="symbol"/> is or that it is an accessor of, or null when it is neither.

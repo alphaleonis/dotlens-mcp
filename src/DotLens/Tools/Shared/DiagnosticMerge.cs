@@ -31,8 +31,10 @@ internal static class DiagnosticMerge
    /// </summary>
    /// <remarks>
    /// The solution's document IDs for a path also name its additional documents, which are left out. Roslyn matches the
-   /// path ignoring letter case (see <see cref="ReferenceSearch.HaveSameDeclaration"/>), so the documents are filtered
-   /// again by <see cref="PathUtils.PathComparison"/>, which <see cref="IReadOnlyWorkspace.TryGetDocumentAsync"/> uses.
+   /// path ignoring letter case, see
+   /// <see href="https://github.com/dotnet/roslyn/blob/1324e1d34a0490454837a22370e75bbaeecffb87/src/Workspaces/Core/Portable/Workspace/Solution/SolutionState.CachingFilePathComparer.cs#L32">CachingFilePathComparer</see>.
+   /// So the documents are filtered again by <see cref="PathUtils.PathComparison"/>, which
+   /// <see cref="IReadOnlyWorkspace.TryGetDocumentAsync"/> uses.
    /// </remarks>
    public static IEnumerable<Document> GetDocumentsWithFilePath(Solution solution, string filePath) =>
       solution.GetDocumentIdsWithFilePath(filePath)
