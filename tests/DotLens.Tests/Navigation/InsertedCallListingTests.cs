@@ -7,10 +7,10 @@ using Xunit;
 namespace DotLens.Tests.Navigation;
 
 /// <summary>
-/// Covers how find_callers, find_references and analyze_change_impact list a call that the compiler inserts: exactly as
-/// a written call to the member it binds to in the same place. find_callers lists it with the same calling member and
-/// the same <c>through</c>, and find_references and analyze_change_impact under the same searched members, with the same
-/// kind.
+/// Covers how find_callers, find_references, analyze_change_impact and analyze_method list a call that the compiler
+/// inserts: exactly as a written call to the member it binds to in the same place. find_callers lists it with the same
+/// calling member and the same <c>through</c>, find_references and analyze_change_impact under the same searched members,
+/// with the same kind, and analyze_method under the same callees with the same <c>through</c>.
 /// </summary>
 [Collection("TestFixtures")]
 public class InsertedCallListingTests : TestFixtureTestBase
@@ -21,6 +21,7 @@ public class InsertedCallListingTests : TestFixtureTestBase
    private FindCallersTool _tool = null!;
    private FindReferencesTool _references = null!;
    private AnalyzeChangeImpactTool _impact = null!;
+   private AnalyzeMethodTool _analyze = null!;
 
    public InsertedCallListingTests(TestFixturesCollectionFixture fixture) : base(fixture) { }
 
@@ -29,6 +30,7 @@ public class InsertedCallListingTests : TestFixtureTestBase
       _tool = new FindCallersTool(Workspace, new SymbolLookupService(Workspace));
       _references = new FindReferencesTool(Workspace, new SymbolLookupService(Workspace));
       _impact = new AnalyzeChangeImpactTool(Workspace, new SymbolLookupService(Workspace));
+      _analyze = new AnalyzeMethodTool(Workspace, new SymbolLookupService(Workspace));
       return ValueTask.CompletedTask;
    }
 
@@ -216,6 +218,53 @@ public class InsertedCallListingTests : TestFixtureTestBase
          Assert.Single(sites, site => (site.Line, site.Column) == written);
          Assert.Single(sites, site => (site.Line, site.Column) == inserted);
       }
+   }
+
+   /// <summary>
+   /// The kind of the outgoing calls that the inserted call of each kind makes.
+   /// </summary>
+   private static readonly Dictionary<string, OutgoingCallKind> InsertedKinds = new()
+   {
+      ["PositionalPattern"] = OutgoingCallKind.PositionalPattern,
+      ["SwitchArmPattern"] = OutgoingCallKind.PositionalPattern,
+      ["CollectionExpressionAdd"] = OutgoingCallKind.CollectionExpression,
+      ["SpreadGetEnumerator"] = OutgoingCallKind.Spread,
+      ["AwaitIsCompleted"] = OutgoingCallKind.Await,
+      ["AwaitGetResult"] = OutgoingCallKind.Await,
+      ["TypeParameterUsing"] = OutgoingCallKind.Using,
+   };
+
+   /// <summary>
+   /// The inserted site of a kind also calls members of other names, such as an await's GetAwaiter, so each site is
+   /// compared on the calls of the searched member's name.
+   /// </summary>
+   [Theory]
+   [MemberData(nameof(KindNames))]
+   public async Task AnalyzeMethod_InsertedCall_IsListedLikeTheWrittenCallToTheSameMember(string kind)
+   {
+      var (member, sites, written, inserted) = Kinds[kind];
+      var name = member[(member.LastIndexOf('.') + 1)..];
+      var caller = sites.Single(site => (site.Line, site.Column) == written).Caller;
+      var through = sites.Single(site => (site.Line, site.Column) == written).Through;
+
+      var result = await _analyze.AnalyzeMethodAsync(
+         new LookupByName { Name = caller, Project = "CoreTestProject" }, IncludeCalls.Outgoing, maxOutgoingCalls: 1000, cancellationToken: CT);
+      var calls = result.Data.OutgoingCalls ?? throw new InvalidOperationException("Compact verbosity lists outgoing calls");
+      List<(string Callee, string? Through)> At((int Line, int Column) site, OutgoingCallKind callKind) =>
+      [
+         .. calls
+            .Where(call => (call.CallSite.Line, call.CallSite.Column) == site && call.Symbol.Name == name)
+            .Select(call =>
+            {
+               Assert.Equal(callKind, call.Kind);
+               return (Describe(call.Symbol), call.Through is { } bound ? Describe(bound) : null);
+            }),
+      ];
+
+      var writtenCalls = At(written, OutgoingCallKind.Explicit);
+      Assert.Contains((member, through), writtenCalls);
+      Assert.Equivalent(writtenCalls, At(inserted, InsertedKinds[kind]), strict: true);
+      Assert.Equal(calls.Count, result.Data.OutgoingCallCount);
    }
 
    public static TheoryData<string> SiblingMembers => ["ListingResource.Dispose", "ListingLoopCursor.Dispose"];

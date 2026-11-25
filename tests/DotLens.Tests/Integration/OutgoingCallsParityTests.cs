@@ -32,8 +32,9 @@ public class OutgoingCallsParityTests : IClassFixture<ReferenceSearchFixtureWork
    private static CancellationToken CT => TestContext.Current.CancellationToken;
 
    /// <summary>
-   /// The calls of each fixture method, by the name or position that the tests look it up with, each as the callee's
-   /// type and name, the site's line and column, and the kind.
+   /// The calls of each fixture method under the members they bind to, by the name or position that the tests look the
+   /// method up with, each as the callee's type and name, the site's line and column, and the kind. Each call is also
+   /// listed under the members of <see cref="SourceHierarchy"/>.
    /// </summary>
    private static readonly Dictionary<string, (string Callee, int Line, int Column, OutgoingCallKind Kind)[]> ExpectedCalls = new()
    {
@@ -49,7 +50,7 @@ public class OutgoingCallsParityTests : IClassFixture<ReferenceSearchFixtureWork
          ("ParityAwaitable.GetAwaiter", 301, 70, OutgoingCallKind.Await),
          ("ParityAwaiter.IsCompleted", 301, 70, OutgoingCallKind.Await),
          ("ParityAwaiter.GetResult", 301, 70, OutgoingCallKind.Await),
-         ("ParityAwaiter.OnCompleted", 301, 70, OutgoingCallKind.Await),
+         ("System.Runtime.CompilerServices.INotifyCompletion.OnCompleted", 301, 70, OutgoingCallKind.Await),
       ],
       ["ParityUses.AsyncLoop"] =
       [
@@ -60,11 +61,15 @@ public class OutgoingCallsParityTests : IClassFixture<ReferenceSearchFixtureWork
          ("ParityStep.GetAwaiter", 306, 7, OutgoingCallKind.Await),
          ("ParityStepAwaiter.IsCompleted", 306, 7, OutgoingCallKind.Await),
          ("ParityStepAwaiter.GetResult", 306, 7, OutgoingCallKind.Await),
-         ("ParityStepAwaiter.OnCompleted", 306, 7, OutgoingCallKind.Await),
+         ("System.Runtime.CompilerServices.INotifyCompletion.OnCompleted", 306, 7, OutgoingCallKind.Await),
       ],
       ["ParityUses.AsyncRelease"] =
       [
          ("ParityAsyncResource.DisposeAsync", 313, 7, OutgoingCallKind.Using),
+         ("System.Threading.Tasks.ValueTask.GetAwaiter", 313, 7, OutgoingCallKind.Await),
+         ("System.Runtime.CompilerServices.ValueTaskAwaiter.IsCompleted", 313, 7, OutgoingCallKind.Await),
+         ("System.Runtime.CompilerServices.ValueTaskAwaiter.GetResult", 313, 7, OutgoingCallKind.Await),
+         ("System.Runtime.CompilerServices.ICriticalNotifyCompletion.UnsafeOnCompleted", 313, 7, OutgoingCallKind.Await),
       ],
       ["ParityUses.Release"] =
       [
@@ -72,7 +77,7 @@ public class OutgoingCallsParityTests : IClassFixture<ReferenceSearchFixtureWork
       ],
       ["ParityUses.GenericRelease"] =
       [
-         ("ParityResource.Dispose", 328, 7, OutgoingCallKind.Using),
+         ("System.IDisposable.Dispose", 328, 7, OutgoingCallKind.Using),
       ],
       ["ParityUses.Query"] =
       [
@@ -96,6 +101,7 @@ public class OutgoingCallsParityTests : IClassFixture<ReferenceSearchFixtureWork
          ("ParitySliced.Length", 347, 24, OutgoingCallKind.IndexOrRange),
          ("ParitySliced.Length", 348, 24, OutgoingCallKind.IndexOrRange),
          ("ParitySliced.Slice", 348, 24, OutgoingCallKind.IndexOrRange),
+         ("System.Index.op_Implicit", 348, 27, OutgoingCallKind.Conversion),
          ("ParitySliced.this[]", 349, 25, OutgoingCallKind.Explicit),
       ],
       ["ParityUses.ListPattern"] =
@@ -167,7 +173,7 @@ public class OutgoingCallsParityTests : IClassFixture<ReferenceSearchFixtureWork
          ("ParityTaskBuilder.AwaitOnCompleted", 382, 7, OutgoingCallKind.AsyncMethodBuilder),
          ("ParityAwaiter.IsCompleted", 382, 7, OutgoingCallKind.Await),
          ("ParityAwaiter.GetResult", 382, 7, OutgoingCallKind.Await),
-         ("ParityAwaiter.OnCompleted", 382, 7, OutgoingCallKind.Await),
+         ("System.Runtime.CompilerServices.INotifyCompletion.OnCompleted", 382, 7, OutgoingCallKind.Await),
          ("ParityAwaitable..ctor", 382, 17, OutgoingCallKind.Explicit),
       ],
       ["ParityUses.Accumulate"] =
@@ -190,6 +196,7 @@ public class OutgoingCallsParityTests : IClassFixture<ReferenceSearchFixtureWork
       ["ParityUses.Nested"] =
       [
          ("ParityDerived.Size", 403, 38, OutgoingCallKind.Explicit),
+         ("System.Func<TResult>.Invoke", 404, 18, OutgoingCallKind.DelegateInvoke),
          ("ParityUses.Local", 404, 23, OutgoingCallKind.Explicit),
          ("ParityDerived.Read", 406, 30, OutgoingCallKind.Explicit),
       ],
@@ -207,32 +214,31 @@ public class OutgoingCallsParityTests : IClassFixture<ReferenceSearchFixtureWork
       ["ParityDispatchUses.NoEnumerator"] =
       [
          ("ParityNoneItems.GetEnumerator", 537, 7, OutgoingCallKind.ForEach),
+         ("System.Collections.IEnumerator.MoveNext", 537, 7, OutgoingCallKind.ForEach),
+         ("System.Collections.Generic.IEnumerator<T>.Current", 537, 7, OutgoingCallKind.ForEach),
+         ("System.IDisposable.Dispose", 537, 7, OutgoingCallKind.ForEach),
       ],
       ["ParityDispatchUses.OneEnumerator"] =
       [
          ("ParityOneItems.GetEnumerator", 544, 7, OutgoingCallKind.ForEach),
-         ("ParityOneCursor.MoveNext", 544, 7, OutgoingCallKind.ForEach),
-         ("ParityOneCursor.Current", 544, 7, OutgoingCallKind.ForEach),
-         ("ParityOneCursor.Dispose", 544, 7, OutgoingCallKind.ForEach),
+         ("System.Collections.IEnumerator.MoveNext", 544, 7, OutgoingCallKind.ForEach),
+         ("System.Collections.Generic.IEnumerator<T>.Current", 544, 7, OutgoingCallKind.ForEach),
+         ("System.IDisposable.Dispose", 544, 7, OutgoingCallKind.ForEach),
       ],
       ["ParityDispatchUses.TwoEnumerators"] =
       [
          ("ParityTwoItems.GetEnumerator", 551, 7, OutgoingCallKind.ForEach),
-         ("ParityTwoCursor.MoveNext", 551, 7, OutgoingCallKind.ForEach),
-         ("ParityTwoCursor.Current", 551, 7, OutgoingCallKind.ForEach),
-         ("ParityTwoCursor.Dispose", 551, 7, OutgoingCallKind.ForEach),
-         ("ParityOtherTwoCursor.MoveNext", 551, 7, OutgoingCallKind.ForEach),
-         ("ParityOtherTwoCursor.Current", 551, 7, OutgoingCallKind.ForEach),
-         ("ParityOtherTwoCursor.Dispose", 551, 7, OutgoingCallKind.ForEach),
+         ("System.Collections.IEnumerator.MoveNext", 551, 7, OutgoingCallKind.ForEach),
+         ("System.Collections.Generic.IEnumerator<T>.Current", 551, 7, OutgoingCallKind.ForEach),
+         ("System.IDisposable.Dispose", 551, 7, OutgoingCallKind.ForEach),
       ],
       ["ParityDispatchUses.Unsealed"] =
       [
          ("ParityBaseResource.Dispose", 558, 7, OutgoingCallKind.Using),
-         ("ParityDerivedResource.Dispose", 558, 7, OutgoingCallKind.Using),
       ],
       ["ParityDispatchUses.Derived"] =
       [
-         ("ParityDerivedResource.Dispose", 565, 7, OutgoingCallKind.Using),
+         ("ParityBaseResource.Dispose", 565, 7, OutgoingCallKind.Using),
       ],
       ["ParityReachUses.SealedLoop"] =
       [
@@ -246,19 +252,15 @@ public class OutgoingCallsParityTests : IClassFixture<ReferenceSearchFixtureWork
       ],
       ["ParityReachUses.LeafRelease"] =
       [
-         ("ParityLeafHandle.Dispose", 667, 7, OutgoingCallKind.Using),
+         ("ParityBaseHandle.Dispose", 667, 7, OutgoingCallKind.Using),
       ],
       ["ParityReachUses.MiddleRelease"] =
       [
-         ("ParityMiddleHandle.Dispose", 674, 7, OutgoingCallKind.Using),
-         ("ParityLeafHandle.Dispose", 674, 7, OutgoingCallKind.Using),
+         ("ParityBaseHandle.Dispose", 674, 7, OutgoingCallKind.Using),
       ],
       ["ParityReachUses.BaseRelease"] =
       [
          ("ParityBaseHandle.Dispose", 681, 7, OutgoingCallKind.Using),
-         ("ParityMiddleHandle.Dispose", 681, 7, OutgoingCallKind.Using),
-         ("ParityLeafHandle.Dispose", 681, 7, OutgoingCallKind.Using),
-         ("ParityOtherHandle.Dispose", 681, 7, OutgoingCallKind.Using),
       ],
       ["ParityDispatchUses.Sealed"] =
       [
@@ -267,13 +269,10 @@ public class OutgoingCallsParityTests : IClassFixture<ReferenceSearchFixtureWork
       ["ParityEdgeUses.DefaultDeconstruct"] =
       [
          ("IParityDefaultPair.Deconstruct", 829, 7, OutgoingCallKind.Deconstruction),
-         ("ParityOwnPair.Deconstruct", 829, 7, OutgoingCallKind.Deconstruction),
-         ("ParityReabstractPair.Deconstruct", 829, 7, OutgoingCallKind.Deconstruction),
-         ("IParityOverridePair.IParityDefaultPair.Deconstruct", 829, 7, OutgoingCallKind.Deconstruction),
       ],
       ["ParityEdgeUses.OverrideDeconstruct"] =
       [
-         ("IParityOverridePair.IParityDefaultPair.Deconstruct", 835, 7, OutgoingCallKind.Deconstruction),
+         ("IParityDefaultPair.Deconstruct", 835, 7, OutgoingCallKind.Deconstruction),
       ],
       ["ParityEdgeUses.SealedDeconstruct"] =
       [
@@ -281,17 +280,15 @@ public class OutgoingCallsParityTests : IClassFixture<ReferenceSearchFixtureWork
       ],
       ["ParityEdgeUses.ClassAndInterface"] =
       [
-         ("ParityGuardDerived.Dispose", 848, 7, OutgoingCallKind.Using),
+         ("System.IDisposable.Dispose", 848, 7, OutgoingCallKind.Using),
       ],
       ["ParityEdgeUses.StructAndInterface"] =
       [
-         ("ParityGuardStruct.Dispose", 856, 7, OutgoingCallKind.Using),
+         ("System.IDisposable.Dispose", 856, 7, OutgoingCallKind.Using),
       ],
       ["ParityEdgeUses.InterfaceOnly"] =
       [
-         ("ParityGuardDerived.Dispose", 864, 7, OutgoingCallKind.Using),
-         ("ParityGuardOther.Dispose", 864, 7, OutgoingCallKind.Using),
-         ("ParityGuardStruct.Dispose", 864, 7, OutgoingCallKind.Using),
+         ("System.IDisposable.Dispose", 864, 7, OutgoingCallKind.Using),
       ],
       ["ParityEdgeUses.StructRelease"] =
       [
@@ -299,11 +296,17 @@ public class OutgoingCallsParityTests : IClassFixture<ReferenceSearchFixtureWork
       ],
       ["ParityEdgeUses.IntFeed"] =
       [
-         ("ParityMultiFeed.IParityFeed<System.Int32>.GetEnumerator", 878, 7, OutgoingCallKind.ForEach),
+         ("IParityFeed<T>.GetEnumerator", 878, 7, OutgoingCallKind.ForEach),
+         ("System.Collections.IEnumerator.MoveNext", 878, 7, OutgoingCallKind.ForEach),
+         ("System.Collections.Generic.IEnumerator<T>.Current", 878, 7, OutgoingCallKind.ForEach),
+         ("System.IDisposable.Dispose", 878, 7, OutgoingCallKind.ForEach),
       ],
       ["ParityEdgeUses.StringFeed"] =
       [
-         ("ParityMultiFeed.IParityFeed<System.String>.GetEnumerator", 885, 7, OutgoingCallKind.ForEach),
+         ("IParityFeed<T>.GetEnumerator", 885, 7, OutgoingCallKind.ForEach),
+         ("System.Collections.IEnumerator.MoveNext", 885, 7, OutgoingCallKind.ForEach),
+         ("System.Collections.Generic.IEnumerator<T>.Current", 885, 7, OutgoingCallKind.ForEach),
+         ("System.IDisposable.Dispose", 885, 7, OutgoingCallKind.ForEach),
       ],
       ["ParityEdgeUses.OpenInterpolate"] =
       [
@@ -362,12 +365,30 @@ public class OutgoingCallsParityTests : IClassFixture<ReferenceSearchFixtureWork
    {
       var lookup = Lookup(method);
 
+      var solution = _fixture.Workspace.EnsureSolutionLoaded();
+      var symbol = (await new SymbolLookupService(_fixture.Workspace).FindSingleAsync<IMethodSymbol>(lookup, LookupFilters.CallableMethod, CT)).Symbol;
+      var compilation = await (solution.GetProject(symbol.ContainingAssembly, CT)?.GetCompilationAsync(CT) ?? throw new InvalidOperationException("The solution holds the method's project"))
+         ?? throw new InvalidOperationException("The fixture project compiles");
+
       var result = await new AnalyzeMethodTool(_fixture.Workspace, new SymbolLookupService(_fixture.Workspace))
-         .AnalyzeMethodAsync(lookup, IncludeCalls.Outgoing, maxOutgoingCalls: 100, cancellationToken: CT);
+         .AnalyzeMethodAsync(lookup, IncludeCalls.Outgoing, maxOutgoingCalls: 1000, cancellationToken: CT);
+      var found = await OutgoingCalls.FindAsync(symbol, solution, CT);
 
       var calls = result.Data.OutgoingCalls ?? throw new InvalidOperationException("Compact verbosity lists outgoing calls");
-      Assert.Equivalent(ExpectedCalls[method], calls.Select(c => (Describe(c.Symbol), c.CallSite.Line, c.CallSite.Column, c.Kind)), strict: true);
-      Assert.Equal(ExpectedCalls[method].Length, result.Data.OutgoingCallCount);
+      Assert.Equivalent(
+         ExpectedCalls[method],
+         calls.Where(c => c.Through is null).Select(c => (Describe(c.Symbol), c.CallSite.Line, c.CallSite.Column, c.Kind)),
+         strict: true);
+      var hierarchy = found
+         .Where(call => call.Through is null)
+         .SelectMany(call => SourceHierarchy(compilation, call.Callee).Select(member => (Name(member), Line(call.Location), Column(call.Location), call.Kind, Name(call.Callee))))
+         .ToList();
+      Assert.Equivalent(
+         hierarchy,
+         found.Where(call => call.Through is not null).Select(call => (Name(call.Callee), Line(call.Location), Column(call.Location), call.Kind, Name(call.Through ?? call.Callee))),
+         strict: true);
+      Assert.Equal(ExpectedCalls[method].Length + hierarchy.Count, result.Data.OutgoingCallCount);
+      Assert.Equal(found.Select(call => (Line(call.Location), Column(call.Location), call.Kind)), calls.Select(c => (c.CallSite.Line, c.CallSite.Column, c.Kind)));
       Assert.All(calls, c => Assert.Equal(Fixture, c.CallSite.FilePath));
       await AssertFindCallersListsEachCallAsync(lookup);
    }
@@ -404,48 +425,81 @@ public class OutgoingCallsParityTests : IClassFixture<ReferenceSearchFixtureWork
    [Fact]
    public async Task GetOutgoingCalls_CallKinds_ListOneKindForEachCompilerInsertedFamily()
    {
+      var compilation = await _fixture.Workspace.EnsureSolutionLoaded().Projects.First().GetCompilationAsync(CT)
+         ?? throw new InvalidOperationException("The fixture project compiles");
+      var onCompleted = Assert.Single(compilation.GetTypeByMetadataName("System.Runtime.CompilerServices.INotifyCompletion")?.GetMembers("OnCompleted") ?? []);
+
       var result = await GetOutgoingCallsAsync(new LookupByName { Name = "ParityUses.Built" });
 
+      var callees = CalleesWithThrough(result);
       Assert.Equal(
          [
-            ("ParityTaskBuilder.Create", Kinds(OutgoingCallKind.AsyncMethodBuilder)),
-            ("ParityTaskBuilder.SetException", Kinds(OutgoingCallKind.AsyncMethodBuilder)),
-            ("ParityTaskBuilder.SetResult", Kinds(OutgoingCallKind.AsyncMethodBuilder)),
-            ("ParityTaskBuilder.SetStateMachine", Kinds(OutgoingCallKind.AsyncMethodBuilder)),
-            ("ParityTaskBuilder.Start", Kinds(OutgoingCallKind.AsyncMethodBuilder)),
-            ("ParityTaskBuilder.Task", Kinds(OutgoingCallKind.AsyncMethodBuilder)),
-            ("ParityAwaitable.GetAwaiter", Kinds(OutgoingCallKind.Await)),
-            ("ParityAwaiter.GetResult", Kinds(OutgoingCallKind.Await)),
-            ("ParityAwaiter.IsCompleted", Kinds(OutgoingCallKind.Await)),
-            ("ParityAwaiter.OnCompleted", Kinds(OutgoingCallKind.Await)),
-            ("ParityTaskBuilder.AwaitOnCompleted", Kinds(OutgoingCallKind.AsyncMethodBuilder)),
-            ("ParityAwaitable..ctor", Kinds(OutgoingCallKind.Explicit)),
+            ("ParityTaskBuilder.Create", Kinds(OutgoingCallKind.AsyncMethodBuilder), null),
+            ("ParityTaskBuilder.SetException", Kinds(OutgoingCallKind.AsyncMethodBuilder), null),
+            ("ParityTaskBuilder.SetResult", Kinds(OutgoingCallKind.AsyncMethodBuilder), null),
+            ("ParityTaskBuilder.SetStateMachine", Kinds(OutgoingCallKind.AsyncMethodBuilder), null),
+            ("ParityTaskBuilder.Start", Kinds(OutgoingCallKind.AsyncMethodBuilder), null),
+            ("ParityTaskBuilder.Task", Kinds(OutgoingCallKind.AsyncMethodBuilder), null),
+            ("ParityAwaitable.GetAwaiter", Kinds(OutgoingCallKind.Await), null),
+            ("ParityAwaiter.GetResult", Kinds(OutgoingCallKind.Await), null),
+            ("ParityAwaiter.IsCompleted", Kinds(OutgoingCallKind.Await), null),
+            ("ParityTaskBuilder.AwaitOnCompleted", Kinds(OutgoingCallKind.AsyncMethodBuilder), null),
+            ("System.Runtime.CompilerServices.INotifyCompletion.OnCompleted", Kinds(OutgoingCallKind.Await), null),
+            ("ParityAwaitable..ctor", Kinds(OutgoingCallKind.Explicit), null),
          ],
-         Callees(result));
-      Assert.Equal(12, result.Data.OutgoingCallCount);
+         callees.Take(12));
+      var implementations = SourceHierarchy(compilation, onCompleted);
+      Assert.Equivalent(
+         implementations.Select(member => (Name(member.ContainingType) + "." + member.Name, Kinds(OutgoingCallKind.Await), "System.Runtime.CompilerServices.INotifyCompletion.OnCompleted")),
+         callees.Skip(12),
+         strict: true);
+      Assert.Equal(12 + implementations.Count, result.Data.OutgoingCallCount);
    }
 
    /// <summary>
-   /// The method awaits a Task, loops over a List&lt;int&gt; and interpolates a string, whose framework members are no
-   /// calls to list.
+   /// The method awaits a Task, loops over a List&lt;int&gt; and interpolates a string. The await and the loop call
+   /// framework members. The string converts to no handler, and Task names no async method builder, so neither makes a
+   /// call to list.
    /// </summary>
    [Fact]
-   public async Task OutgoingCalls_LibraryCallees_ListOnlyTheLibraryCallsThatNameTheirCallee()
+   public async Task OutgoingCalls_LibraryCallees_ListTheFrameworkMembersThatTheAwaitAndTheLoopCall()
    {
       var lookup = new LookupByName { Name = "ParityUses.Library" };
+      var compilation = await _fixture.Workspace.EnsureSolutionLoaded().Projects.First().GetCompilationAsync(CT)
+         ?? throw new InvalidOperationException("The fixture project compiles");
+      var dispose = Assert.Single(compilation.GetSpecialType(SpecialType.System_IDisposable).GetMembers("Dispose"));
+      var unsafeOnCompleted = Assert.Single(compilation.GetTypeByMetadataName("System.Runtime.CompilerServices.ICriticalNotifyCompletion")?.GetMembers("UnsafeOnCompleted") ?? []);
 
       var callees = await GetOutgoingCallsAsync(lookup);
       var analysis = await new AnalyzeMethodTool(_fixture.Workspace, new SymbolLookupService(_fixture.Workspace))
-         .AnalyzeMethodAsync(lookup, IncludeCalls.Outgoing, cancellationToken: CT);
+         .AnalyzeMethodAsync(lookup, IncludeCalls.Outgoing, maxOutgoingCalls: 1000, cancellationToken: CT);
 
+      (string Callee, int Line, int Column, OutgoingCallKind Kind)[] bound =
+      [
+         ("System.Runtime.CompilerServices.ICriticalNotifyCompletion.UnsafeOnCompleted", 411, 7, OutgoingCallKind.Await),
+         ("System.Runtime.CompilerServices.TaskAwaiter.GetResult", 411, 7, OutgoingCallKind.Await),
+         ("System.Runtime.CompilerServices.TaskAwaiter.IsCompleted", 411, 7, OutgoingCallKind.Await),
+         ("System.Threading.Tasks.Task.GetAwaiter", 411, 7, OutgoingCallKind.Await),
+         ("System.Collections.Generic.List<T>.Enumerator.Current", 412, 7, OutgoingCallKind.ForEach),
+         ("System.Collections.Generic.List<T>.Enumerator.MoveNext", 412, 7, OutgoingCallKind.ForEach),
+         ("System.Collections.Generic.List<T>.GetEnumerator", 412, 7, OutgoingCallKind.ForEach),
+         ("System.IDisposable.Dispose", 412, 7, OutgoingCallKind.ForEach),
+         ("System.Console.WriteLine", 413, 18, OutgoingCallKind.Explicit),
+         ("ParityUses.Trace", 414, 7, OutgoingCallKind.Explicit),
+      ];
+      var calls = analysis.Data.OutgoingCalls ?? throw new InvalidOperationException("Compact verbosity lists outgoing calls");
+      Assert.Equal(bound, calls.Take(bound.Length).Select(c => (Describe(c.Symbol), c.CallSite.Line, c.CallSite.Column, c.Kind)));
+      var hierarchy = SourceHierarchy(compilation, unsafeOnCompleted).Select(member => (Name(member.ContainingType) + "." + member.Name, 411, 7, OutgoingCallKind.Await, "System.Runtime.CompilerServices.ICriticalNotifyCompletion.UnsafeOnCompleted"))
+         .Concat(SourceHierarchy(compilation, dispose).Select(member => (Name(member.ContainingType) + "." + member.Name, 412, 7, OutgoingCallKind.ForEach, "System.IDisposable.Dispose")))
+         .ToList();
+      Assert.Equivalent(
+         hierarchy,
+         calls.Skip(bound.Length).Select(c => (Describe(c.Symbol), c.CallSite.Line, c.CallSite.Column, c.Kind, c.Through is { } through ? Describe(through) : null)),
+         strict: true);
+      Assert.Equal(bound.Length + hierarchy.Count, analysis.Data.OutgoingCallCount);
       Assert.Equal(
-         [("System.Console.WriteLine", Kinds(OutgoingCallKind.Explicit)), ("ParityUses.Trace", Kinds(OutgoingCallKind.Explicit))],
-         Callees(callees));
-      Assert.Equal(
-         [("System.Console.WriteLine", 413, 18, OutgoingCallKind.Explicit), ("ParityUses.Trace", 414, 7, OutgoingCallKind.Explicit)],
-         (analysis.Data.OutgoingCalls ?? throw new InvalidOperationException("Compact verbosity lists outgoing calls"))
-            .Select(c => (Describe(c.Symbol), c.CallSite.Line, c.CallSite.Column, c.Kind)));
-      Assert.Equal(2, analysis.Data.OutgoingCallCount);
+         bound.Select(call => (call.Callee, Kinds(call.Kind), (string?)null)),
+         CalleesWithThrough(callees).Take(bound.Length));
    }
 
    [Theory]
@@ -481,7 +535,12 @@ public class OutgoingCallsParityTests : IClassFixture<ReferenceSearchFixtureWork
       var calls = await OutgoingCalls.FindAsync(method, solution, CT);
 
       Assert.Equal(
-         [("Size", 403, 38, OutgoingCallKind.Explicit), ("Local", 404, 23, OutgoingCallKind.Explicit), ("Read", 406, 30, OutgoingCallKind.Explicit)],
+         [
+            ("Size", 403, 38, OutgoingCallKind.Explicit),
+            ("Invoke", 404, 18, OutgoingCallKind.DelegateInvoke),
+            ("Local", 404, 23, OutgoingCallKind.Explicit),
+            ("Read", 406, 30, OutgoingCallKind.Explicit),
+         ],
          calls.Select(c => (c.Callee.Name, Line(c.Location), Column(c.Location), c.Kind)));
       var callingSymbols = new List<string?>();
       foreach (var call in calls)
@@ -490,52 +549,7 @@ public class OutgoingCallsParityTests : IClassFixture<ReferenceSearchFixtureWork
          callingSymbols.Add(Assert.Single(callers, c => c.Locations.Any(l => IsAt(l, call.Location))).CallingSymbol?.Name);
       }
 
-      Assert.Equal(["Nested", "Nested", "Local"], callingSymbols);
-   }
-
-   /// <summary>
-   /// The members that a value of each receiver type can run, computed from the types of the fixture alone: the nearest
-   /// override of the bound member, or of its interface implementation, in each class or struct that converts to the
-   /// receiver type.
-   /// find_callers also lists members that the receiver's type overrides or never inherits, so this pins the other direction.
-   /// </summary>
-   [Theory]
-   [InlineData("ParityReachUses", "SealedLoop", 654, "ParityBaseCollection.GetEnumerator", false)]
-   [InlineData("ParityReachUses", "SealedDeconstruct", 661, "ParityBasePoint.Deconstruct", false)]
-   [InlineData("ParityReachUses", "LeafRelease", 667, "System.IDisposable.Dispose", false)]
-   [InlineData("ParityReachUses", "MiddleRelease", 674, "System.IDisposable.Dispose", false)]
-   [InlineData("ParityReachUses", "BaseRelease", 681, "System.IDisposable.Dispose", false)]
-   [InlineData("ParityDispatchUses", "Unsealed", 558, "System.IDisposable.Dispose", false)]
-   [InlineData("ParityDispatchUses", "Derived", 565, "System.IDisposable.Dispose", false)]
-   [InlineData("ParityDispatchUses", "Sealed", 572, "System.IDisposable.Dispose", false)]
-   [InlineData("ParityDispatchUses", "NoEnumerator", 537, "System.Collections.IEnumerator.MoveNext", true)]
-   [InlineData("ParityDispatchUses", "OneEnumerator", 544, "System.Collections.IEnumerator.MoveNext", true)]
-   [InlineData("ParityDispatchUses", "TwoEnumerators", 551, "System.Collections.IEnumerator.MoveNext", true)]
-   [InlineData("ParityDispatchUses", "TwoEnumerators", 551, "System.IDisposable.Dispose", true)]
-   [InlineData("ParityEdgeUses", "DefaultDeconstruct", 829, "IParityDefaultPair.Deconstruct", false)]
-   [InlineData("ParityEdgeUses", "OverrideDeconstruct", 835, "IParityDefaultPair.Deconstruct", false)]
-   [InlineData("ParityEdgeUses", "StructRelease", 871, "System.IDisposable.Dispose", false)]
-   [InlineData("ParityEdgeUses", "IntFeed", 878, "IParityFeed`1.GetEnumerator", false)]
-   [InlineData("ParityEdgeUses", "StringFeed", 885, "IParityFeed`1.GetEnumerator", false)]
-   public async Task OutgoingCalls_InsertedCall_ListsExactlyTheMembersThatAValueOfTheReceiverTypeCanRun(
-      string type, string method, int line, string bound, bool onEnumerator)
-   {
-      var solution = _fixture.Workspace.EnsureSolutionLoaded();
-      var compilation = await solution.Projects.First().GetCompilationAsync(CT) ?? throw new InvalidOperationException("The fixture project compiles");
-      var use = Assert.Single(compilation.GetTypeByMetadataName($"ReferenceSearchTestProject.{type}")?.GetMembers(method).OfType<IMethodSymbol>() ?? []);
-      var parameterType = Assert.Single(use.Parameters).Type;
-      var receiver = onEnumerator
-         ? Assert.Single(parameterType.GetMembers("GetEnumerator").OfType<IMethodSymbol>()).ReturnType
-         : parameterType;
-      var boundMember = FindMember(compilation, bound);
-
-      var runnable = RunnableMembers(compilation, receiver, boundMember);
-      var listed = (await OutgoingCalls.FindAsync(use, solution, CT))
-         .Where(call => Line(call.Location) == line && (call.Callee.Name == boundMember.Name || call.Callee.Name.EndsWith($".{boundMember.Name}", StringComparison.Ordinal)))
-         .Select(call => call.Callee.ToDisplayString())
-         .ToList();
-
-      Assert.Equivalent(runnable, listed, strict: true);
+      Assert.Equal(["Nested", "Nested", "Nested", "Local"], callingSymbols);
    }
 
    private static ISymbol FindMember(Compilation compilation, string qualifiedName)
@@ -547,67 +561,11 @@ public class OutgoingCallsParityTests : IClassFixture<ReferenceSearchFixtureWork
       return Assert.Single(declaringType.GetMembers(qualifiedName[(separator + 1)..]));
    }
 
-   /// <summary>
-   /// Returns the members in source that a call of the bound member runs on a value of each class or struct of the
-   /// compilation that is not abstract and converts to the receiver type.
-   /// </summary>
-   /// <remarks>
-   /// The compiler's conversions decide which types and which constructions of a generic interface a value can have. A
-   /// slot that an interface member fills runs that member, and a slot of a class runs its nearest override.
-   /// </remarks>
-   private static List<string> RunnableMembers(Compilation compilation, ITypeSymbol receiver, ISymbol bound)
-   {
-      var csharp = (CSharpCompilation)compilation;
-      var declaring = bound.ContainingType.OriginalDefinition;
-      List<ITypeSymbol> receiverConstructions = SymbolEqualityComparer.Default.Equals(receiver.OriginalDefinition, declaring)
-         ? [receiver]
-         : [.. receiver.AllInterfaces.Where(contract => SymbolEqualityComparer.Default.Equals(contract.OriginalDefinition, declaring))];
-      var runnable = new List<string>();
-      foreach (var type in SourceTypes(compilation.Assembly.GlobalNamespace))
-      {
-         if (type is not { TypeKind: TypeKind.Class or TypeKind.Struct, IsAbstract: false, IsGenericType: false } || !Converts(type, receiver))
-            continue;
-
-         IEnumerable<ISymbol?> slots = declaring.TypeKind == TypeKind.Interface
-            ? type.AllInterfaces
-               .Where(construction => SymbolEqualityComparer.Default.Equals(construction.OriginalDefinition, declaring)
-                  && receiverConstructions.Any(target => Converts(construction, target)))
-               .Select(construction => construction.GetMembers(bound.Name).Single(member => SymbolEqualityComparer.Default.Equals(member.OriginalDefinition, bound.OriginalDefinition)))
-               .Select(type.FindImplementationForInterfaceMember)
-            : [bound];
-         foreach (var slot in slots.OfType<ISymbol>())
-         {
-            var runs = slot.ContainingType.TypeKind == TypeKind.Interface ? slot : NearestOverride(type, slot);
-            if (runs is not null && runs.Locations.Any(location => location.IsInSource) && !runnable.Contains(runs.ToDisplayString()))
-               runnable.Add(runs.ToDisplayString());
-         }
-      }
-
-      return runnable;
-
-      bool Converts(ITypeSymbol source, ITypeSymbol destination) =>
-         csharp.ClassifyConversion(source, destination) is { IsIdentity: true } or { IsImplicit: true, IsReference: true } or { IsImplicit: true, IsBoxing: true };
-   }
-
    private static IEnumerable<INamedTypeSymbol> SourceTypes(INamespaceSymbol scope) =>
-      scope.GetNamespaceMembers().SelectMany(SourceTypes).Concat(scope.GetTypeMembers());
+      scope.GetNamespaceMembers().SelectMany(SourceTypes).Concat(scope.GetTypeMembers().SelectMany(WithNestedTypes));
 
-   private static ISymbol? NearestOverride(INamedTypeSymbol type, ISymbol bound)
-   {
-      for (var current = type; current is not null; current = current.BaseType)
-      {
-         foreach (var candidate in current.GetMembers(bound.Name).OfType<IMethodSymbol>())
-         {
-            for (var overridden = candidate; overridden is not null; overridden = overridden.OverriddenMethod)
-            {
-               if (SymbolEqualityComparer.Default.Equals(overridden.OriginalDefinition, bound.OriginalDefinition))
-                  return candidate;
-            }
-         }
-      }
-
-      return null;
-   }
+   private static IEnumerable<INamedTypeSymbol> WithNestedTypes(INamedTypeSymbol type) =>
+      [type, .. type.GetTypeMembers().SelectMany(WithNestedTypes)];
 
    /// <summary>
    /// Two projects compile one file, as the targets of a multi-targeted project do, so a solution search finds each
@@ -663,7 +621,9 @@ public static class Uses
 
       Assert.Equal(
          [
+            ("First", "System.IDisposable.Dispose()", Kinds(OutgoingCallKind.Using), false),
             ("First", "Res.Dispose()", Kinds(OutgoingCallKind.Explicit, OutgoingCallKind.Using), true),
+            ("Second", "System.IDisposable.Dispose()", Kinds(OutgoingCallKind.Using), false),
             ("Second", "Res.Dispose()", Kinds(OutgoingCallKind.Explicit, OutgoingCallKind.Using), true),
          ],
          callees);
@@ -708,15 +668,20 @@ public class Outer<U> where U : IMark
       {
          var listed = await ListInsertedCallsAsync(workspace.CurrentSolution, document.Project, [("Uses", "ToClass"), ("Uses", "ToInterface"), ("Uses", "TwoSteps"), ("Uses", "Loop"), ("Outer`1", "InClass")]);
 
-         Assert.Equal(
-            [
-               ("ToClass", "Holder.Dispose()", 18),
-               ("ToInterface", "Marked.Dispose()", 19),
-               ("TwoSteps", "Marked.Dispose()", 20),
-               ("Loop", "Seq.GetEnumerator()", 21),
-               ("InClass", "Marked.Dispose()", 26),
-            ],
-            listed);
+         Assert.Equivalent(
+            new[]
+            {
+               ("ToClass", "System.IDisposable.Dispose()", 18),
+               ("ToInterface", "System.IDisposable.Dispose()", 19),
+               ("TwoSteps", "System.IDisposable.Dispose()", 20),
+               ("Loop", "System.Collections.Generic.IEnumerable<T>.GetEnumerator()", 21),
+               ("Loop", "System.Collections.IEnumerator.MoveNext()", 21),
+               ("Loop", "System.Collections.Generic.IEnumerator<T>.Current", 21),
+               ("Loop", "System.IDisposable.Dispose()", 21),
+               ("InClass", "System.IDisposable.Dispose()", 26),
+            },
+            listed,
+            strict: true);
       }
       finally
       {
@@ -766,11 +731,8 @@ public static class Uses
          Assert.Equivalent(
             new[]
             {
-               ("New", "WithCtor.Dispose()", 14), ("New", "StructRes.Dispose()", 14), ("New", "Plain.Dispose()", 14),
-               ("NoRef", "NoCtor.Dispose()", 15), ("NoRef", "WithCtor.Dispose()", 15), ("NoRef", "StructRes.Dispose()", 15), ("NoRef", "Plain.Dispose()", 15),
-               ("AllowsRef", "NoCtor.Dispose()", 16), ("AllowsRef", "WithCtor.Dispose()", 16), ("AllowsRef", "StructRes.Dispose()", 16),
-               ("AllowsRef", "RefRes.Dispose()", 16), ("AllowsRef", "Plain.Dispose()", 16),
-               ("AllowsRefPlain", "Plain.Dispose()", 17),
+               ("New", "System.IDisposable.Dispose()", 14), ("NoRef", "System.IDisposable.Dispose()", 15),
+               ("AllowsRef", "System.IDisposable.Dispose()", 16), ("AllowsRefPlain", "System.IDisposable.Dispose()", 17),
             },
             listed,
             strict: true);
@@ -833,11 +795,11 @@ namespace N
          await AssertFindCallersListsEachInsertedCallAsync(solution, method);
       }
 
-      // Every project can refer to IDisposable, so each can hold a value of the other's N.Foo.
+      // The using calls IDisposable.Dispose, which the N.Foo of each project implements.
       Assert.Equal(
          [
-            ("First", "N.Foo.Dispose()", "Own.cs", false), ("First", "N.Foo.Dispose()", "Shared.cs", true),
-            ("Second", "N.Foo.Dispose()", "Own.cs", true), ("Second", "N.Foo.Dispose()", "Shared.cs", false),
+            ("First", "System.IDisposable.Dispose()", "", false), ("First", "N.Foo.Dispose()", "Own.cs", false), ("First", "N.Foo.Dispose()", "Shared.cs", true),
+            ("Second", "System.IDisposable.Dispose()", "", false), ("Second", "N.Foo.Dispose()", "Own.cs", true), ("Second", "N.Foo.Dispose()", "Shared.cs", false),
          ],
          listed);
    }
@@ -948,15 +910,13 @@ namespace T
             reported.Add((caller.CallingSymbol?.Name ?? "", dispose.ToDisplayString()));
       }
 
+      string[] implementations = ["L.LibRes.Dispose()", "A.AppRes.Dispose()", "A.AppLibRes.Dispose()", "T.ThirdLibRes.Dispose()"];
+      string[] callees = ["System.IDisposable.Dispose()", .. implementations];
       Assert.Equivalent(
-         new[]
-         {
-            ("M", "L.LibRes.Dispose()"), ("M", "A.AppRes.Dispose()"), ("M", "A.AppLibRes.Dispose()"), ("M", "T.ThirdLibRes.Dispose()"),
-            ("M2", "L.LibRes.Dispose()"), ("M2", "A.AppLibRes.Dispose()"), ("M2", "T.ThirdLibRes.Dispose()"),
-         },
+         new[] { "M", "M2" }.SelectMany(method => callees.Select(callee => (method, callee))),
          listed,
          strict: true);
-      Assert.Subset(reported.ToHashSet(), listed.ToHashSet());
+      Assert.Equivalent(listed.Where(call => implementations.Contains(call.Callee)), reported, strict: true);
    }
 
    /// <summary>
@@ -1011,15 +971,7 @@ public static class Uses
          ];
          var (callers, references) = await FindDisposeCallersAndReferencesAsync(solution, document.Project, disposeTypes);
 
-         Assert.Equivalent(
-            new[]
-            {
-               ("M", "Box<X>.Dispose()", 31), ("M", "EBox<X>.Dispose()", 31), ("M", "Outer<X>.Mid.Inner.Dispose()", 31), ("M", "Flat.Dispose()", 31),
-               ("M", "NBox<X>.Dispose()", 31), ("M", "RBox<X>.Dispose()", 31), ("M", "KvInt<X>.Dispose()", 31), ("M", "PBox<X, Y>.Dispose()", 31),
-               ("M", "ZBox<X, Y, Z>.Dispose()", 31), ("M", "IBox<X, Y>.Dispose()", 31),
-            },
-            listed,
-            strict: true);
+         Assert.Equal([("M", "System.IDisposable.Dispose()", 31)], listed);
          Assert.Equivalent(UnderEveryImplementation(disposeTypes, ["M"]), callers, strict: true);
          Assert.Equivalent(WithEveryType(disposeTypes, [31]), references, strict: true);
       }
@@ -1080,24 +1032,23 @@ public static class Uses
          string[] disposeTypes = ["OnlyRes", "Both", "PlainHolder", "OtherHolder", "Base", "Derived", "Res", "TextRes", "RefRes"];
          var (callers, references) = await FindDisposeCallersAndReferencesAsync(solution, document.Project, disposeTypes);
 
-         string[] disposables = ["OnlyRes", "Both", "PlainHolder", "OtherHolder", "Base", "Derived", "Res", "TextRes"];
-         var reached = new (string Method, int Line, string[] Types)[]
+         var sites = new (string Method, int Line)[]
          {
-            ("Pair", 19, ["Both", "OtherHolder"]),
-            ("Chain", 20, ["Both", "OtherHolder"]),
-            ("WithClass", 21, ["OtherHolder"]),
-            ("Mixed", 22, ["Both", "OtherHolder"]),
-            ("ClassBound", 23, disposables),
-            ("NewBound", 24, ["Base", "Derived"]),
-            ("ClassTypeBound", 25, ["Base", "Derived"]),
-            ("RefBound", 26, [.. disposables, "RefRes"]),
-            ("NoRefBound", 27, [.. disposables, "RefRes"]),
-            ("ClassChain", 28, disposables),
-            ("ClassTypeChain", 29, ["Base", "Derived"]),
+            ("Pair", 19),
+            ("Chain", 20),
+            ("WithClass", 21),
+            ("Mixed", 22),
+            ("ClassBound", 23),
+            ("NewBound", 24),
+            ("ClassTypeBound", 25),
+            ("RefBound", 26),
+            ("NoRefBound", 27),
+            ("ClassChain", 28),
+            ("ClassTypeChain", 29),
          };
-         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (method.Method, $"{type}.Dispose()", method.Line))), listed, strict: true);
-         Assert.Equivalent(UnderEveryImplementation(disposeTypes, reached.Select(method => method.Method)), callers, strict: true);
-         Assert.Equivalent(WithEveryType(disposeTypes, [.. reached.Select(method => method.Line)]), references, strict: true);
+         Assert.Equivalent(sites.Select(site => (site.Method, "System.IDisposable.Dispose()", site.Line)), listed, strict: true);
+         Assert.Equivalent(UnderEveryImplementation(disposeTypes, sites.Select(site => site.Method)), callers, strict: true);
+         Assert.Equivalent(WithEveryType(disposeTypes, [.. sites.Select(site => site.Line)]), references, strict: true);
       }
       finally
       {
@@ -1159,25 +1110,23 @@ public static class Uses
          string[] disposeTypes = ["Mid", "Leaf", "Mid2", "Leaf2", "AbsLeaf", "GLeaf`1", "S12", "SBoth", "GS`1", "C12", "RefRes", "Ref12", "RefBoth"];
          var (callers, references) = await FindDisposeCallersAndReferencesAsync(solution, document.Project, disposeTypes);
 
-         string[] classes = ["Mid", "Leaf", "Mid2", "Leaf2", "AbsLeaf", "GLeaf`1", "C12"];
-         string[] structs = ["S12", "SBoth", "GS`1"];
-         var reached = new (string Method, int Line, string[] Types)[]
+         var sites = new (string Method, int Line)[]
          {
-            ("NewRef", 24, [.. classes, .. structs]),
-            ("NewRefDeep", 25, ["Mid2", "Leaf2", "C12", .. structs]),
-            ("NewAfterInterface", 26, [.. classes, .. structs, "RefRes", "Ref12", "RefBoth"]),
-            ("NewClass", 27, ["Mid2", "Leaf2"]),
-            ("NewAbstract", 28, []),
-            ("NewClassDeep", 29, ["Mid2", "Leaf2"]),
-            ("RefPair", 30, ["C12", .. structs, "RefBoth"]),
-            ("RefPairDeep", 31, ["C12", .. structs, "RefBoth"]),
-            ("ClassPair", 32, ["SBoth", "C12"]),
-            ("ClassPairDeep", 33, ["SBoth", "C12"]),
-            ("ClassSplit", 34, ["SBoth", "C12"]),
+            ("NewRef", 24),
+            ("NewRefDeep", 25),
+            ("NewAfterInterface", 26),
+            ("NewClass", 27),
+            ("NewAbstract", 28),
+            ("NewClassDeep", 29),
+            ("RefPair", 30),
+            ("RefPairDeep", 31),
+            ("ClassPair", 32),
+            ("ClassPairDeep", 33),
+            ("ClassSplit", 34),
          };
-         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (method.Method, $"{type.Replace("`1", "<T>")}.Dispose()", method.Line))), listed, strict: true);
+         Assert.Equivalent(sites.Select(site => (site.Method, "System.IDisposable.Dispose()", site.Line)), listed, strict: true);
          Assert.Equivalent(UnderEveryImplementation(disposeTypes, methods), callers, strict: true);
-         Assert.Equivalent(WithEveryType(disposeTypes, [.. reached.Select(method => method.Line)]), references, strict: true);
+         Assert.Equivalent(WithEveryType(disposeTypes, [.. sites.Select(site => site.Line)]), references, strict: true);
       }
       finally
       {
@@ -1218,9 +1167,11 @@ public static class Uses
          Assert.Equivalent(
             new[]
             {
-               ("Struct", "R1.Dispose()", 13), ("Unmanaged", "R1.Dispose()", 14),
-               ("StructLoop", "R1.MoveNext()", 15), ("StructLoop", "R1.Current", 15), ("StructLoop", "R1.Dispose()", 15),
-               ("UnmanagedLoop", "R1.MoveNext()", 16), ("UnmanagedLoop", "R1.Current", 16), ("UnmanagedLoop", "R1.Dispose()", 16),
+               ("Struct", "System.IDisposable.Dispose()", 13), ("Unmanaged", "System.IDisposable.Dispose()", 14),
+               ("StructLoop", "ISeq<X>.GetEnumerator()", 15), ("StructLoop", "System.Collections.IEnumerator.MoveNext()", 15),
+               ("StructLoop", "System.Collections.Generic.IEnumerator<T>.Current", 15), ("StructLoop", "System.IDisposable.Dispose()", 15),
+               ("UnmanagedLoop", "ISeq<X>.GetEnumerator()", 16), ("UnmanagedLoop", "System.Collections.IEnumerator.MoveNext()", 16),
+               ("UnmanagedLoop", "System.Collections.Generic.IEnumerator<T>.Current", 16), ("UnmanagedLoop", "System.IDisposable.Dispose()", 16),
             },
             listed,
             strict: true);
@@ -1269,19 +1220,19 @@ public static class Uses
          var listed = await ListInsertedCallsAsync(solution, document.Project, [.. methods.Select(method => ("Uses", method))]);
          var (callers, references) = await FindDisposeCallersAndReferencesAsync(solution, document.Project, ["RI", "RN"]);
 
-         var reached = new (string Method, int Line, string[] Types)[]
+         var sites = new (string Method, int Line)[]
          {
-            ("Comparable", 11, ["RI"]),
-            ("Reference", 12, ["RI", "RN"]),
-            ("Creatable", 13, ["RI", "RN"]),
-            ("Free", 14, ["RI", "RN"]),
-            ("ComparableDeep", 15, ["RI"]),
-            ("ReferenceDeep", 16, ["RI", "RN"]),
-            ("Marked", 17, []),
+            ("Comparable", 11),
+            ("Reference", 12),
+            ("Creatable", 13),
+            ("Free", 14),
+            ("ComparableDeep", 15),
+            ("ReferenceDeep", 16),
+            ("Marked", 17),
          };
-         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (method.Method, $"{type}.Dispose()", method.Line))), listed, strict: true);
+         Assert.Equivalent(sites.Select(site => (site.Method, "System.IDisposable.Dispose()", site.Line)), listed, strict: true);
          Assert.Equivalent(UnderEveryImplementation(["RI", "RN"], methods), callers, strict: true);
-         Assert.Equivalent(new[] { "RI", "RN" }.SelectMany(type => reached.Select(method => (type, method.Line, true))), references, strict: true);
+         Assert.Equivalent(new[] { "RI", "RN" }.SelectMany(type => sites.Select(site => (type, site.Line, true))), references, strict: true);
       }
       finally
       {
@@ -1377,29 +1328,7 @@ public static class Uses
          ];
          var (callers, references) = await FindDisposeCallersAndReferencesAsync(solution, document.Project, disposeTypes);
 
-         (string Type, string Display)[] reached =
-         [
-            ("QClass`2", "QClass<X, Y>"),
-            ("QNew`2", "QNew<X, Y>"),
-            ("QClassNew`2", "QClassNew<X, Y>"),
-            ("QMarked`2", "QMarked<X, Y>"),
-            ("QClassMarked`2", "QClassMarked<X, Y>"),
-            ("QClassPair`2", "QClassPair<X, Y>"),
-            ("QNewMarked`2", "QNewMarked<X, Y>"),
-            ("QDeepClassNew`3", "QDeepClassNew<X, Y, Z>"),
-            ("QDeepClassMarked`3", "QDeepClassMarked<X, Y, Z>"),
-            ("QEnum`2", "QEnum<X, Y>"),
-            ("QClassComparable`2", "QClassComparable<X, Y>"),
-            ("QEnumClass`2", "QEnumClass<X, Y>"),
-            ("QEnumClassConvertible`2", "QEnumClassConvertible<X, Y>"),
-            ("QEnumNew`2", "QEnumNew<X, Y>"),
-            ("QEnumDeep`3", "QEnumDeep<X, Y, Z>"),
-            ("QClassThenEnum`3", "QClassThenEnum<X, Y, Z>"),
-            ("QDeepClassEnum`3", "QDeepClassEnum<X, Y, Z>"),
-            ("QDeeperClassEnum`4", "QDeeperClassEnum<X, Y, W, Z>"),
-            ("QConvertibleEnumBound`2", "QConvertibleEnumBound<X, Y>"),
-         ];
-         Assert.Equivalent(reached.Select(type => ("M", $"{type.Display}.Dispose()", 40)), listed, strict: true);
+         Assert.Equal([("M", "System.IDisposable.Dispose()", 40)], listed);
          Assert.Equivalent(UnderEveryImplementation(disposeTypes, ["M"]), callers, strict: true);
          Assert.Equivalent(WithEveryType(disposeTypes, [40]), references, strict: true);
       }
@@ -1459,23 +1388,23 @@ public static class Uses
          var (callers, references) = await FindDisposeCallersAndReferencesAsync(solution, document.Project,
             ["BaseNew", "DerivedNoCtor", "BaseNoCtor", "DerivedNoCtor2", "CompBase", "CompDerived", "S", "SSelf", "SOther", "SComp", "R", "RD", "RS", "EqBase", "EqDerived"]);
 
-         var reached = new (string Method, int Line, string[] Types)[]
+         var sites = new (string Method, int Line)[]
          {
-            ("New", 24, ["BaseNew", "DerivedNoCtor", "CompBase", "CompDerived", "S", "SSelf", "SOther", "SComp", "RD", "RS", "EqBase", "EqDerived"]),
-            ("Class", 25, ["BaseNew", "DerivedNoCtor", "BaseNoCtor", "DerivedNoCtor2", "CompBase", "CompDerived", "S", "SSelf", "SOther", "SComp", "RD", "RS", "EqBase", "EqDerived"]),
-            ("ClassNew", 26, ["BaseNew", "DerivedNoCtor", "CompBase", "CompDerived", "RD", "RS", "EqBase", "EqDerived"]),
-            ("Self", 27, ["CompBase", "CompDerived", "SSelf"]),
-            ("VarNew", 28, ["RD", "RS"]),
-            ("VarClass", 29, ["RD"]),
-            ("Equatable", 30, ["EqBase", "EqDerived"]),
+            ("New", 24),
+            ("Class", 25),
+            ("ClassNew", 26),
+            ("Self", 27),
+            ("VarNew", 28),
+            ("VarClass", 29),
+            ("Equatable", 30),
          };
-         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (method.Method, $"{type}.Dispose()", method.Line))), listed, strict: true);
+         Assert.Equivalent(sites.Select(site => (site.Method, "System.IDisposable.Dispose()", site.Line)), listed, strict: true);
          Assert.Equivalent(
             UnderEveryImplementation(["BaseNew", "DerivedNoCtor", "BaseNoCtor", "DerivedNoCtor2", "CompBase", "CompDerived", "S", "SSelf", "SOther", "SComp", "R", "RD", "RS", "EqBase", "EqDerived"], methods),
             callers,
             strict: true);
          Assert.Equivalent(
-            WithEveryType(["BaseNew", "DerivedNoCtor", "BaseNoCtor", "DerivedNoCtor2", "CompBase", "CompDerived", "S", "SSelf", "SOther", "SComp", "R", "RD", "RS", "EqBase", "EqDerived"], [.. reached.Select(method => method.Line)]),
+            WithEveryType(["BaseNew", "DerivedNoCtor", "BaseNoCtor", "DerivedNoCtor2", "CompBase", "CompDerived", "S", "SSelf", "SOther", "SComp", "R", "RD", "RS", "EqBase", "EqDerived"], [.. sites.Select(site => site.Line)]),
             references,
             strict: true);
       }
@@ -1540,18 +1469,7 @@ public static class Uses
          ];
          var (callers, references) = await FindDisposeCallersAndReferencesAsync(solution, document.Project, disposeTypes);
 
-         (string Method, int Line, string Type, string Display)[] reached =
-         [
-            ("Unmanaged", 22, "QComparable`1", "QComparable<X>"),
-            ("Unmanaged", 22, "QConvertible`1", "QConvertible<X>"),
-            ("Unmanaged", 22, "QSpan`1", "QSpan<X>"),
-            ("Unmanaged", 22, "QEqOnly`1", "QEqOnly<X>"),
-            ("Unmanaged", 22, "QBoundSelf`2", "QBoundSelf<X, Y>"),
-            ("Unmanaged", 22, "QBoundComparable`2", "QBoundComparable<X, Y>"),
-            ("Variant", 23, "RVar", "RVar"),
-            ("Variant", 23, "RSame", "RSame"),
-         ];
-         Assert.Equivalent(reached.Select(type => (type.Method, $"{type.Display}.Dispose()", type.Line)), listed, strict: true);
+         Assert.Equivalent(new[] { ("Unmanaged", "System.IDisposable.Dispose()", 22), ("Variant", "System.IDisposable.Dispose()", 23) }, listed, strict: true);
          Assert.Equivalent(UnderEveryImplementation(disposeTypes, ["Unmanaged", "Variant"]), callers, strict: true);
          Assert.Equivalent(WithEveryType(disposeTypes, [22, 23]), references, strict: true);
       }
@@ -1859,18 +1777,18 @@ public static class Uses
          string[] disposeTypes = ["A", "A2", "A3", "B", "B2", "B3", "C", "C2", "C3", "D", "E", "E2"];
          var (callers, references) = await FindDisposeCallersAndReferencesAsync(solution, document.Project, disposeTypes);
 
-         var reached = new (string Method, int Line, string[] Types)[]
+         var sites = new (string Method, int Line)[]
          {
-            ("OuterOnly", 25, ["A"]),
-            ("Both", 26, ["B"]),
-            ("Middle", 27, ["C"]),
-            ("Top", 28, ["D"]),
-            ("Array", 29, ["E"]),
-            ("Fixed", 30, ["A2"]),
+            ("OuterOnly", 25),
+            ("Both", 26),
+            ("Middle", 27),
+            ("Top", 28),
+            ("Array", 29),
+            ("Fixed", 30),
          };
-         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (method.Method, $"{type}.Dispose()", method.Line))), listed, strict: true);
+         Assert.Equivalent(sites.Select(site => (site.Method, "System.IDisposable.Dispose()", site.Line)), listed, strict: true);
          Assert.Equivalent(UnderEveryImplementation(disposeTypes, methods), callers, strict: true);
-         Assert.Equivalent(WithEveryType(disposeTypes, [.. reached.Select(method => method.Line)]), references, strict: true);
+         Assert.Equivalent(WithEveryType(disposeTypes, [.. sites.Select(site => site.Line)]), references, strict: true);
       }
       finally
       {
@@ -1932,24 +1850,24 @@ public static class Uses
          var (callers, references) = await FindDisposeCallersAndReferencesAsync(solution, document.Project,
             ["NestedImpl`1", "ListImpl`1", "ArrayImpl`1", "DeepImpl`1", "VarImpl`1", "PairNested`1", "PairSelf`1", "PairArray`1", "PairWrong`1"]);
 
-         var reached = new (string Method, int Line, string[] Types)[]
+         var sites = new (string Method, int Line)[]
          {
-            ("ToBar", 22, []),
-            ("ToInner", 23, ["NestedImpl"]),
-            ("ToOther", 24, []),
-            ("ToList", 25, ["ListImpl"]),
-            ("ToListArray", 26, ["ListImpl"]),
-            ("ToArray", 27, ["ArrayImpl"]),
-            ("ToInt", 28, []),
-            ("ToDeep", 29, ["DeepImpl"]),
-            ("ToDeepOther", 30, []),
-            ("ToVarEnumerable", 31, ["VarImpl"]),
-            ("ToVarObject", 32, ["VarImpl"]),
-            ("ToVarBar", 33, []),
-            ("Pair", 34, ["PairSelf"]),
-            ("PairOfArray", 35, ["PairArray"]),
+            ("ToBar", 22),
+            ("ToInner", 23),
+            ("ToOther", 24),
+            ("ToList", 25),
+            ("ToListArray", 26),
+            ("ToArray", 27),
+            ("ToInt", 28),
+            ("ToDeep", 29),
+            ("ToDeepOther", 30),
+            ("ToVarEnumerable", 31),
+            ("ToVarObject", 32),
+            ("ToVarBar", 33),
+            ("Pair", 34),
+            ("PairOfArray", 35),
          };
-         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (method.Method, $"{type}<X>.Dispose()", method.Line))), listed, strict: true);
+         Assert.Equivalent(sites.Select(site => (site.Method, "System.IDisposable.Dispose()", site.Line)), listed, strict: true);
          Assert.Equivalent(
             UnderEveryImplementation(
                ["NestedImpl`1", "ListImpl`1", "ArrayImpl`1", "DeepImpl`1", "VarImpl`1", "PairNested`1", "PairSelf`1", "PairArray`1", "PairWrong`1"],
@@ -2035,28 +1953,28 @@ public static class Uses
       try
       {
          var solution = workspace.CurrentSolution;
-         var reached = new (string Method, int Line, string[] Types)[]
+         var sites = new (string Method, int Line)[]
          {
-            ("Chain", 39, ["SSelf"]),
-            ("ChainBox", 40, ["BSelf", "CBoth", "CNoBase"]),
-            ("ChainDeep", 41, ["BSelf", "CBoth", "CNoBase"]),
-            ("ChainFree", 42, ["PSelfInt"]),
-            ("ChainArray", 43, ["ArrSelf"]),
-            ("ChainNested", 44, ["NestSelf"]),
-            ("ChainOut", 45, ["OutSelf", "OutParent"]),
-            ("ChainClass", 46, ["CBoth"]),
-            ("PairSame", 47, ["PSame"]),
-            ("PairClass", 48, ["PSelfBase"]),
-            ("PairMark", 49, ["PSelfMark"]),
-            ("OutBox", 50, ["VOk"]),
+            ("Chain", 39),
+            ("ChainBox", 40),
+            ("ChainDeep", 41),
+            ("ChainFree", 42),
+            ("ChainArray", 43),
+            ("ChainNested", 44),
+            ("ChainOut", 45),
+            ("ChainClass", 46),
+            ("PairSame", 47),
+            ("PairClass", 48),
+            ("PairMark", 49),
+            ("OutBox", 50),
          };
-         var listed = await ListInsertedCallsAsync(solution, document.Project, [.. reached.Select(method => ("Uses", method.Method))]);
+         var listed = await ListInsertedCallsAsync(solution, document.Project, [.. sites.Select(site => ("Uses", site.Method))]);
          string[] disposeTypes = ["SInt", "SSelf", "BInt", "BSelf", "ArrInt", "ArrSelf", "NestInt", "NestSelf", "OutSelf", "OutChild", "OutParent", "OutObj", "OutInt", "PSelfInt", "PSelfStr", "PSelfBase", "PSelfMark", "PSame", "PDiff", "VOk", "VBad", "CBoth", "CNoBase", "CWrong"];
          var (callers, references) = await FindDisposeCallersAndReferencesAsync(solution, document.Project, disposeTypes);
 
-         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (method.Method, $"{type}.Dispose()", method.Line))), listed, strict: true);
-         Assert.Equivalent(UnderEveryImplementation(disposeTypes, reached.Select(method => method.Method)), callers, strict: true);
-         Assert.Equivalent(WithEveryType(disposeTypes, [.. reached.Select(method => method.Line)]), references, strict: true);
+         Assert.Equivalent(sites.Select(site => (site.Method, "System.IDisposable.Dispose()", site.Line)), listed, strict: true);
+         Assert.Equivalent(UnderEveryImplementation(disposeTypes, sites.Select(site => site.Method)), callers, strict: true);
+         Assert.Equivalent(WithEveryType(disposeTypes, [.. sites.Select(site => site.Line)]), references, strict: true);
       }
       finally
       {
@@ -2124,39 +2042,39 @@ public static class ArrayUses
       try
       {
          var solution = workspace.CurrentSolution;
-         var reached = new (string Type, string Method, int Line, string[] Types)[]
+         var sites = new (string Type, string Method, int Line)[]
          {
-            ("Uses", "M", 25, ["C", "V", "CIn", "SBox", "G"]),
-            ("Uses", "MSwap", 26, ["C", "V", "CIn", "SBox", "G"]),
-            ("Uses", "N", 27, ["V", "Arr", "G"]),
-            ("Uses", "NIn", 28, ["CIn"]),
-            ("Uses", "M3", 29, ["C", "V", "CIn", "SBox", "G"]),
-            ("Uses", "MRef", 30, ["C", "V", "CIn", "SBox", "RBox", "RMark", "G"]),
-            ("Uses", "MRev", 31, ["C", "V", "CIn", "SBox", "G"]),
-            ("Uses", "ToObjectArray", 32, ["OutStrArr"]),
-            ("Uses", "ToObjectList", 33, ["OutStrArr"]),
-            ("Uses", "ToArray", 34, ["OutStrArr", "OutIntArr"]),
-            ("ArrayUses", "Enumerable", 42, ["Arr", "ArrInt", "PArr"]),
-            ("ArrayUses", "List", 43, ["Arr", "ArrInt", "PArr"]),
+            ("Uses", "M", 25),
+            ("Uses", "MSwap", 26),
+            ("Uses", "N", 27),
+            ("Uses", "NIn", 28),
+            ("Uses", "M3", 29),
+            ("Uses", "MRef", 30),
+            ("Uses", "MRev", 31),
+            ("Uses", "ToObjectArray", 32),
+            ("Uses", "ToObjectList", 33),
+            ("Uses", "ToArray", 34),
+            ("ArrayUses", "Enumerable", 42),
+            ("ArrayUses", "List", 43),
          };
-         var listed = await ListInsertedCallsAsync(solution, document.Project, [.. reached.Select(method => (method.Type, method.Method))]);
+         var listed = await ListInsertedCallsAsync(solution, document.Project, [.. sites.Select(site => (site.Type, site.Method))]);
          var (callers, references) = await FindDisposeCallersAndReferencesAsync(solution, document.Project,
             ["C", "V", "Arr", "ArrInt", "CIn", "CInBad", "SBox", "RBox", "RMark", "G`1", "OutStrArr", "OutIntArr", "PArr", "PIntArr"]);
 
          Assert.Equivalent(
-            reached.SelectMany(method => method.Types.Select(type => (method.Method, type == "G" ? "G<T>.Dispose()" : $"{type}.Dispose()", method.Line))),
+            sites.Select(site => (site.Method, "System.IDisposable.Dispose()", site.Line)),
             listed,
             strict: true);
          Assert.Equivalent(
             UnderEveryImplementation(
                ["C", "V", "Arr", "ArrInt", "CIn", "CInBad", "SBox", "RBox", "RMark", "G`1", "OutStrArr", "OutIntArr", "PArr", "PIntArr"],
-               reached.Select(method => method.Method)),
+               sites.Select(site => site.Method)),
             callers,
             strict: true);
          Assert.Equivalent(
             WithEveryType(
                ["C", "V", "Arr", "ArrInt", "CIn", "CInBad", "SBox", "RBox", "RMark", "G`1", "OutStrArr", "OutIntArr", "PArr", "PIntArr"],
-               [.. reached.Select(method => method.Line)]),
+               [.. sites.Select(site => site.Line)]),
             references,
             strict: true);
       }
@@ -2222,26 +2140,26 @@ public static class InUses
       try
       {
          var solution = workspace.CurrentSolution;
-         var reached = new (string Type, string Method, int Line, string[] Types)[]
+         var sites = new (string Type, string Method, int Line)[]
          {
-            ("Uses", "VariantSelf", 20, ["K"]),
-            ("Uses", "ZFirst", 21, ["CZ", "CC", "CIB"]),
-            ("Uses", "YFirst", 22, ["CZ", "CC", "CIB"]),
-            ("Uses", "Cycle1", 23, ["CC", "CIB"]),
-            ("Uses", "Cycle2", 24, ["CC", "CIB"]),
-            ("Uses", "Cycle3", 25, ["CC", "CIB"]),
-            ("Uses", "Cycle4", 26, ["CC", "CIB"]),
-            ("Uses", "Cycle5", 27, ["CC", "CIB"]),
-            ("Uses", "Cycle6", 28, ["CC", "CIB"]),
-            ("InUses", "SelfBox", 40, ["CIB"]),
+            ("Uses", "VariantSelf", 20),
+            ("Uses", "ZFirst", 21),
+            ("Uses", "YFirst", 22),
+            ("Uses", "Cycle1", 23),
+            ("Uses", "Cycle2", 24),
+            ("Uses", "Cycle3", 25),
+            ("Uses", "Cycle4", 26),
+            ("Uses", "Cycle5", 27),
+            ("Uses", "Cycle6", 28),
+            ("InUses", "SelfBox", 40),
          };
-         var listed = await ListInsertedCallsAsync(solution, document.Project, [.. reached.Select(method => (method.Type, method.Method))]);
+         var listed = await ListInsertedCallsAsync(solution, document.Project, [.. sites.Select(site => (site.Type, site.Method))]);
          string[] disposeTypes = ["K", "KBad", "CZ", "CZBad", "CC", "CCBad", "CIB", "CNeg"];
          var (callers, references) = await FindDisposeCallersAndReferencesAsync(solution, document.Project, disposeTypes);
 
-         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (method.Method, $"{type}.Dispose()", method.Line))), listed, strict: true);
-         Assert.Equivalent(UnderEveryImplementation(disposeTypes, reached.Select(method => method.Method)), callers, strict: true);
-         Assert.Equivalent(WithEveryType(disposeTypes, [.. reached.Select(method => method.Line)]), references, strict: true);
+         Assert.Equivalent(sites.Select(site => (site.Method, "System.IDisposable.Dispose()", site.Line)), listed, strict: true);
+         Assert.Equivalent(UnderEveryImplementation(disposeTypes, sites.Select(site => site.Method)), callers, strict: true);
+         Assert.Equivalent(WithEveryType(disposeTypes, [.. sites.Select(site => site.Line)]), references, strict: true);
       }
       finally
       {
@@ -2291,23 +2209,23 @@ public static class Uses
       try
       {
          var solution = workspace.CurrentSolution;
-         var reached = new (string Method, int Line, string[] Types)[]
+         var sites = new (string Method, int Line)[]
          {
-            ("ArrayCov", 20, ["KArr", "SArr"]),
-            ("ArrayCovColl", 21, ["KArr", "SArr"]),
-            ("ArrayCovReadOnly", 22, ["KArr", "SArr"]),
-            ("ArraySelf", 23, ["KSelfArr", "KBaseArr"]),
-            ("StructArray", 24, ["SArrOk"]),
-            ("StructList", 25, []),
-            ("BoxOfList", 26, ["KBoxList"]),
+            ("ArrayCov", 20),
+            ("ArrayCovColl", 21),
+            ("ArrayCovReadOnly", 22),
+            ("ArraySelf", 23),
+            ("StructArray", 24),
+            ("StructList", 25),
+            ("BoxOfList", 26),
          };
-         var listed = await ListInsertedCallsAsync(solution, document.Project, [.. reached.Select(method => ("Uses", method.Method))]);
+         var listed = await ListInsertedCallsAsync(solution, document.Project, [.. sites.Select(site => ("Uses", site.Method))]);
          string[] disposeTypes = ["KArr", "KArrBad", "KSelfArr", "KBaseArr", "SArr", "SArrOk", "KBoxList"];
          var (callers, references) = await FindDisposeCallersAndReferencesAsync(solution, document.Project, disposeTypes);
 
-         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (method.Method, $"{type}.Dispose()", method.Line))), listed, strict: true);
-         Assert.Equivalent(UnderEveryImplementation(disposeTypes, reached.Select(method => method.Method)), callers, strict: true);
-         Assert.Equivalent(WithEveryType(disposeTypes, [.. reached.Select(method => method.Line)]), references, strict: true);
+         Assert.Equivalent(sites.Select(site => (site.Method, "System.IDisposable.Dispose()", site.Line)), listed, strict: true);
+         Assert.Equivalent(UnderEveryImplementation(disposeTypes, sites.Select(site => site.Method)), callers, strict: true);
+         Assert.Equivalent(WithEveryType(disposeTypes, [.. sites.Select(site => site.Line)]), references, strict: true);
       }
       finally
       {
@@ -2362,16 +2280,16 @@ public static class Uses
       try
       {
          var solution = workspace.CurrentSolution;
-         var reached = Enumerable.Range(1, 6).Select(index => ($"Box{index}", 20 + index, "CSelf"))
-            .Concat(Enumerable.Range(1, 6).Select(index => ($"List{index}", 26 + index, "KBoth")))
+         var sites = Enumerable.Range(1, 6).Select(index => (Method: $"Box{index}", Line: 20 + index))
+            .Concat(Enumerable.Range(1, 6).Select(index => (Method: $"List{index}", Line: 26 + index)))
             .ToList();
-         var listed = await ListInsertedCallsAsync(solution, document.Project, [.. reached.Select(method => ("Uses", method.Item1))]);
+         var listed = await ListInsertedCallsAsync(solution, document.Project, [.. sites.Select(site => ("Uses", site.Method))]);
          string[] disposeTypes = ["CIBS", "CInArr", "CSelf", "KOrd", "KBoth"];
          var (callers, references) = await FindDisposeCallersAndReferencesAsync(solution, document.Project, disposeTypes);
 
-         Assert.Equivalent(reached.Select(method => (method.Item1, $"{method.Item3}.Dispose()", method.Item2)), listed, strict: true);
-         Assert.Equivalent(UnderEveryImplementation(disposeTypes, reached.Select(method => method.Item1)), callers, strict: true);
-         Assert.Equivalent(WithEveryType(disposeTypes, [.. reached.Select(method => method.Item2)]), references, strict: true);
+         Assert.Equivalent(sites.Select(site => (site.Method, "System.IDisposable.Dispose()", site.Line)), listed, strict: true);
+         Assert.Equivalent(UnderEveryImplementation(disposeTypes, sites.Select(site => site.Method)), callers, strict: true);
+         Assert.Equivalent(WithEveryType(disposeTypes, [.. sites.Select(site => site.Line)]), references, strict: true);
       }
       finally
       {
@@ -2422,7 +2340,7 @@ public static class Uses
          var (callers, references) = await FindDisposeCallersAndReferencesAsync(solution, document.Project, ["K9", "K9N"]);
          var longest = await TimeSearchesAsync(solution, document.Project, "SelfBox", ["K9", "K9N"]);
 
-         Assert.Equal([("SelfBox", "K9.Dispose()", 23)], listed);
+         Assert.Equal([("SelfBox", "System.IDisposable.Dispose()", 23)], listed);
          Assert.Equivalent(UnderEveryImplementation(["K9", "K9N"], ["SelfBox"]), callers, strict: true);
          Assert.Equivalent(WithEveryType(["K9", "K9N"], [23]), references, strict: true);
          Assert.True(longest < TimeSpan.FromSeconds(30), $"The longest search took {longest}");
@@ -2478,7 +2396,7 @@ public static class Uses
          var (callers, references) = await FindDisposeCallersAndReferencesAsync(solution, document.Project, ["KK"]);
          var longest = await TimeSearchesAsync(solution, document.Project, "Slow", ["KK"]);
 
-         Assert.Equal([("Slow", "KK.Dispose()", 25)], listed);
+         Assert.Equal([("Slow", "System.IDisposable.Dispose()", 25)], listed);
          Assert.Equal([("KK", "Slow")], callers);
          Assert.Equal([("KK", 25, true)], references);
          Assert.True(longest < TimeSpan.FromSeconds(30), $"The longest search took {longest}");
@@ -2606,7 +2524,10 @@ public static class Uses
          var (callers, references) = await FindDisposeCallersAndReferencesAsync(solution, document.Project, ["KK", "KOk"]);
 
          Assert.Equal(120, orders.Count);
-         Assert.Equivalent(methods.Select(method => (method.Name, "KOk.Dispose()", method.Line)), listed, strict: true);
+         Assert.Equivalent(
+            methods.SelectMany(method => new[] { "System.IDisposable.Dispose()", "KK.Dispose()", "KOk.Dispose()" }.Select(callee => (method.Name, callee, method.Line))),
+            listed,
+            strict: true);
          Assert.Equivalent(UnderEveryImplementation(["KK", "KOk"], methods.Select(method => method.Name)), callers, strict: true);
          Assert.Equivalent(WithEveryType(["KK", "KOk"], [.. methods.Select(method => method.Line)]), references, strict: true);
       }
@@ -2691,9 +2612,7 @@ public static class Uses
          var solution = workspace.CurrentSolution;
          var compilation = await document.Project.GetCompilationAsync(CT) ?? throw new InvalidOperationException("The project compiles");
          string[] types = ["HoldInt", "HoldSelf", "OutInt", "OutSelf", "EnInt", "EnSelf"];
-         var listed = (await ListInsertedCallsAsync(solution, document.Project, [("Uses", "Hold"), ("Uses", "Out"), ("Uses", "Loop")]))
-            .Where(call => types.Any(type => call.Callee.StartsWith(type + ".", StringComparison.Ordinal)))
-            .ToList();
+         var listed = await ListInsertedCallsAsync(solution, document.Project, [("Uses", "Hold"), ("Uses", "Out"), ("Uses", "Loop")]);
          var callers = new List<(string Member, string Caller)>();
          var references = new List<(string Member, int Line, bool IsImplicit)>();
          foreach (var (type, name) in types.Select(type => (type, "Dispose")).Concat([("EnInt", "MoveNext"), ("EnSelf", "MoveNext")]))
@@ -2708,9 +2627,10 @@ public static class Uses
          Assert.Equivalent(
             new[]
             {
-               ("Hold", "HoldSelf.Dispose()", 21),
-               ("Out", "OutSelf.Dispose()", 22),
-               ("Loop", "EnSelf.MoveNext()", 23), ("Loop", "EnSelf.Current", 23), ("Loop", "EnSelf.Dispose()", 23),
+               ("Hold", "System.IDisposable.Dispose()", 21),
+               ("Out", "System.IDisposable.Dispose()", 22),
+               ("Loop", "System.Collections.Generic.IEnumerable<T>.GetEnumerator()", 23), ("Loop", "System.Collections.IEnumerator.MoveNext()", 23),
+               ("Loop", "System.Collections.Generic.IEnumerator<T>.Current", 23), ("Loop", "System.IDisposable.Dispose()", 23),
             },
             listed,
             strict: true);
@@ -2734,12 +2654,11 @@ public static class Uses
    /// <summary>
    /// Each ref struct implements IDisposable, IEnumerator or IWaitable. A ref struct converts to no interface, class,
    /// object or dynamic, so only a receiver of its own type or of a type parameter that allows ref structs holds one.
-   /// See ReferenceSearch.CanHoldRefStruct. find_callers and find_references also list the calls through the interface
-   /// members, written or inserted, whatever their receivers can hold. get_outgoing_calls leaves the inserted ones out
-   /// until dotlens-tqra.
+   /// See ReferenceSearch.CanHoldRefStruct. get_outgoing_calls, find_callers and find_references also list the calls
+   /// through the interface members, written or inserted, whatever their receivers can hold.
    /// </summary>
    [Fact]
-   public async Task OutgoingCallsAndFindCallers_RefStructsBehindAnInterface_ReachOnlyTheReceiversThatCanHoldARefStruct()
+   public async Task OutgoingCallsAndFindCallers_RefStructsBehindAnInterface_ListEveryReceiver()
    {
       var code = """
 using System;
@@ -2782,9 +2701,16 @@ public static class Uses
          var compilation = await document.Project.GetCompilationAsync(CT) ?? throw new InvalidOperationException("The project compiles");
          string[] methods = ["Interface", "Dynamic", "Class", "AllowsRef", "NoRef", "Itself", "Loop", "LoopAllowsRef", "LoopNoRef", "LoopItself", "Wait", "WaitItself"];
          string[] refStructs = ["RefRes", "RefCursor", "RefWait"];
-         var listed = (await ListInsertedCallsAsync(solution, document.Project, [.. methods.Select(method => ("Uses", method))]))
-            .Where(call => refStructs.Any(type => call.Callee.StartsWith(type + ".", StringComparison.Ordinal)))
-            .ToList();
+         var bound = await ListInsertedCallsAsync(solution, document.Project, [.. methods.Select(method => ("Uses", method))]);
+         var listed = new List<(string Member, string Caller)>();
+         foreach (var method in methods)
+         {
+            var symbol = Assert.Single(compilation.GetTypeByMetadataName("Uses")?.GetMembers(method).OfType<IMethodSymbol>() ?? []);
+            listed.AddRange((await OutgoingCalls.FindAsync(symbol, solution, CT))
+               .Where(call => refStructs.Contains(call.Callee.ContainingType.Name))
+               .Select(call => ($"{call.Callee.ContainingType.Name}.{call.Callee.Name}", method)));
+         }
+
          var callers = new List<(string Member, string Caller)>();
          var references = new List<(string Member, int Line, bool IsImplicit)>();
          foreach (var (type, name) in new[] { ("RefRes", "Dispose"), ("RefCursor", "MoveNext"), ("RefCursor", "Dispose"), ("RefWait", "GetAwaiter") })
@@ -2796,15 +2722,26 @@ public static class Uses
                references.Add(($"{type}.{name}", Line(reference.Location), reference.IsImplicit));
          }
 
-         (string Method, string Callee, int Line)[] inserted =
-         [
-            ("AllowsRef", "RefRes.Dispose()", 21), ("AllowsRef", "RefCursor.Dispose()", 21),
-            ("Itself", "RefRes.Dispose()", 23),
-            ("LoopAllowsRef", "RefCursor.MoveNext()", 25), ("LoopAllowsRef", "RefCursor.Current", 25), ("LoopAllowsRef", "RefCursor.Dispose()", 25),
-            ("LoopItself", "RefCursor.MoveNext()", 27), ("LoopItself", "RefCursor.Current", 27), ("LoopItself", "RefCursor.Dispose()", 27),
-            ("WaitItself", "RefWait.GetAwaiter()", 29),
-         ];
-         Assert.Equivalent(inserted, listed, strict: true);
+         Assert.Equivalent(
+            new[]
+            {
+               ("Interface", "System.IDisposable.Dispose()", 18), ("Class", "Res.Dispose()", 20), ("AllowsRef", "System.IDisposable.Dispose()", 21),
+               ("NoRef", "System.IDisposable.Dispose()", 22), ("Itself", "RefRes.Dispose()", 23),
+               ("Loop", "System.Collections.IEnumerable.GetEnumerator()", 24), ("Loop", "System.Collections.IEnumerator.MoveNext()", 24),
+               ("Loop", "System.Collections.IEnumerator.Current", 24), ("Loop", "System.IDisposable.Dispose()", 24),
+               ("LoopAllowsRef", "Cursors<TE>.GetEnumerator()", 25), ("LoopAllowsRef", "System.Collections.IEnumerator.MoveNext()", 25),
+               ("LoopAllowsRef", "System.Collections.IEnumerator.Current", 25), ("LoopAllowsRef", "System.IDisposable.Dispose()", 25),
+               ("LoopNoRef", "PlainCursors<TE>.GetEnumerator()", 26), ("LoopNoRef", "System.Collections.IEnumerator.MoveNext()", 26),
+               ("LoopNoRef", "System.Collections.IEnumerator.Current", 26), ("LoopNoRef", "System.IDisposable.Dispose()", 26),
+               ("LoopItself", "RefCursors.GetEnumerator()", 27), ("LoopItself", "RefCursor.MoveNext()", 27), ("LoopItself", "RefCursor.Current", 27),
+               ("LoopItself", "RefCursor.Dispose()", 27),
+               ("Wait", "IWaitable.GetAwaiter()", 28), ("Wait", "Waiter.IsCompleted", 28), ("Wait", "Waiter.GetResult()", 28),
+               ("Wait", "System.Runtime.CompilerServices.INotifyCompletion.OnCompleted(System.Action)", 28),
+               ("WaitItself", "RefWait.GetAwaiter()", 29), ("WaitItself", "Waiter.IsCompleted", 29), ("WaitItself", "Waiter.GetResult()", 29),
+               ("WaitItself", "System.Runtime.CompilerServices.INotifyCompletion.OnCompleted(System.Action)", 29),
+            },
+            bound,
+            strict: true);
          (string Member, string Caller)[] reachingCallers =
          [
             ("RefRes.Dispose", "AllowsRef"), ("RefRes.Dispose", "Itself"), ("RefRes.Dispose", "ExplicitItself"),
@@ -2822,6 +2759,10 @@ public static class Uses
             ("RefWait.GetAwaiter", "Wait"),
          ];
          Assert.Equivalent(reachingCallers.Concat(throughInterfaceCallers), callers, strict: true);
+         Assert.Equivalent(
+            callers.Where(caller => !caller.Caller.StartsWith("Explicit", StringComparison.Ordinal)),
+            listed.Where(call => callers.Any(caller => caller.Member == call.Member)).Distinct(),
+            strict: true);
          Assert.Equivalent(
             new[]
             {
@@ -3196,23 +3137,19 @@ public static class Uses
          var solution = workspace.CurrentSolution;
          var compilation = await document.Project.GetCompilationAsync(CT) ?? throw new InvalidOperationException("The project compiles");
          Assert.Empty(compilation.GetDiagnostics(CT).Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error));
-         var reached = new (string Method, int Line, string[] Types)[]
+         var sites = new (string Method, int Line)[]
          {
-            ("Same", 40, ["PIntInt", "ImplL`1", "ImplA`1", "ImplN`1", "ImplC`1", "SV2`2"]),
-            ("Listed", 41, ["PIntListInt", "OccR`1", "SV`2", "SV2`2"]),
-            (
-               "Two",
-               42,
-               ["PIntInt", "PIntStr", "PIntListInt", "PIntListStr", "ImplL`1", "ImplA`1", "ImplN`1", "ImplC`1", "ImplBad`1", "D4", "A4", "OccL`1", "OccR`1", "SV`2", "SV2`2"]
-            ),
-            ("OutSame", 43, ["OSubBase"]),
-            ("InSame", 44, ["IMarks"]),
-            ("MixSame", 45, ["MSubBase", "MixArr`1"]),
-            ("Same3", 46, []),
-            ("Same3Int", 47, ["M3`1"]),
-            ("MixBox", 48, ["MixArr`1"]),
+            ("Same", 40),
+            ("Listed", 41),
+            ("Two", 42),
+            ("OutSame", 43),
+            ("InSame", 44),
+            ("MixSame", 45),
+            ("Same3", 46),
+            ("Same3Int", 47),
+            ("MixBox", 48),
          };
-         var listed = await ListInsertedCallsAsync(solution, document.Project, [.. reached.Select(method => ("Uses", method.Method))]);
+         var listed = await ListInsertedCallsAsync(solution, document.Project, [.. sites.Select(site => ("Uses", site.Method))]);
          var (callers, references) = await FindDisposeCallersAndReferencesAsync(
             solution,
             document.Project,
@@ -3222,8 +3159,7 @@ public static class Uses
             ]);
 
          Assert.Equivalent(
-            reached.SelectMany(method => method.Types.Select(type =>
-               (method.Method, $"{type.Replace("`1", "<U>", StringComparison.Ordinal).Replace("`2", "<U, V>", StringComparison.Ordinal)}.Dispose()", method.Line))),
+            sites.Select(site => (site.Method, "System.IDisposable.Dispose()", site.Line)),
             listed,
             strict: true);
          Assert.Equivalent(
@@ -3232,7 +3168,7 @@ public static class Uses
                   "PIntInt", "PIntStr", "PIntListInt", "PIntListStr", "OSubBase", "OSubVal", "IMarks", "MSubBase", "MBaseSub", "ImplL`1", "ImplA`1",
                   "ImplN`1", "ImplC`1", "ImplBad`1", "D4", "A4", "OccL`1", "OccR`1", "SV`2", "SV2`2", "M3`1", "MixArr`1",
                ],
-               reached.Select(method => method.Method)),
+               sites.Select(site => site.Method)),
             callers,
             strict: true);
          Assert.Equivalent(
@@ -3241,7 +3177,7 @@ public static class Uses
                   "PIntInt", "PIntStr", "PIntListInt", "PIntListStr", "OSubBase", "OSubVal", "IMarks", "MSubBase", "MBaseSub", "ImplL`1", "ImplA`1",
                   "ImplN`1", "ImplC`1", "ImplBad`1", "D4", "A4", "OccL`1", "OccR`1", "SV`2", "SV2`2", "M3`1", "MixArr`1",
                ],
-               [.. reached.Select(method => method.Line)]),
+               [.. sites.Select(site => site.Line)]),
             references,
             strict: true);
       }
@@ -3356,42 +3292,42 @@ public static class Witness
          var solution = workspace.CurrentSolution;
          var compilation = await document.Project.GetCompilationAsync(CT) ?? throw new InvalidOperationException("The project compiles");
          Assert.Empty(compilation.GetDiagnostics(CT).Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error));
-         var reached = new (string Type, string Method, int Line, string[] Types)[]
+         var sites = new (string Type, string Method, int Line)[]
          {
-            ("Keyed`1", "Merge", 10, ["Keyed`1", "PNull", "ImplNR`1", "GSame`1"]),
-            ("Wrap`1", "Use", 15, ["Wrap`1", "ImplN`1"]),
-            ("Uses", "Same", 30, ["Keyed`1", "Wrap`1", "PTup", "PTupL", "PNull", "ImplN`1", "ImplNR`1", "GSame`1"]),
-            ("Uses", "SameClass", 31, ["PTupL", "PNull", "GSame`1"]),
-            ("Uses", "Listed", 32, ["Keyed`1", "ImplNR`1", "GList`1"]),
-            ("Uses", "Closed", 33, ["Keyed`1", "ImplNR`1"]),
-            ("Uses", "Ints", 34, ["Keyed`1", "Wrap`1", "ImplN`1", "ImplNR`1", "GSame`1"]),
-            ("Uses", "Tup", 35, ["PTup", "GSame`1"]),
-            ("Uses", "Tri", 36, ["ChainOk`1"]),
+            ("Keyed`1", "Merge", 10),
+            ("Wrap`1", "Use", 15),
+            ("Uses", "Same", 30),
+            ("Uses", "SameClass", 31),
+            ("Uses", "Listed", 32),
+            ("Uses", "Closed", 33),
+            ("Uses", "Ints", 34),
+            ("Uses", "Tup", 35),
+            ("Uses", "Tri", 36),
          };
-         var displays = new Dictionary<string, string>
-         {
-            ["Keyed`1"] = "Keyed<T>",
-            ["Wrap`1"] = "Wrap<T>",
-            ["PTup"] = "PTup",
-            ["PTupL"] = "PTupL",
-            ["PNull"] = "PNull",
-            ["ImplN`1"] = "ImplN<U>",
-            ["ImplNR`1"] = "ImplNR<U>",
-            ["GSame`1"] = "GSame<V>",
-            ["GList`1"] = "GList<V>",
-            ["Chain`1"] = "Chain<U>",
-            ["ChainR`1"] = "ChainR<U>",
-            ["ChainOk`1"] = "ChainOk<U>",
-         };
-         var listed = await ListInsertedCallsAsync(solution, document.Project, [.. reached.Select(method => (method.Type, method.Method))]);
-         var (callers, references) = await FindDisposeCallersAndReferencesAsync(solution, document.Project, [.. displays.Keys]);
+         string[] disposeTypes =
+         [
+            "Keyed`1",
+            "Wrap`1",
+            "PTup",
+            "PTupL",
+            "PNull",
+            "ImplN`1",
+            "ImplNR`1",
+            "GSame`1",
+            "GList`1",
+            "Chain`1",
+            "ChainR`1",
+            "ChainOk`1",
+         ];
+         var listed = await ListInsertedCallsAsync(solution, document.Project, [.. sites.Select(site => (site.Type, site.Method))]);
+         var (callers, references) = await FindDisposeCallersAndReferencesAsync(solution, document.Project, disposeTypes);
 
          Assert.Equivalent(
-            reached.SelectMany(method => method.Types.Select(type => (method.Method, $"{displays[type]}.Dispose()", method.Line))),
+            sites.Select(site => (site.Method, "System.IDisposable.Dispose()", site.Line)),
             listed,
             strict: true);
-         Assert.Equivalent(UnderEveryImplementation(displays.Keys, reached.Select(method => method.Method).Distinct()), callers, strict: true);
-         Assert.Equivalent(WithEveryType(displays.Keys, [.. reached.Select(method => method.Line)]), references, strict: true);
+         Assert.Equivalent(UnderEveryImplementation(disposeTypes, sites.Select(site => site.Method).Distinct()), callers, strict: true);
+         Assert.Equivalent(WithEveryType(disposeTypes, [.. sites.Select(site => site.Line)]), references, strict: true);
       }
       finally
       {
@@ -3544,57 +3480,57 @@ public static class Witness
          var solution = workspace.CurrentSolution;
          var compilation = await document.Project.GetCompilationAsync(CT) ?? throw new InvalidOperationException("The project compiles");
          Assert.Empty(compilation.GetDiagnostics(CT).Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error));
-         var reached = new (string Method, int Line, string[] Types)[]
+         var sites = new (string Method, int Line)[]
          {
-            ("Dyn", 32, ["GSame`1", "PObj", "GNew`1", "GCls`1"]),
-            ("DynR", 33, ["GSame`1", "PObj", "GNew`1", "GCls`1"]),
-            ("DynList", 34, ["GSame`1", "GNewL`1", "GNew`1", "GCls`1"]),
-            ("DynL", 35, ["GList`1"]),
-            ("DynLR", 36, ["GListR`1"]),
-            ("DynT", 37, ["GList`1", "GListR`1", "GSame`1", "GNew`1", "GCls`1", "GNewL`1", "GSVR`2"]),
-            ("P1", 38, []),
-            ("P2", 39, []),
-            ("P2R", 40, []),
-            ("Q", 41, ["GS3`1", "GS3R`1"]),
-            ("Nint", 42, ["GSame`1", "PNint", "GNew`1", "GStr`1"]),
-            ("NintList", 43, ["GSame`1", "GNew`1", "GCls`1", "GNewL`1"]),
-            ("Same", 44, ["GSame`1", "PObj", "PInt", "PNint", "GNew`1", "GCls`1", "GStr`1", "GNewL`1"]),
-            ("DynListR", 45, ["GSame`1", "GNewL`1", "GNew`1", "GCls`1"]),
-            ("RN", 46, ["GSame`1", "PObj", "GListR`1", "GNew`1", "GCls`1"]),
-            ("RNR", 47, ["GSame`1", "PObj", "GList`1", "GNew`1", "GCls`1"]),
-            ("RC", 48, ["GSame`1", "PObj", "GListR`1", "GNew`1", "GCls`1"]),
-            ("RCR", 49, ["GSame`1", "PObj", "GList`1", "GNew`1", "GCls`1"]),
-            ("RS", 50, []),
-            ("RSR", 51, []),
-            ("CJ", 52, ["GListR`1"]),
-            ("CJR", 53, ["GList`1"]),
+            ("Dyn", 32),
+            ("DynR", 33),
+            ("DynList", 34),
+            ("DynL", 35),
+            ("DynLR", 36),
+            ("DynT", 37),
+            ("P1", 38),
+            ("P2", 39),
+            ("P2R", 40),
+            ("Q", 41),
+            ("Nint", 42),
+            ("NintList", 43),
+            ("Same", 44),
+            ("DynListR", 45),
+            ("RN", 46),
+            ("RNR", 47),
+            ("RC", 48),
+            ("RCR", 49),
+            ("RS", 50),
+            ("RSR", 51),
+            ("CJ", 52),
+            ("CJR", 53),
          };
-         var displays = new Dictionary<string, string>
-         {
-            ["GSame`1"] = "GSame<V>",
-            ["GList`1"] = "GList<V>",
-            ["GListR`1"] = "GListR<V>",
-            ["PObj"] = "PObj",
-            ["PInt"] = "PInt",
-            ["GS3`1"] = "GS3<V>",
-            ["GS3R`1"] = "GS3R<V>",
-            ["PNint"] = "PNint",
-            ["GNew`1"] = "GNew<V>",
-            ["GNewL`1"] = "GNewL<V>",
-            ["GCls`1"] = "GCls<V>",
-            ["GStr`1"] = "GStr<V>",
-            ["GSV`2"] = "GSV<V, W>",
-            ["GSVR`2"] = "GSVR<V, W>",
-         };
-         var listed = await ListInsertedCallsAsync(solution, document.Project, [.. reached.Select(method => ("Uses", method.Method))]);
-         var (callers, references) = await FindDisposeCallersAndReferencesAsync(solution, document.Project, [.. displays.Keys]);
+         string[] disposeTypes =
+         [
+            "GSame`1",
+            "GList`1",
+            "GListR`1",
+            "PObj",
+            "PInt",
+            "GS3`1",
+            "GS3R`1",
+            "PNint",
+            "GNew`1",
+            "GNewL`1",
+            "GCls`1",
+            "GStr`1",
+            "GSV`2",
+            "GSVR`2",
+         ];
+         var listed = await ListInsertedCallsAsync(solution, document.Project, [.. sites.Select(site => ("Uses", site.Method))]);
+         var (callers, references) = await FindDisposeCallersAndReferencesAsync(solution, document.Project, disposeTypes);
 
          Assert.Equivalent(
-            reached.SelectMany(method => method.Types.Select(type => (method.Method, $"{displays[type]}.Dispose()", method.Line))),
+            sites.Select(site => (site.Method, "System.IDisposable.Dispose()", site.Line)),
             listed,
             strict: true);
-         Assert.Equivalent(UnderEveryImplementation(displays.Keys, reached.Select(method => method.Method)), callers, strict: true);
-         Assert.Equivalent(WithEveryType(displays.Keys, [.. reached.Select(method => method.Line)]), references, strict: true);
+         Assert.Equivalent(UnderEveryImplementation(disposeTypes, sites.Select(site => site.Method)), callers, strict: true);
+         Assert.Equivalent(WithEveryType(disposeTypes, [.. sites.Select(site => site.Line)]), references, strict: true);
       }
       finally
       {
@@ -3647,23 +3583,23 @@ public static class Uses
       try
       {
          var solution = workspace.CurrentSolution;
-         var reached = new (string Method, int Line, string[] Types)[]
+         var sites = new (string Method, int Line)[]
          {
-            ("Self", 26, ["KSelf", "KObjects", "KArray", "KEnumSelf", "KList"]),
-            ("Jagged", 27, ["KObjects", "KArray", "KJagged", "KList", "KNested"]),
-            ("Rank2", 28, ["KRank2", "KArray", "KList"]),
+            ("Self", 26),
+            ("Jagged", 27),
+            ("Rank2", 28),
 
             // KJagged, KNested and KNestedOther are accepted over-reports of the permissive rule, see ReferenceSearch.Resolve.
-            ("Other", 29, ["KSelf", "KOther", "KObjects", "KArray", "KEnumSelf", "KEnumOther", "KSubs", "KList", "KJagged", "KNested", "KNestedOther"]),
-            ("Nested", 30, ["KNested"]),
+            ("Other", 29),
+            ("Nested", 30),
          };
-         var listed = await ListInsertedCallsAsync(solution, document.Project, [.. reached.Select(method => ("Uses", method.Method))]);
+         var listed = await ListInsertedCallsAsync(solution, document.Project, [.. sites.Select(site => ("Uses", site.Method))]);
          string[] disposeTypes = ["KSelf", "KOther", "KObjects", "KArray", "KEnumSelf", "KEnumOther", "KBox", "KJagged", "KRank2", "KSubs", "KInts", "KList", "KNested", "KNestedOther"];
          var (callers, references) = await FindDisposeCallersAndReferencesAsync(solution, document.Project, disposeTypes);
 
-         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (method.Method, $"{type}.Dispose()", method.Line))), listed, strict: true);
-         Assert.Equivalent(UnderEveryImplementation(disposeTypes, reached.Select(method => method.Method)), callers, strict: true);
-         Assert.Equivalent(WithEveryType(disposeTypes, [.. reached.Select(method => method.Line)]), references, strict: true);
+         Assert.Equivalent(sites.Select(site => (site.Method, "System.IDisposable.Dispose()", site.Line)), listed, strict: true);
+         Assert.Equivalent(UnderEveryImplementation(disposeTypes, sites.Select(site => site.Method)), callers, strict: true);
+         Assert.Equivalent(WithEveryType(disposeTypes, [.. sites.Select(site => site.Line)]), references, strict: true);
       }
       finally
       {
@@ -3674,12 +3610,11 @@ public static class Uses
    /// <summary>
    /// The loops, usings and awaits have receivers of interface, class, sealed class and type parameter types. The method
    /// Explicit calls MoveNext in a foreach collection, a using resource and a collection initializer, at sites whose
-   /// own inserted calls cannot run on an En. find_callers and find_references also list the loops, usings and awaits
-   /// through an interface or base member, whatever their receivers can hold, so their implicit sites agree.
-   /// get_outgoing_calls leaves those out until dotlens-tqra.
+   /// own inserted calls cannot run on an En. get_outgoing_calls, find_callers and find_references list the loops, usings
+   /// and awaits through an interface or base member, whatever their receivers can hold.
    /// </summary>
    [Fact]
-   public async Task OutgoingCallsAndFindCallers_InsertedCallsOnEachKindOfReceiver_ListOnlyTheReceiversThatCanRunTheMember()
+   public async Task OutgoingCallsAndFindCallers_InsertedCallsOnEachKindOfReceiver_ListEveryReceiver()
    {
       var code = @"
 using System;
@@ -3758,31 +3693,24 @@ public static class Uses
                .Select(reference => (member.ToDisplayString(), Line(reference.Location), Column(reference.Location))));
          }
 
-         (string Callee, string Method, int Line, int Column)[] reachable =
+         (string Callee, string Method, int Line, int Column)[] insertedSites =
          [
-            ("En.MoveNext()", "ItemLoop", 23, 60), ("En.MoveNext()", "ObjectLoop", 25, 65), ("En.MoveNext()", "PlainLoop", 26, 56),
-            ("En.MoveNext()", "SealedLoop", 27, 50), ("En.MoveNext()", "ItemParameterLoop", 28, 84),
-            ("DerivedRes.Dispose()", "AnyRelease", 30, 59), ("DerivedRes.Dispose()", "BaseRelease", 31, 52), ("DerivedRes.Dispose()", "DerivedRelease", 33, 62),
-            ("Waitable.GetAwaiter()", "Wait", 35, 54),
+            ("En.MoveNext()", "ItemLoop", 23, 60), ("En.MoveNext()", "OtherLoop", 24, 63), ("En.MoveNext()", "ObjectLoop", 25, 65),
+            ("En.MoveNext()", "PlainLoop", 26, 56), ("En.MoveNext()", "SealedLoop", 27, 50), ("En.MoveNext()", "ItemParameterLoop", 28, 84),
+            ("En.MoveNext()", "OtherParameterLoop", 29, 87), ("En.MoveNext()", "Explicit", 39, 9),
+            ("DerivedRes.Dispose()", "ItemLoop", 23, 60), ("DerivedRes.Dispose()", "OtherLoop", 24, 63), ("DerivedRes.Dispose()", "ObjectLoop", 25, 65),
+            ("DerivedRes.Dispose()", "PlainLoop", 26, 56), ("DerivedRes.Dispose()", "SealedLoop", 27, 50), ("DerivedRes.Dispose()", "ItemParameterLoop", 28, 84),
+            ("DerivedRes.Dispose()", "OtherParameterLoop", 29, 87), ("DerivedRes.Dispose()", "AnyRelease", 30, 59), ("DerivedRes.Dispose()", "BaseRelease", 31, 52),
+            ("DerivedRes.Dispose()", "SealedRelease", 32, 60), ("DerivedRes.Dispose()", "DerivedRelease", 33, 62),
+            ("DerivedRes.Dispose()", "SealedParameterRelease", 34, 84), ("DerivedRes.Dispose()", "Explicit", 39, 9), ("DerivedRes.Dispose()", "Explicit", 40, 9),
+            ("Waitable.GetAwaiter()", "Wait", 35, 54), ("Waitable.GetAwaiter()", "WaitSub", 36, 60),
          ];
-         Assert.Equivalent(reachable, inserted, strict: true);
+         Assert.Equivalent(insertedSites, inserted, strict: true);
          (string Callee, string Method, int Line, int Column)[] named =
             [("En.MoveNext()", "Explicit", 39, 43), ("En.MoveNext()", "Explicit", 40, 28), ("En.MoveNext()", "Explicit", 41, 45)];
          Assert.Equivalent(named.Select(site => (site.Callee, site.Method, site.Line, site.Column, "System.Collections.IEnumerator.MoveNext()")), namedThrough, strict: true);
-         (string Callee, string Method, int Line, int Column)[] throughInterfaceOrBase =
-         [
-            ("En.MoveNext()", "OtherLoop", 24, 63), ("En.MoveNext()", "OtherParameterLoop", 29, 87), ("En.MoveNext()", "Explicit", 39, 9),
-            ("DerivedRes.Dispose()", "SealedRelease", 32, 60), ("DerivedRes.Dispose()", "Explicit", 40, 9),
-            ("Waitable.GetAwaiter()", "WaitSub", 36, 60),
-            ("DerivedRes.Dispose()", "ItemLoop", 23, 60), ("DerivedRes.Dispose()", "OtherLoop", 24, 63), ("DerivedRes.Dispose()", "ObjectLoop", 25, 65),
-            ("DerivedRes.Dispose()", "PlainLoop", 26, 56), ("DerivedRes.Dispose()", "SealedLoop", 27, 50), ("DerivedRes.Dispose()", "ItemParameterLoop", 28, 84),
-            ("DerivedRes.Dispose()", "OtherParameterLoop", 29, 87), ("DerivedRes.Dispose()", "SealedParameterRelease", 34, 84), ("DerivedRes.Dispose()", "Explicit", 39, 9),
-         ];
-         Assert.Equivalent(reachable.Concat(named).Concat(throughInterfaceOrBase), reported, strict: true);
-         Assert.Equivalent(
-            reachable.Concat(throughInterfaceOrBase).Select(site => (site.Callee, site.Line, site.Column)),
-            implicitReferences,
-            strict: true);
+         Assert.Equivalent(insertedSites.Concat(named), reported, strict: true);
+         Assert.Equivalent(insertedSites.Select(site => (site.Callee, site.Line, site.Column)), implicitReferences, strict: true);
       }
       finally
       {
@@ -3916,78 +3844,15 @@ public static class Uses
    }
 
    /// <summary>
-   /// The sites in the fixture methods that dispose through IDisposable.Dispose, which find_callers lists under every
-   /// Dispose that implements it.
+   /// The callees in source of the fixture methods, each with the sites inside those methods, and the member each goes
+   /// through, where get_outgoing_calls lists it and where find_callers lists it.
    /// </summary>
-   private static readonly (string Key, int Line, int Column)[] DisposeThroughInterfaceSites =
-   [
-      ("ParityUses.GenericRelease", 328, 7),
-      ("ParityDispatchUses.NoEnumerator", 537, 7),
-      ("ParityDispatchUses.OneEnumerator", 544, 7),
-      ("ParityDispatchUses.TwoEnumerators", 551, 7),
-      ("ParityEdgeUses.ClassAndInterface", 848, 7),
-      ("ParityEdgeUses.StructAndInterface", 856, 7),
-      ("ParityEdgeUses.InterfaceOnly", 864, 7),
-      ("ParityEdgeUses.IntFeed", 878, 7),
-      ("ParityEdgeUses.StringFeed", 885, 7),
-   ];
-
-   /// <summary>
-   /// The awaits in the fixture methods whose awaiter's OnCompleted the builder calls through INotifyCompletion, which
-   /// find_callers lists under every OnCompleted that implements it.
-   /// </summary>
-   private static readonly (string Key, int Line, int Column)[] OnCompletedThroughInterfaceSites =
-      [("ParityUses.Await", 301, 70), ("ParityUses.AsyncLoop", 306, 7), ("ParityUses.Built", 382, 7)];
-
-   /// <summary>
-   /// The sites in the fixture methods that find_callers lists for a callee of an inserted call, by callee, where
-   /// get_outgoing_calls lists fewer. find_callers lists each call through an interface or base member under every
-   /// override or implementation of it, whatever its receiver can hold, and get_outgoing_calls leaves the others out
-   /// until dotlens-tqra.
-   /// </summary>
-   private static readonly Dictionary<string, (string Key, int Line, int Column)[]> FindCallersOnlyInsertedSites = new()
-   {
-      ["ReferenceSearchTestProject.ParityAwaiter.OnCompleted(System.Action)"] = OnCompletedThroughInterfaceSites,
-      ["ReferenceSearchTestProject.ParityStepAwaiter.OnCompleted(System.Action)"] = OnCompletedThroughInterfaceSites,
-      ["ReferenceSearchTestProject.ParityResource.Dispose()"] = DisposeThroughInterfaceSites,
-      ["ReferenceSearchTestProject.ParityOneCursor.Dispose()"] = DisposeThroughInterfaceSites,
-      ["ReferenceSearchTestProject.ParityOtherTwoCursor.Dispose()"] = DisposeThroughInterfaceSites,
-      ["ReferenceSearchTestProject.ParityTwoCursor.Dispose()"] = DisposeThroughInterfaceSites,
-      ["ReferenceSearchTestProject.ParityBaseResource.Dispose()"] = DisposeThroughInterfaceSites,
-      ["ReferenceSearchTestProject.ParityLeafHandle.Dispose()"] = DisposeThroughInterfaceSites,
-      ["ReferenceSearchTestProject.ParityMiddleHandle.Dispose()"] = DisposeThroughInterfaceSites,
-      ["ReferenceSearchTestProject.ParityBaseHandle.Dispose()"] = DisposeThroughInterfaceSites,
-      ["ReferenceSearchTestProject.ParityGuardDerived.Dispose()"] = DisposeThroughInterfaceSites,
-      ["ReferenceSearchTestProject.ParityGuardStruct.Dispose()"] = DisposeThroughInterfaceSites,
-      ["ReferenceSearchTestProject.ParityGuardOther.Dispose()"] = DisposeThroughInterfaceSites,
-      ["ReferenceSearchTestProject.ParityOneCursor.Current"] =
-         [("ParityDispatchUses.NoEnumerator", 537, 7), ("ParityDispatchUses.TwoEnumerators", 551, 7), ("ParityEdgeUses.IntFeed", 878, 7), ("ParityEdgeUses.StringFeed", 885, 7)],
-      ["ReferenceSearchTestProject.ParityOneCursor.MoveNext()"] =
-         [("ParityDispatchUses.NoEnumerator", 537, 7), ("ParityDispatchUses.TwoEnumerators", 551, 7), ("ParityEdgeUses.IntFeed", 878, 7), ("ParityEdgeUses.StringFeed", 885, 7)],
-      ["ReferenceSearchTestProject.ParityOtherTwoCursor.Current"] =
-         [("ParityDispatchUses.NoEnumerator", 537, 7), ("ParityDispatchUses.OneEnumerator", 544, 7), ("ParityEdgeUses.IntFeed", 878, 7), ("ParityEdgeUses.StringFeed", 885, 7)],
-      ["ReferenceSearchTestProject.ParityOtherTwoCursor.MoveNext()"] =
-         [("ParityDispatchUses.NoEnumerator", 537, 7), ("ParityDispatchUses.OneEnumerator", 544, 7), ("ParityEdgeUses.IntFeed", 878, 7), ("ParityEdgeUses.StringFeed", 885, 7)],
-      ["ReferenceSearchTestProject.ParityTwoCursor.Current"] =
-         [("ParityDispatchUses.NoEnumerator", 537, 7), ("ParityDispatchUses.OneEnumerator", 544, 7), ("ParityEdgeUses.IntFeed", 878, 7), ("ParityEdgeUses.StringFeed", 885, 7)],
-      ["ReferenceSearchTestProject.ParityTwoCursor.MoveNext()"] =
-         [("ParityDispatchUses.NoEnumerator", 537, 7), ("ParityDispatchUses.OneEnumerator", 544, 7), ("ParityEdgeUses.IntFeed", 878, 7), ("ParityEdgeUses.StringFeed", 885, 7)],
-      ["ReferenceSearchTestProject.ParityDerivedResource.Dispose()"] = [.. DisposeThroughInterfaceSites, ("ParityDispatchUses.Sealed", 572, 7)],
-      ["ReferenceSearchTestProject.ParityOtherHandle.Dispose()"] =
-         [.. DisposeThroughInterfaceSites, ("ParityReachUses.LeafRelease", 667, 7), ("ParityReachUses.MiddleRelease", 674, 7)],
-      ["ReferenceSearchTestProject.ParityOwnPair.Deconstruct(out int, out int)"] = [("ParityEdgeUses.OverrideDeconstruct", 835, 7)],
-      ["ReferenceSearchTestProject.ParityReabstractPair.Deconstruct(out int, out int)"] = [("ParityEdgeUses.OverrideDeconstruct", 835, 7)],
-      ["ReferenceSearchTestProject.ParityMultiFeed.ReferenceSearchTestProject.IParityFeed<int>.GetEnumerator()"] = [("ParityEdgeUses.StringFeed", 885, 7)],
-      ["ReferenceSearchTestProject.ParityMultiFeed.ReferenceSearchTestProject.IParityFeed<string>.GetEnumerator()"] = [("ParityEdgeUses.IntFeed", 878, 7)],
-   };
-
-   /// <summary>
-   /// The callees of the inserted calls in the fixture methods, each with the sites inside those methods where
-   /// get_outgoing_calls lists it and where find_callers lists it, apart from <see cref="FindCallersOnlyInsertedSites"/>.
-   /// Find-callers also lists a site under each member that a callee listed there overrides or implements.
-   /// </summary>
+   /// <remarks>
+   /// A callee from metadata is left out, as find_callers on it also lists the calls through the other members from
+   /// metadata of its hierarchy, and get_outgoing_calls lists only those in source.
+   /// </remarks>
    [Fact]
-   public async Task FindCallers_CalleesOfInsertedCalls_ListInTheFixtureMethodsExactlyTheSitesThatOutgoingCallsLists()
+   public async Task OutgoingCallsAndFindCallers_FixtureMethods_ListEachOtherInBothDirections()
    {
       var solution = _fixture.Workspace.EnsureSolutionLoaded();
       var service = new SymbolLookupService(_fixture.Workspace);
@@ -4000,37 +3865,30 @@ public static class Uses
 
       var callees = callsByMethod
          .SelectMany(entry => entry.Calls)
-         .Where(call => call.Kind != OutgoingCallKind.Explicit)
          .Select(call => call.Callee)
+         .Where(callee => callee.Locations.Any(location => location.IsInSource))
          .Distinct(ReferenceSearch.DeclarationComparer.Instance)
          .ToList();
       Assert.NotEmpty(callees);
-      Assert.Empty(FindCallersOnlyInsertedSites.Keys.Except(callees.Select(callee => callee.ToDisplayString())));
       var differences = new List<string>();
       foreach (var callee in callees)
       {
          var listed = callsByMethod
             .SelectMany(entry => entry.Calls
                .Where(call => ReferenceSearch.DeclarationComparer.Instance.Equals(call.Callee, callee))
-               .Select(call => (entry.Key, Line(call.Location), Column(call.Location))))
+               .Select(call => (entry.Key, Line(call.Location), Column(call.Location), call.Through?.ToDisplayString())))
             .Distinct()
             .Order()
             .ToList();
-         var reported = new List<(string Key, int Line, int Column)>();
+         var reported = new List<(string Key, int Line, int Column, string? Through)>();
          foreach (var caller in await ReferenceSearch.FindCallersAsync(callee, solution, CT))
          {
-            foreach (var (key, _, calls) in callsByMethod.Where(entry => IsDeclaredIn(caller.CallingSymbol, entry.Method)))
-            {
-               reported.AddRange(caller.Locations
-                  .Where(location => calls.Any(call => IsAt(call.Location, location) && ReferenceSearch.DeclarationComparer.Instance.Equals(call.Callee, callee))
-                     || !calls.Any(call => IsAt(call.Location, location) && OverridesOrImplements(call.Callee, callee)))
-                  .Select(location => (key, Line(location), Column(location))));
-            }
+            foreach (var (key, _, _) in callsByMethod.Where(entry => IsDeclaredIn(caller.CallingSymbol, entry.Method)))
+               reported.AddRange(caller.Sites.Select(site => (key, Line(site.Location), Column(site.Location), site.Through?.ToDisplayString())));
          }
 
          var found = reported.Distinct().Order().ToList();
-         var expected = listed.Concat(FindCallersOnlyInsertedSites.GetValueOrDefault(callee.ToDisplayString()) ?? []).Distinct().Order().ToList();
-         if (!expected.SequenceEqual(found))
+         if (!listed.SequenceEqual(found))
             differences.Add($"{callee.ToDisplayString()}: get_outgoing_calls lists [{string.Join(", ", listed)}], find_callers lists [{string.Join(", ", found)}]");
       }
 
@@ -4328,13 +4186,67 @@ public static class Uses
    }
 
    /// <summary>
+   /// Returns the members in source of <paramref name="compilation"/> that a call binding to <paramref name="bound"/> is
+   /// also listed under: those that it overrides or implements, directly or in turn, and those that override or
+   /// implement it.
+   /// </summary>
+   /// <remarks>
+   /// The compiler's overrides, explicit implementations and interface mappings of each type relate the members, so a
+   /// member that implements an interface only through a derived type's mapping counts too. Hiding relates none.
+   /// </remarks>
+   private static List<ISymbol> SourceHierarchy(Compilation compilation, ISymbol bound)
+   {
+      var bases = new List<(ISymbol Member, ISymbol Base)>();
+      foreach (var type in SourceTypes(compilation.Assembly.GlobalNamespace))
+      {
+         foreach (var member in type.GetMembers())
+         {
+            IEnumerable<ISymbol?> declared = member switch
+            {
+               IMethodSymbol method => [method.OverriddenMethod, .. method.ExplicitInterfaceImplementations],
+               IPropertySymbol property => [property.OverriddenProperty, .. property.ExplicitInterfaceImplementations],
+               IEventSymbol @event => [@event.OverriddenEvent, .. @event.ExplicitInterfaceImplementations],
+               _ => [],
+            };
+            bases.AddRange(declared.OfType<ISymbol>().Select(baseMember => (member.OriginalDefinition, baseMember.OriginalDefinition)));
+         }
+
+         foreach (var interfaceMember in type.AllInterfaces.SelectMany(contract => contract.GetMembers()))
+         {
+            if (type.FindImplementationForInterfaceMember(interfaceMember) is { } implementation)
+               bases.Add((implementation.OriginalDefinition, interfaceMember.OriginalDefinition));
+         }
+      }
+
+      var related = Closure(bound.OriginalDefinition, member => bases.Where(link => SymbolEqualityComparer.Default.Equals(link.Member, member)).Select(link => link.Base))
+         .Concat(Closure(bound.OriginalDefinition, member => bases.Where(link => SymbolEqualityComparer.Default.Equals(link.Base, member)).Select(link => link.Member)));
+      return [.. related.Where(member => member.Locations.Any(location => location.IsInSource)).Distinct<ISymbol>(SymbolEqualityComparer.Default)];
+
+      static List<ISymbol> Closure(ISymbol start, Func<ISymbol, IEnumerable<ISymbol>> next)
+      {
+         var found = new List<ISymbol>();
+         var pending = new Stack<ISymbol>(next(start));
+         while (pending.TryPop(out var current))
+         {
+            if (SymbolEqualityComparer.Default.Equals(current, start) || found.Contains(current, SymbolEqualityComparer.Default))
+               continue;
+
+            found.Add(current);
+            foreach (var further in next(current))
+               pending.Push(further);
+         }
+
+         return found;
+      }
+   }
+
+   /// <summary>
    /// Returns each type paired with each method, as find_callers lists the methods' calls through an interface member,
    /// written or inserted: under every implementation of the member, whatever the receiver can hold.
    /// </summary>
    /// <remarks>
-   /// get_outgoing_calls lists an inserted call only under the implementations that its receiver can hold until
-   /// dotlens-tqra.
-   /// find_references lists the calls under every implementation too, see <see cref="WithEveryType"/>.
+   /// get_outgoing_calls lists the calls under every implementation too, see <see cref="SourceHierarchy"/>, and so does
+   /// find_references, see <see cref="WithEveryType"/>.
    /// </remarks>
    private static IEnumerable<(string Type, string Method)> UnderEveryImplementation(IEnumerable<string> types, IEnumerable<string> methods) =>
       types.SelectMany(type => methods.Select(method => (type, method)));
@@ -4407,14 +4319,21 @@ namespace A
       var analysis = await new AnalyzeMethodTool(workspaceView, new SymbolLookupService(workspaceView))
          .AnalyzeMethodAsync(lookup, IncludeCalls.Outgoing, cancellationToken: CT);
 
-      Assert.Equal([("A.AppBase.Dispose", Kinds(OutgoingCallKind.Using))], (callees.Data.OutgoingCalls ?? throw new InvalidOperationException("Compact verbosity lists outgoing calls"))
-         .Select(c => ($"{c.Symbol.ContainingType}.{c.Symbol.Name}", Kinds([.. c.CallKinds]))));
-      Assert.Equal(1, callees.Data.OutgoingCallCount);
       Assert.Equal(
-         [("A.AppBase.Dispose", 10, 69, OutgoingCallKind.Using), ("A.AppBase.Dispose", 10, 90, OutgoingCallKind.Using)],
+         [("System.IDisposable.Dispose", Kinds(OutgoingCallKind.Using), null), ("A.AppBase.Dispose", Kinds(OutgoingCallKind.Using), "System.IDisposable.Dispose")],
+         (callees.Data.OutgoingCalls ?? throw new InvalidOperationException("Compact verbosity lists outgoing calls"))
+            .Select(c => ($"{c.Symbol.ContainingType}.{c.Symbol.Name}", Kinds([.. c.CallKinds]), c.Through is { } through ? $"{through.ContainingType}.{through.Name}" : null)));
+      Assert.Equal(2, callees.Data.OutgoingCallCount);
+      Assert.Equal(
+         [
+            ("System.IDisposable.Dispose", 10, 69, OutgoingCallKind.Using),
+            ("System.IDisposable.Dispose", 10, 90, OutgoingCallKind.Using),
+            ("A.AppBase.Dispose", 10, 69, OutgoingCallKind.Using),
+            ("A.AppBase.Dispose", 10, 90, OutgoingCallKind.Using),
+         ],
          (analysis.Data.OutgoingCalls ?? throw new InvalidOperationException("Compact verbosity lists outgoing calls"))
             .Select(c => ($"{c.Symbol.ContainingType}.{c.Symbol.Name}", c.CallSite.Line, c.CallSite.Column, c.Kind)));
-      Assert.Equal(2, analysis.Data.OutgoingCallCount);
+      Assert.Equal(4, analysis.Data.OutgoingCallCount);
    }
 
    /// <summary>
@@ -4474,7 +4393,7 @@ public record D : R
    [Theory]
    [InlineData(true)]
    [InlineData(false)]
-   public async Task GetOutgoingCalls_SameCodeInAnotherNamespacePerProject_ListsTwoCallees(bool sameAssemblyName)
+   public async Task GetOutgoingCalls_SameCodeInAnotherNamespacePerProject_ListsTheResOfEachProject(bool sameAssemblyName)
    {
       var shared = @"
 using System;
@@ -4502,10 +4421,10 @@ namespace N2
          .GetOutgoingCallsAsync(new LookupByPosition { FilePath = document.FilePath ?? "", Line = 14, Column = 28 }, cancellationToken: CT);
 
       Assert.Equivalent(
-         new[] { "N1.Res.Dispose", "N2.Res.Dispose" },
+         new[] { "System.IDisposable.Dispose", "N1.Res.Dispose", "N2.Res.Dispose" },
          (callees.Data.OutgoingCalls ?? throw new InvalidOperationException("Compact verbosity lists outgoing calls")).Select(c => $"{c.Symbol.ContainingType}.{c.Symbol.Name}"),
          strict: true);
-      Assert.Equal(2, callees.Data.OutgoingCallCount);
+      Assert.Equal(3, callees.Data.OutgoingCallCount);
    }
 
    /// <summary>
@@ -5773,8 +5692,9 @@ public static class Uses
    }
 
    /// <summary>
-   /// Returns the calls that the compiler inserts in each method, each as the method, the callee and the line, after
-   /// asserting that find_callers lists each of them.
+   /// Returns the calls that the compiler inserts in each method under the members they bind to, each as the method, the
+   /// callee and the line, after asserting that each is also listed under exactly the members of
+   /// <see cref="SourceHierarchy"/>, and that find_callers lists each entry.
    /// </summary>
    private static async Task<List<(string Method, string Callee, int Line)>> ListInsertedCallsAsync(
       Solution solution, Project project, (string Type, string Method)[] methods)
@@ -5784,9 +5704,13 @@ public static class Uses
       foreach (var (type, name) in methods)
       {
          var method = Assert.Single(compilation.GetTypeByMetadataName(type)?.GetMembers(name).OfType<IMethodSymbol>() ?? []);
-         listed.AddRange((await OutgoingCalls.FindAsync(method, solution, CT))
-            .Where(call => call.Kind != OutgoingCallKind.Explicit)
-            .Select(call => (name, call.Callee.ToDisplayString(), Line(call.Location))));
+         var calls = (await OutgoingCalls.FindAsync(method, solution, CT)).Where(call => call.Kind != OutgoingCallKind.Explicit).ToList();
+         var bound = calls.Where(call => call.Through is null).ToList();
+         Assert.Equivalent(
+            bound.SelectMany(call => SourceHierarchy(compilation, call.Callee).Select(member => (member.ToDisplayString(), Line(call.Location), Column(call.Location), call.Callee.ToDisplayString()))),
+            calls.Where(call => call.Through is not null).Select(call => (call.Callee.ToDisplayString(), Line(call.Location), Column(call.Location), call.Through?.ToDisplayString())),
+            strict: true);
+         listed.AddRange(bound.Select(call => (name, call.Callee.ToDisplayString(), Line(call.Location))));
          await AssertFindCallersListsEachInsertedCallAsync(solution, method);
       }
 
@@ -5806,10 +5730,10 @@ public static class Uses
 
    /// <summary>
    /// The type implements IEnumerable&lt;T&gt; for two type arguments, and a type parameter without constraints has no
-   /// type whose members an inserted call could reach.
+   /// type whose members an inserted call could reach, see ReferenceSearch.FindInsertedCallTargetsAsync.
    /// </summary>
    [Fact]
-   public async Task OutgoingCalls_InsertedCall_ReachesTheImplementationOfTheReceiversConstruction()
+   public async Task OutgoingCalls_InsertedCallOnAGenericInterface_ListsTheImplementationOfEveryConstruction()
    {
       var code = @"
 using System;
@@ -5840,24 +5764,32 @@ public static class Uses
       {
          var compilation = await document.Project.GetCompilationAsync(CT) ?? throw new InvalidOperationException("The project compiles");
          var uses = compilation.GetTypeByMetadataName("Uses") ?? throw new InvalidOperationException("The code declares Uses");
-         var listed = new List<(string Method, string Callee, int Line, OutgoingCallKind Kind)>();
+         var listed = new List<(string Method, string Callee, int Line, OutgoingCallKind Kind, string? Through)>();
          foreach (var name in new[] { "Ints", "Strings", "Objects" })
          {
             var method = Assert.Single(uses.GetMembers(name).OfType<IMethodSymbol>());
-            listed.AddRange((await OutgoingCalls.FindAsync(method, workspace.CurrentSolution, CT)).Select(c => (name, c.Callee.ToDisplayString(), Line(c.Location), c.Kind)));
+            listed.AddRange((await OutgoingCalls.FindAsync(method, workspace.CurrentSolution, CT))
+               .Select(c => (name, c.Callee.ToDisplayString(), Line(c.Location), c.Kind, c.Through?.ToDisplayString())));
          }
 
          var free = Assert.Single(uses.GetMembers("Free").OfType<IMethodSymbol>());
          var dispose = Assert.Single(compilation.GetSpecialType(SpecialType.System_IDisposable).GetMembers("Dispose"));
          var unconstrained = await ReferenceSearch.FindInsertedCallTargetsAsync(dispose, [free.TypeParameters[0]], compilation, workspace.CurrentSolution, CT);
 
-         Assert.Equal(
-            [
-               ("Ints", "Multi.System.Collections.Generic.IEnumerable<int>.GetEnumerator()", 20, OutgoingCallKind.ForEach),
-               ("Strings", "Multi.System.Collections.Generic.IEnumerable<string>.GetEnumerator()", 21, OutgoingCallKind.ForEach),
-               ("Objects", "Multi.System.Collections.Generic.IEnumerable<string>.GetEnumerator()", 22, OutgoingCallKind.ForEach),
-            ],
-            listed);
+         (string Callee, string? Through)[] calls =
+         [
+            ("System.Collections.Generic.IEnumerable<T>.GetEnumerator()", null),
+            ("System.Collections.IEnumerator.MoveNext()", null),
+            ("System.Collections.Generic.IEnumerator<T>.Current", null),
+            ("System.IDisposable.Dispose()", null),
+            ("Multi.System.Collections.Generic.IEnumerable<int>.GetEnumerator()", "System.Collections.Generic.IEnumerable<T>.GetEnumerator()"),
+            ("Multi.System.Collections.Generic.IEnumerable<string>.GetEnumerator()", "System.Collections.Generic.IEnumerable<T>.GetEnumerator()"),
+            ("Res.Dispose()", "System.IDisposable.Dispose()"),
+         ];
+         Assert.Equivalent(
+            new[] { ("Ints", 20), ("Strings", 21), ("Objects", 22) }.SelectMany(site => calls.Select(call => (site.Item1, call.Callee, site.Item2, OutgoingCallKind.ForEach, call.Through))),
+            listed,
+            strict: true);
          Assert.Empty(unconstrained);
       }
       finally
@@ -5868,9 +5800,8 @@ public static class Uses
 
    /// <summary>
    /// The enumerators and the resource have interface types, as in a loop over an IEnumerable&lt;int&gt;, a loop over a
-   /// collection whose GetEnumerator returns IEnumerator&lt;int&gt;, and a using on an IDisposable. find_callers also
-   /// lists both loops under Res.Dispose, as each disposes through IDisposable.Dispose, and get_outgoing_calls leaves
-   /// them out until dotlens-tqra.
+   /// collection whose GetEnumerator returns IEnumerator&lt;int&gt;, and a using on an IDisposable. Both loops dispose
+   /// through IDisposable.Dispose, so they are listed under Res.Dispose too.
    /// </summary>
    [Fact]
    public async Task OutgoingCalls_ImplicitDispatch_ListFrameworkInterfaceCallsUnderTheirImplementations()
@@ -5921,21 +5852,23 @@ public static class Uses
 
          var calls = await OutgoingCalls.FindAsync(method, workspace.CurrentSolution, CT);
 
-         var listed = calls.Select(c => (c.Callee.ToDisplayString(), Line(c.Location), Column(c.Location), c.Kind)).ToList();
+         var listed = calls.Select(c => (c.Callee.ToDisplayString(), Line(c.Location), Column(c.Location), c.Kind, c.Through?.ToDisplayString())).ToList();
+         const string GetEnumerator = "System.Collections.Generic.IEnumerable<T>.GetEnumerator()";
+         const string MoveNext = "System.Collections.IEnumerator.MoveNext()";
+         const string Current = "System.Collections.Generic.IEnumerator<T>.Current";
+         const string Dispose = "System.IDisposable.Dispose()";
+         (string Callee, string? Through)[] enumeratorCalls =
+         [
+            (MoveNext, null), (Current, null), (Dispose, null),
+            ("En.MoveNext()", MoveNext), ("En.Current", Current), ("En.Dispose()", Dispose), ("Res.Dispose()", Dispose),
+         ];
          Assert.Equivalent(
-            new[]
-            {
-               ("Coll.GetEnumerator()", 30, 9, OutgoingCallKind.ForEach),
-               ("En.MoveNext()", 30, 9, OutgoingCallKind.ForEach),
-               ("En.Current", 30, 9, OutgoingCallKind.ForEach),
-               ("En.Dispose()", 30, 9, OutgoingCallKind.ForEach),
-               ("Coll.GetEnumerator()", 31, 9, OutgoingCallKind.ForEach),
-               ("En.MoveNext()", 31, 9, OutgoingCallKind.ForEach),
-               ("En.Current", 31, 9, OutgoingCallKind.ForEach),
-               ("En.Dispose()", 31, 9, OutgoingCallKind.ForEach),
-               ("En.Dispose()", 32, 9, OutgoingCallKind.Using),
-               ("Res.Dispose()", 32, 9, OutgoingCallKind.Using),
-            },
+            new (string Callee, string? Through)[] { (GetEnumerator, null), ("Coll.GetEnumerator()", GetEnumerator) }.Concat(enumeratorCalls)
+               .Select(call => (call.Callee, 30, 9, OutgoingCallKind.ForEach, call.Through))
+               .Concat(new (string Callee, string? Through)[] { ("Coll.GetEnumerator()", null) }.Concat(enumeratorCalls)
+                  .Select(call => (call.Callee, 31, 9, OutgoingCallKind.ForEach, call.Through)))
+               .Concat(new (string Callee, string? Through)[] { (Dispose, null), ("En.Dispose()", Dispose), ("Res.Dispose()", Dispose) }
+                  .Select(call => (call.Callee, 32, 9, OutgoingCallKind.Using, call.Through))),
             listed,
             strict: true);
          var reported = new List<(string, int, int)>();
@@ -5948,7 +5881,7 @@ public static class Uses
             }
          }
 
-         Assert.Equivalent(reported, listed.Select(l => (l.Item1, l.Item2, l.Item3)).Concat([("Res.Dispose()", 30, 9), ("Res.Dispose()", 31, 9)]), strict: true);
+         Assert.Equivalent(listed.Where(call => !call.Item1.StartsWith("System.", StringComparison.Ordinal)).Select(call => (call.Item1, call.Item2, call.Item3)), reported, strict: true);
       }
       finally
       {

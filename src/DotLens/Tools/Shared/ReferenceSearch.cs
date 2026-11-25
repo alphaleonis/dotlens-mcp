@@ -320,14 +320,14 @@ internal static class ReferenceSearch
    }
 
    /// <summary>
-   /// Finds the members in source, other than the one a named call binds to, whose find-callers search lists the call:
-   /// the members that the bound member overrides or implements, and its overrides and implementations.
+   /// Finds the members in source, other than the one a call binds to, whose find-callers search lists the call: the
+   /// members that the bound member overrides or implements, and its overrides and implementations.
    /// </summary>
    /// <remarks>
    /// A member counts when <see cref="CallRules"/> for it counts the call, as find-callers decides. One finder keeps the
    /// searches of each member, so it serves the calls of one method.
    /// </remarks>
-   internal sealed class NamedCallTargets(Solution solution)
+   internal sealed class CallTargets(Solution solution)
    {
       private readonly Dictionary<ISymbol, List<ISymbol>> _hierarchies = new(SymbolEqualityComparer.Default);
       private readonly Dictionary<ISymbol, List<ISymbol>> _baseMembers = new(SymbolEqualityComparer.Default);
@@ -1473,15 +1473,6 @@ internal static class ReferenceSearch
          }
       }
    }
-
-   /// <summary>
-   /// Returns whether <paramref name="first"/> and <paramref name="second"/> compare as one member, as a property and
-   /// its accessors do, or two forms of one extension method. See <see cref="GetMemberTarget"/>.
-   /// </summary>
-   internal static bool IsSameMember(ISymbol first, ISymbol second) =>
-      DeclarationComparer.Instance.Equals(
-         GetMemberTarget(GetAccessorOwner(first.OriginalDefinition)),
-         GetMemberTarget(GetAccessorOwner(second.OriginalDefinition)));
 
    /// <summary>
    /// Returns the member that a use of <paramref name="member"/> compares as: the property of a get accessor, or the

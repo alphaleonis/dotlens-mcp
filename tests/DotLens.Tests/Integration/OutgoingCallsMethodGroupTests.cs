@@ -73,11 +73,13 @@ public class OutgoingCallsMethodGroupTests : IClassFixture<ReferenceSearchFixtur
       [
          ("GroupedUses.Produce", 118, 25, OutgoingCallKind.MethodGroup),
          ("GroupedUses.Produce", 119, 14, OutgoingCallKind.Explicit),
+         ("System.Func<TResult>.Invoke", 119, 31, OutgoingCallKind.DelegateInvoke),
       ],
       ["GroupedUses.ExtensionBoth"] =
       [
          ("GroupedExtensions.GroupedLength", 124, 30, OutgoingCallKind.MethodGroup),
          ("GroupedExtensions.GroupedLength", 125, 19, OutgoingCallKind.Explicit),
+         ("System.Func<TResult>.Invoke", 125, 42, OutgoingCallKind.DelegateInvoke),
       ],
    };
 
@@ -110,7 +112,8 @@ public class OutgoingCallsMethodGroupTests : IClassFixture<ReferenceSearchFixtur
    }
 
    /// <summary>
-   /// ExtensionBoth calls an extension method and passes it as a group, on the same receiver.
+   /// ExtensionBoth calls an extension method and passes it as a group, on the same receiver. Each method also invokes
+   /// the delegate that holds the group.
    /// </summary>
    [Theory]
    [InlineData("GroupedUses.Both", "GroupedUses.Produce")]
@@ -122,9 +125,9 @@ public class OutgoingCallsMethodGroupTests : IClassFixture<ReferenceSearchFixtur
 
       var callees = result.Data.OutgoingCalls ?? throw new InvalidOperationException("Compact verbosity lists outgoing calls");
       Assert.Equal(
-         [(callee, "Explicit, MethodGroup")],
+         [(callee, "Explicit, MethodGroup"), ("System.Func<TResult>.Invoke", "DelegateInvoke")],
          callees.Select(c => (Describe(c.Symbol), string.Join(", ", c.CallKinds))));
-      Assert.Equal(1, result.Data.OutgoingCallCount);
+      Assert.Equal(2, result.Data.OutgoingCallCount);
    }
 
    /// <summary>

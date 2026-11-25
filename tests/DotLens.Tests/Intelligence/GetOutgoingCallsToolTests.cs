@@ -35,13 +35,21 @@ public class GetOutgoingCallsToolTests : TestFixtureTestBase
 
       AssertSuccess(result);
       var data = GetData(result);
-      // ProcessSequentialAsync calls only CalculateAsync (3 call sites, but 1 unique method); the framework members of
-      // its awaits and its async method builder are not listed.
-      Assert.Equal(1, data.GetInt("outgoingCallCount"));
+      // ProcessSequentialAsync calls CalculateAsync at 3 sites, and each await calls the framework members of a Task's
+      // awaiter. Task names no async method builder, so no builder member is listed.
+      Assert.Equal(5, data.GetInt("outgoingCallCount"));
       var calls = data.GetArray("outgoingCalls");
-      var callNames = calls.Select(c => c.GetObject("symbol").GetString("name")).ToList();
-      Assert.Equivalent(new[] { "CalculateAsync" }, callNames);
-      Assert.Equal(["explicit"], Assert.Single(calls).GetArray("callKinds").Select(k => k?.GetValue<string>()));
+      Assert.Equivalent(
+         new[]
+         {
+            ("CalculateAsync", "explicit"),
+            ("GetAwaiter", "await"),
+            ("IsCompleted", "await"),
+            ("GetResult", "await"),
+            ("UnsafeOnCompleted", "await"),
+         },
+         calls.Select(c => (c.GetObject("symbol").GetString("name"), string.Join(", ", c.GetArray("callKinds").Select(k => k?.GetValue<string>())))),
+         strict: true);
    }
 
    [Fact]
@@ -55,10 +63,10 @@ public class GetOutgoingCallsToolTests : TestFixtureTestBase
       AssertSuccess(result);
       var data = GetData(result);
       Assert.Equal("ProcessSequentialAsync", data.GetString("methodName"));
-      // ProcessSequentialAsync calls only CalculateAsync (3 call sites, but 1 unique method)
+      // ProcessSequentialAsync calls CalculateAsync at 3 sites, and each await calls the framework members of a Task's awaiter.
       var calls = data.GetArray("outgoingCalls");
       var callNames = calls.Select(c => c.GetObject("symbol").GetString("name")).ToList();
-      Assert.Equivalent(new[] { "CalculateAsync" }, callNames);
+      Assert.Equivalent(new[] { "CalculateAsync", "GetAwaiter", "IsCompleted", "GetResult", "UnsafeOnCompleted" }, callNames, strict: true);
    }
 
    [Fact]
@@ -70,8 +78,8 @@ public class GetOutgoingCallsToolTests : TestFixtureTestBase
 
       AssertSuccess(result);
       var data = GetData(result);
-      // ProcessSequentialAsync calls only CalculateAsync
-      Assert.Equal(1, data.GetInt("outgoingCallCount"));
+      // CalculateAsync and the four awaiter members of a Task, see GetOutgoingCalls_ByPosition_ReturnsCalledMethods.
+      Assert.Equal(5, data.GetInt("outgoingCallCount"));
       Assert.Null(data["outgoingCalls"]); // No details in summary mode
    }
 

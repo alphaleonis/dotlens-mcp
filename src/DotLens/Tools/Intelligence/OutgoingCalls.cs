@@ -93,11 +93,9 @@ internal sealed record OutgoingCall(ISymbol Callee, Location Location, OutgoingC
 /// </summary>
 /// <remarks>
 /// The operation tree gives the calls that find-references reports itself, and <see cref="ImplicitCalls"/> the calls
-/// that the compiler inserts and find-references misses. A call or method group that names its callee is listed under
-/// the member it binds to, whatever declares it, and under each member in source whose find_callers search lists it,
-/// see <see cref="ReferenceSearch.NamedCallTargets"/>. Any other call is listed under the members in source that it can
-/// run, see <see cref="ReferenceSearch.FindInsertedCallTargetsAsync"/>, so the framework members that every await, async
-/// method or interpolated string calls stay out.
+/// that the compiler inserts and find-references misses. Each call is listed under the member it binds to, whatever
+/// declares it, and under each member in source whose find_callers search lists it, see
+/// <see cref="ReferenceSearch.CallTargets"/>.
 /// </remarks>
 internal static class OutgoingCalls
 {
@@ -136,12 +134,12 @@ internal static class OutgoingCalls
 
             var candidates = root.DescendantNodesAndSelf().Where(node => ImplicitCalls.IsCandidate(node, AllShapes));
             foreach (var site in ImplicitCalls.Find(model, root, candidates, AllShapes, cancellationToken))
-               calls.Add(model, site.Member, site.Location, GetKind(site.Shape), site.Receiver is null ? [] : [site.Receiver]);
+               calls.Add(model, site.Member, site.Location, GetKind(site.Shape));
          }
 
          // A type declaration holds only the params collection of its implicit base call, a shape that walks no operations.
          foreach (var site in ImplicitCalls.Find(model, declaration, ownCandidates, ImplicitCallShapes.CollectionExpression, cancellationToken))
-            calls.Add(model, site.Member, site.Location, GetKind(site.Shape), site.Receiver is null ? [] : [site.Receiver]);
+            calls.Add(model, site.Member, site.Location, GetKind(site.Shape));
       }
 
       return await calls.ToSourceOrderedListAsync(cancellationToken);
@@ -335,8 +333,10 @@ internal static class OutgoingCalls
    /// Adds the Dispose of each resource of a using whose type is not a type parameter, at the using keyword.
    /// </summary>
    /// <remarks>
-   /// A resource that implements IDisposable calls IDisposable.Dispose on its type, and a ref struct its own Dispose.
-   /// ImplicitCalls lists the Dispose of a resource whose type is a type parameter.
+   /// A resource of a class or struct type calls the type's implementation of IDisposable.Dispose, the member that
+   /// find-references reports the call under, see OutgoingCallsAndFindCallers_FixtureMethods_ListEachOtherInBothDirections.
+   /// A resource of any other type that converts to IDisposable calls IDisposable.Dispose, and a ref struct its own
+   /// Dispose. ImplicitCalls lists the Dispose of a resource whose type is a type parameter.
    /// </remarks>
    private static void AddDisposeCalls(SemanticModel model, SyntaxToken usingKeyword, IReadOnlyList<SyntaxNode?> resources, CallList calls)
    {
@@ -355,11 +355,13 @@ internal static class OutgoingCalls
             continue;
 
          var called = compilation.ClassifyCommonConversion(type, disposable).IsImplicit
-            ? dispose
+            ? type.TypeKind is TypeKind.Class or TypeKind.Struct && dispose is not null
+               ? type.FindImplementationForInterfaceMember(dispose) ?? dispose
+               : dispose
             : type.IsRefLikeType
                ? type.GetMembers(nameof(IDisposable.Dispose)).OfType<IMethodSymbol>().FirstOrDefault(method => method is { IsStatic: false, Parameters: [] })
                : null;
-         calls.Add(model, called, usingKeyword.GetLocation(), OutgoingCallKind.Using, [type]);
+         calls.Add(model, called, usingKeyword.GetLocation(), OutgoingCallKind.Using);
       }
    }
 
@@ -416,18 +418,16 @@ internal static class OutgoingCalls
    /// </summary>
    private sealed class CallList(Solution solution)
    {
-      private readonly List<(SemanticModel Model, ISymbol Callee, Location Location, OutgoingCallKind Kind, IReadOnlyList<ITypeSymbol>? Receivers)> _found = [];
-      private readonly ReferenceSearch.NamedCallTargets _namedCallTargets = new(solution);
+      private readonly List<(SemanticModel Model, ISymbol Callee, Location Location, OutgoingCallKind Kind)> _found = [];
+      private readonly ReferenceSearch.CallTargets _callTargets = new(solution);
 
       /// <summary>
       /// Adds a call that binds to <paramref name="callee"/>, see <see cref="ToSourceOrderedListAsync"/>.
       /// </summary>
-      /// <param name="receivers">The static types of the values that a call the compiler inserts is made on, or null to
-      /// take them from the code at the site, as find_callers does.</param>
-      public void Add(SemanticModel model, ISymbol? callee, Location location, OutgoingCallKind kind, IReadOnlyList<ITypeSymbol>? receivers = null)
+      public void Add(SemanticModel model, ISymbol? callee, Location location, OutgoingCallKind kind)
       {
          if (callee is not null)
-            _found.Add((model, ToCompilation(callee.OriginalDefinition, model.Compilation, solution), location, kind, receivers));
+            _found.Add((model, ToCompilation(callee.OriginalDefinition, model.Compilation, solution), location, kind));
       }
 
       /// <summary>
@@ -436,14 +436,13 @@ internal static class OutgoingCalls
       /// by file path and then by position.
       /// </summary>
       /// <remarks>
-      /// A call or method group that names its callee is listed under the member it binds to, whatever declares it, and
-      /// with the kind of the site and <see cref="OutgoingCall.Through"/> under each member of
-      /// <see cref="ReferenceSearch.NamedCallTargets"/>. A call that the compiler inserts is listed under each member in
-      /// source that it can run, see <see cref="ReferenceSearch.FindInsertedCallTargetsAsync"/>. A user-defined
-      /// conversion has the kind Conversion whatever code inserts it, so both sources give a site one kind.
+      /// A call is listed under the member it binds to, whatever declares it, and with the kind of the site and
+      /// <see cref="OutgoingCall.Through"/> under each member of <see cref="ReferenceSearch.CallTargets"/>, whether
+      /// the code names the callee or the compiler inserts the call. A user-defined conversion has the kind Conversion
+      /// whatever code inserts it, so both sources give a site one kind.
       /// <para>
       /// At one site, the bound member comes first, then the members it overrides or implements in the order of
-      /// <see cref="ReferenceSearch.NamedCallTargets.FindBaseMembersAsync"/>. A call on an object member is listed under
+      /// <see cref="ReferenceSearch.CallTargets.FindBaseMembersAsync"/>. A call on an object member is listed under
       /// every override in the solution, so the overrides and implementations come last and a limit cuts them first.
       /// </para>
       /// </remarks>
@@ -452,33 +451,16 @@ internal static class OutgoingCalls
          const int OverrideRank = int.MaxValue;
          var calls = new List<(OutgoingCall Call, int Rank)>();
          var sites = new HashSet<(ISymbol Callee, Location Location)>(SiteKeyComparer.Instance);
-         var targetsByCall = new Dictionary<(ISymbol Callee, string Receivers), List<ISymbol>>();
-         foreach (var (model, callee, location, foundKind, foundReceivers) in _found)
+         foreach (var (model, callee, location, foundKind) in _found)
          {
             var kind = callee is IMethodSymbol { MethodKind: MethodKind.Conversion } ? OutgoingCallKind.Conversion : foundKind;
-            if (kind is OutgoingCallKind.Explicit or OutgoingCallKind.MethodGroup)
-            {
-               Add(callee, location, kind, through: null, rank: 0);
-               var baseMembers = await _namedCallTargets.FindBaseMembersAsync(callee, location, cancellationToken);
-               for (var index = 0; index < baseMembers.Count; index++)
-                  Add(ToCompilation(baseMembers[index], model.Compilation, solution), location, kind, callee, index + 1);
+            Add(callee, location, kind, through: null, rank: 0);
+            var baseMembers = await _callTargets.FindBaseMembersAsync(callee, location, cancellationToken);
+            for (var index = 0; index < baseMembers.Count; index++)
+               Add(ToCompilation(baseMembers[index], model.Compilation, solution), location, kind, callee, index + 1);
 
-               foreach (var target in await _namedCallTargets.FindOverridesAndImplementationsAsync(callee, location, cancellationToken))
-                  Add(ToCompilation(target, model.Compilation, solution), location, kind, callee, OverrideRank);
-
-               continue;
-            }
-
-            var receivers = foundReceivers
-               ?? ImplicitCalls.GetReceiverTypes(model, await model.SyntaxTree.GetRootAsync(cancellationToken), location.SourceSpan, cancellationToken);
-            // The compiler creates a handler of exactly the type that its parameter names.
-            var exact = kind == OutgoingCallKind.InterpolatedStringHandler;
-            var key = (callee, $"{exact};{string.Join(";", receivers.Select(receiver => receiver.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)))}");
-            if (!targetsByCall.TryGetValue(key, out var found))
-               targetsByCall[key] = found = await ReferenceSearch.FindInsertedCallTargetsAsync(callee, receivers, model.Compilation, solution, cancellationToken, exact);
-
-            foreach (var target in found.Select(target => ToCompilation(target, model.Compilation, solution)))
-               Add(target, location, kind, ReferenceSearch.IsSameMember(target, callee) ? null : callee, rank: 0);
+            foreach (var target in await _callTargets.FindOverridesAndImplementationsAsync(callee, location, cancellationToken))
+               Add(ToCompilation(target, model.Compilation, solution), location, kind, callee, OverrideRank);
          }
 
          return
