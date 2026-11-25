@@ -233,3 +233,9 @@
 - A plan decision resting on a probe ("Roslyn finds the PoolBase case") held only for the probed shape; the implementer found the override-and-reimplement shape Roslyn misses. When a plan removes code because "the library already does it", brief the implementer to list which shapes the removed code covered and check each against the library, not just the probed one.
 - A test that pins one tool to the library it wraps (RoslynCallerParityTests over 107 fixture members) found a `through` bug the targeted tests missed; for "answers like X" phases, build the parity test first in the group, not last.
 - Removing a reachability filter grows answers far more than it costs time (43 -> 786 sites, same latency); measure answer size, not just latency, when a change widens a search.
+
+## dotlens-m1g6 — event accessor callers (2026-11-25)
+- A review orchestrator reported two confident findings from a premature completion notice, before its reviewer ran; the implementer's "cannot reproduce" was right. When an implementer disputes a confidence-100 finding, ask the orchestrator for the reviewer's evidence (probe and output) before dispatching a fresh fixer.
+- `git stash push -- .decaf/auto-deliver` with staged code also records the staged index, so popping it after the commit conflicts. Commit the run state before a review instead of stashing it, or stash only when the index is clean.
+- A "wait for quiet" check must gate the command (loop until pgrep is empty); printing pgrep output first and running anyway overlapped another repo's coverage run.
+- Acceptance filters with a wildcard in the middle (`*AccessorOf*Event*`) match nothing under xUnit v3; write filters with wildcards only at the ends.
