@@ -425,7 +425,7 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
    [Theory]
    [InlineData("InsertedAwaiter")]
    [InlineData("InsertedCriticalAwaiter")]
-   public async Task FindReferencesAndCallers_OnCompletedOfAwaiter_ListOnlyTheAwaitsOfThatAwaiter(string awaiter)
+   public async Task FindReferencesAndCallers_OnCompletedOfAwaiter_FindReferencesListsOnlyTheAwaitsOfThatAwaiter(string awaiter)
    {
       (SymbolLookup Lookup, (string Caller, int Line, int Column)[] Uses) onCompleted = awaiter switch
       {
@@ -447,7 +447,7 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
    /// <see cref="UnsafeOnCompletedThroughInterfaceSites"/>.
    /// </summary>
    [Fact]
-   public async Task FindReferencesAndCallers_UnsafeOnCompletedOfCriticalAwaiter_ListOnlyItsOwnAwait()
+   public async Task FindReferencesAndCallers_UnsafeOnCompletedOfCriticalAwaiter_FindReferencesListsOnlyItsOwnAwait()
    {
       var lookup = AtCompilerInsertedCalls(36, 16);
 
@@ -465,7 +465,7 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
    [InlineData("BoundaryResource")]
    [InlineData("BoundaryEnumerator")]
    [InlineData("BoundaryDerivedEnumerator")]
-   public async Task FindReferencesAndCallers_DisposeOfForeach_ListOnlyTheLoopsThatCanCallIt(string type)
+   public async Task FindReferencesAndCallers_DisposeOfForeach_FindReferencesListsOnlyTheLoopsThatCanCallIt(string type)
    {
       (int Line, int Column, (string Caller, string File, int Line, int Column)[] Loops) dispose = type switch
       {
@@ -498,7 +498,7 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
    /// written call through the interface member, and find_references leaves them out until dotlens-nt9s.
    /// </summary>
    [Fact]
-   public async Task FindReferencesAndCallers_CountOfCollection_ListOnlyItsOwnAccesses()
+   public async Task FindReferencesAndCallers_CountOfCollection_FindReferencesListsOnlyItsOwnAccesses()
    {
       var lookup = new LookupByPosition { FilePath = _fixture.GetPath(CompilerInsertedBoundaries), Line = 45, Column = 15 };
 
@@ -541,7 +541,7 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
    [InlineData("DispatchSpanEnumerator.Dispose")]
    [InlineData("DispatchExtendedSequenceExtensions.GetEnumerator")]
    [InlineData("DispatchBlockSequenceExtensions.GetEnumerator")]
-   public async Task FindReferencesAndCallers_MemberReachedThroughInterfaceOrExtension_ListOnlyTheCallsThatCanRunIt(string member)
+   public async Task FindReferencesAndCallers_MemberReachedThroughInterfaceOrExtension_FindReferencesListsOnlyTheCallsThatCanRunIt(string member)
    {
       (int Line, int Column, (string Caller, string File, int Line, int Column, ReferenceKind Kind)[] Uses) reached = member switch
       {
