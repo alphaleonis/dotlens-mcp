@@ -3971,6 +3971,62 @@ public static class Uses
       Assert.True(differences.Count == 0, string.Join("\n", differences));
    }
 
+   /// <summary>
+   /// The fixture methods also name each delegate type without invoking it, and Func&lt;TResult&gt; comes from metadata.
+   /// </summary>
+   [Fact]
+   public async Task OutgoingCallsAndFindCallers_DelegateInvoke_ListEachOtherInBothDirections()
+   {
+      (string Method, string Callee, int Line, int Column, OutgoingCallKind Kind)[] expected =
+      [
+         ("Raise", "InvokedCallback.Invoke", 15, 44, OutgoingCallKind.Explicit),
+         ("RaiseDirectly", "InvokedCallback.Invoke", 17, 72, OutgoingCallKind.DelegateInvoke),
+         ("Calls", "InvokedCallback.Invoke", 32, 15, OutgoingCallKind.DelegateInvoke),
+         ("Calls", "InvokedCallback.Invoke", 32, 30, OutgoingCallKind.Explicit),
+         ("Calls", "InvokedCallback.Invoke", 32, 50, OutgoingCallKind.Explicit),
+         ("Calls", "System.Func<TResult>.Invoke", 32, 72, OutgoingCallKind.DelegateInvoke),
+         ("Calls", "System.Func<TResult>.Invoke", 32, 82, OutgoingCallKind.Explicit),
+         ("Calls", "System.Func<TResult>.Invoke", 32, 105, OutgoingCallKind.Explicit),
+         ("Field", "InvokedCallback.Invoke", 34, 75, OutgoingCallKind.Explicit),
+         ("Generic", "InvokedFactory<T>.Invoke", 37, 12, OutgoingCallKind.DelegateInvoke),
+         ("Generic", "InvokedFactory<T>.Invoke", 37, 35, OutgoingCallKind.Explicit),
+      ];
+      var solution = _fixture.Workspace.EnsureSolutionLoaded();
+      var compilation = await solution.Projects.First().GetCompilationAsync(CT) ?? throw new InvalidOperationException("The fixture project compiles");
+      var methods = new[] { "InvokedNotifier", "InvokedCallbackUses" }
+         .SelectMany(type => (compilation.GetTypeByMetadataName($"ReferenceSearchTestProject.{type}") ?? throw new InvalidOperationException($"The fixture declares {type}")).GetMembers())
+         .OfType<IMethodSymbol>()
+         .Where(method => method.MethodKind == MethodKind.Ordinary)
+         .ToList();
+      var invokes = new[] { "ReferenceSearchTestProject.InvokedCallback", "ReferenceSearchTestProject.InvokedFactory`1", "System.Func`1" }
+         .Select(type => compilation.GetTypeByMetadataName(type)?.DelegateInvokeMethod ?? throw new InvalidOperationException($"No delegate {type}"))
+         .ToList();
+
+      var listed = new List<(string Method, string Callee, int Line, int Column, OutgoingCallKind Kind, string? Through)>();
+      foreach (var method in methods)
+      {
+         listed.AddRange((await OutgoingCalls.FindAsync(method, solution, CT))
+            .Where(call => call.Callee is IMethodSymbol { MethodKind: MethodKind.DelegateInvoke })
+            .Select(call => (method.Name, DescribeInvoke(call.Callee), Line(call.Location), Column(call.Location), call.Kind, call.Through?.ToDisplayString())));
+      }
+
+      var reported = new List<(string Method, string Callee, int Line, int Column, string? Through)>();
+      foreach (var invoke in invokes)
+      {
+         foreach (var caller in await ReferenceSearch.FindCallersAsync(invoke, solution, CT))
+         {
+            foreach (var method in methods.Where(method => IsDeclaredIn(caller.CallingSymbol, method)))
+               reported.AddRange(caller.Sites.Select(site => (method.Name, DescribeInvoke(invoke), Line(site.Location), Column(site.Location), site.Through?.ToDisplayString())));
+         }
+      }
+
+      Assert.Equivalent(expected.Select(call => (call.Method, call.Callee, call.Line, call.Column, call.Kind, (string?)null)), listed, strict: true);
+      Assert.Equivalent(expected.Select(call => (call.Method, call.Callee, call.Line, call.Column, (string?)null)), reported, strict: true);
+
+      static string DescribeInvoke(ISymbol invoke) =>
+         $"{invoke.ContainingType.OriginalDefinition.ToDisplayString().Replace("ReferenceSearchTestProject.", "")}.{invoke.Name}";
+   }
+
    private const string DispatchFixture = "NamedCallDispatch.cs";
 
    private const string AbstractDispatchFixture = "NamedCallDispatchAbstract.cs";

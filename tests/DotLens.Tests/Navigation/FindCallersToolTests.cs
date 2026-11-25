@@ -1,17 +1,25 @@
 using DotLens.Infrastructure;
 using DotLens.Infrastructure.Results;
 using DotLens.Infrastructure.SymbolLookup;
+using DotLens.Tests.Integration;
 using DotLens.Tools.Navigation;
 using DotLens.Tools.Search;
 using DotLens.Tools.Shared;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Xunit;
 
 namespace DotLens.Tests.Navigation;
 
 [Collection("TestFixtures")]
-public class FindCallersToolTests : TestFixtureTestBase
+public class FindCallersToolTests : TestFixtureTestBase, IClassFixture<ReferenceSearchFixtureWorkspace>
 {
-   public FindCallersToolTests(TestFixturesCollectionFixture fixture) : base(fixture) { }
+   private readonly ReferenceSearchFixtureWorkspace _referenceSearch;
+
+   public FindCallersToolTests(TestFixturesCollectionFixture fixture, ReferenceSearchFixtureWorkspace referenceSearch) : base(fixture)
+   {
+      _referenceSearch = referenceSearch;
+   }
 
    private FindCallersTool _tool = null!;
    private FindSymbolsTool _findSymbols = null!;
@@ -240,6 +248,119 @@ public class FindCallersToolTests : TestFixtureTestBase
          strict: true);
       Assert.Equal(new (string, int, int, string?)[] { ("ThroughCaptionCalls.CaptionOfBase", 53, 78, null) }, sites);
       Assert.Equal(new (string, int, int, string?)[] { ("ThroughCaptionCalls.CaptionOfDerived", 55, 84, null) }, hidingSites);
+   }
+
+   #endregion
+
+   #region Delegate Invoke
+
+   private const string DelegateInvokeFixture = "DelegateInvokeCallers.cs";
+
+   private async Task<List<(string Caller, string File, int Line, int Column, string? Through)>> FindDelegateInvokeCallersAsync(SymbolLookup lookup)
+   {
+      var tool = new FindCallersTool(_referenceSearch.Workspace, new SymbolLookupService(_referenceSearch.Workspace));
+      var result = await tool.FindCallersAsync(lookup, maxResults: 1000, cancellationToken: CT);
+      var callers = result.Data.Callers ?? throw new InvalidOperationException("Compact verbosity lists callers");
+      Assert.Equal("Invoke", result.Data.Symbol.Name);
+      Assert.Equal(callers.Count, result.Data.TotalCallers);
+      return
+      [
+         .. callers.Select(caller => (
+            $"{caller.CallingSymbol?.ContainingType}.{caller.CallingSymbol?.Name}".Replace("ReferenceSearchTestProject.", ""),
+            caller.Location.FilePath,
+            caller.Location.Line,
+            caller.Location.Column,
+            caller.Through is { } through ? $"{through.ContainingType}.{through.Name}" : null)),
+      ];
+   }
+
+   /// <summary>
+   /// The fixture also names the delegate types without invoking them: in local declarations, a cast, a typeof, a generic
+   /// argument, member declarations, a delegate creation and method group conversions.
+   /// </summary>
+   [Theory]
+   [InlineData("InvokedCallback.Invoke")]
+   [InlineData("InvokedFactory<T>.Invoke")]
+   public async Task FindCallers_SourceDelegateInvoke_ListsOnlyTheInvocations(string member)
+   {
+      (string, string, int, int, string?)[] expected = member switch
+      {
+         "InvokedCallback.Invoke" =>
+         [
+            ("InvokedNotifier.Raise", DelegateInvokeFixture, 15, 44, null),
+            ("InvokedNotifier.RaiseDirectly", DelegateInvokeFixture, 17, 72, null),
+            ("InvokedCallbackUses.Calls", DelegateInvokeFixture, 32, 15, null),
+            ("InvokedCallbackUses.Calls", DelegateInvokeFixture, 32, 30, null),
+            ("InvokedCallbackUses.Calls", DelegateInvokeFixture, 32, 50, null),
+            ("InvokedCallbackUses.Field", DelegateInvokeFixture, 34, 75, null),
+         ],
+         "InvokedFactory<T>.Invoke" =>
+         [
+            ("InvokedCallbackUses.Generic", DelegateInvokeFixture, 37, 12, null),
+            ("InvokedCallbackUses.Generic", DelegateInvokeFixture, 37, 35, null),
+         ],
+         _ => throw new InvalidOperationException($"Unexpected member: {member}"),
+      };
+
+      var callers = await FindDelegateInvokeCallersAsync(new LookupByName { Name = member });
+
+      Assert.Equivalent(expected, callers, strict: true);
+   }
+
+   /// <summary>
+   /// Func&lt;TResult&gt;.Invoke comes from metadata and is looked up at an explicit call. The expected sites outside the
+   /// fixture file are the invocations that the compiler binds to it in each file of the project.
+   /// </summary>
+   [Fact]
+   public async Task FindCallers_MetadataDelegateInvoke_ListsOnlyTheInvocations()
+   {
+      var callers = await FindDelegateInvokeCallersAsync(
+         new LookupByPosition { FilePath = _referenceSearch.GetPath(DelegateInvokeFixture), Line = 32, Column = 82 });
+
+      Assert.Equivalent(
+         new (string, string, int, int, string?)[]
+         {
+            ("InvokedCallbackUses.Calls", DelegateInvokeFixture, 32, 72, null),
+            ("InvokedCallbackUses.Calls", DelegateInvokeFixture, 32, 82, null),
+            ("InvokedCallbackUses.Calls", DelegateInvokeFixture, 32, 105, null),
+         },
+         callers.Where(caller => caller.File == DelegateInvokeFixture),
+         strict: true);
+      Assert.All(callers, caller => Assert.Null(caller.Through));
+      var invocations = await FindFuncInvocationsAsync(_referenceSearch.Workspace.EnsureSolutionLoaded());
+      Assert.Contains((DelegateInvokeFixture, 32, 105), invocations);
+      Assert.Equal(invocations.Order(), callers.Select(caller => (caller.File, caller.Line, caller.Column)).Order());
+   }
+
+   /// <summary>
+   /// Returns the invocations of Func&lt;TResult&gt;.Invoke in the solution, each at the name of an explicit Invoke or at
+   /// the open parenthesis of an invocation that leaves the name out.
+   /// </summary>
+   private async Task<List<(string File, int Line, int Column)>> FindFuncInvocationsAsync(Solution solution)
+   {
+      var sites = new HashSet<(string File, int Line, int Column)>();
+      foreach (var document in solution.Projects.SelectMany(project => project.Documents))
+      {
+         var model = await document.GetSemanticModelAsync(CT) ?? throw new InvalidOperationException("The fixture compiles");
+         var root = await model.SyntaxTree.GetRootAsync(CT);
+         foreach (var invocation in root.DescendantNodes().OfType<InvocationExpressionSyntax>())
+         {
+            if (model.GetSymbolInfo(invocation, CT).Symbol is not IMethodSymbol invoked
+               || invoked.OriginalDefinition.GetDocumentationCommentId() != "M:System.Func`1.Invoke")
+               continue;
+
+            var site = invocation.Expression switch
+            {
+               MemberAccessExpressionSyntax access when model.GetSymbolInfo(access, CT).Symbol is IMethodSymbol => access.Name.GetLocation(),
+               MemberBindingExpressionSyntax binding when model.GetSymbolInfo(binding, CT).Symbol is IMethodSymbol => binding.Name.GetLocation(),
+               _ => invocation.ArgumentList.OpenParenToken.GetLocation(),
+            };
+            var start = site.GetLineSpan().StartLinePosition;
+            sites.Add((Path.GetFileName(document.FilePath ?? ""), start.Line + 1, start.Character + 1));
+         }
+      }
+
+      return [.. sites];
    }
 
    #endregion

@@ -3276,6 +3276,8 @@ internal static class ReferenceSearch
    /// <see cref="GetDirectForms"/>. A use that the compiler inserts and that find-references misses counts as a written
    /// call to the member it binds to, see <see cref="FindInsertedCallsInHierarchyAsync"/>. So does the Dispose call of a
    /// using, which find-references can report under another member, see <see cref="IsAtUsingAsync"/>.
+   /// Code that names a type never counts. SymbolFinder.FindCallersAsync cascades from a delegate's Invoke to the delegate
+   /// type and reports such code, see FindCallers_SourceDelegateInvoke_ListsOnlyTheInvocations.
    /// For an accessor, a reference counts only when it gets or sets the value with that accessor, or adds or removes a
    /// handler with it.
    /// A use in a file that several projects compile is listed once, under the calling symbol of the first project
@@ -3309,6 +3311,9 @@ internal static class ReferenceSearch
       var models = new Dictionary<SyntaxTree, SemanticModel>();
       foreach (var callerInfo in callerInfos)
       {
+         if (callerInfo.CalledSymbol is ITypeSymbol)
+            continue;
+
          var isIndexer = GetIndexer(callerInfo.CalledSymbol) is not null;
          var through = GetThrough(symbol, directForms, callerInfo.CalledSymbol);
          var calls = new List<CallSite>();
