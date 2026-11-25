@@ -39,7 +39,11 @@ public class OutgoingCallsMethodGroupTests : IClassFixture<ReferenceSearchFixtur
          ("GroupedUses.Apply", 87, 36, OutgoingCallKind.Explicit),
          ("GroupedUses.Parse", 87, 42, OutgoingCallKind.MethodGroup),
       ],
-      ["GroupedUses.Creation"] = [("GroupedUses.Produce", 89, 56, OutgoingCallKind.MethodGroup)],
+      ["GroupedUses.Creation"] =
+      [
+         ("System.Func<TResult>..ctor", 89, 46, OutgoingCallKind.Explicit),
+         ("GroupedUses.Produce", 89, 56, OutgoingCallKind.MethodGroup),
+      ],
       ["GroupedUses.Cast"] = [("GroupedUses.Produce", 91, 49, OutgoingCallKind.MethodGroup)],
       ["GroupedUses.Subscribe"] =
       [

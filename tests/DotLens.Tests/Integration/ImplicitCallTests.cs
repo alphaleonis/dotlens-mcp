@@ -186,7 +186,7 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
    }
 
    /// <summary>
-   /// ImplicitResource.Dispose implements IDisposable.Dispose, so the loops and usings of
+   /// ImplicitResource.Dispose implements IDisposable.Dispose, so the sites of
    /// <see cref="DisposeThroughInterfaceSites"/> count too.
    /// </summary>
    [Fact]
@@ -448,8 +448,8 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
 
    /// <summary>
    /// Each Dispose implements IDisposable.Dispose, BoundaryResource's too, though no loop's enumerator is a
-   /// BoundaryResource, so every loop and using through IDisposable.Dispose counts. The loop over BoundarySequence
-   /// disposes its BoundaryEnumerator, which BoundaryDerivedEnumerator.Dispose overrides.
+   /// BoundaryResource, so every site of <see cref="DisposeThroughInterfaceSites"/> counts. The loop over
+   /// BoundarySequence disposes its BoundaryEnumerator, which BoundaryDerivedEnumerator.Dispose overrides.
    /// </summary>
    [Theory]
    [InlineData("BoundaryResource")]
@@ -555,9 +555,8 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
    /// <summary>
    /// The loops of generic code dispose an IEnumerator&lt;T&gt; of the method's own T, the IEnumerator&lt;int&gt; of a
    /// collection type parameter or an IEnumerator&lt;T[]&gt;, and the using disposes a value of a type parameter. Each
-   /// Dispose implements IDisposable.Dispose, so every loop and using through it counts, see
-   /// <see cref="DisposeThroughInterfaceSites"/>. MoveNext counts at every loop and spread of the project whose MoveNext
-   /// binds to IEnumerator.MoveNext.
+   /// Dispose implements IDisposable.Dispose, so every site of <see cref="DisposeThroughInterfaceSites"/> counts.
+   /// MoveNext counts at every loop and spread of the project whose MoveNext binds to IEnumerator.MoveNext.
    /// </summary>
    [Theory]
    [InlineData("GenericReceiverEnumerator.Dispose")]

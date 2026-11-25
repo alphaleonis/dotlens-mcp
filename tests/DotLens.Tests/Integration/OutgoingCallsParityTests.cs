@@ -4027,6 +4027,54 @@ public static class Uses
          $"{invoke.ContainingType.OriginalDefinition.ToDisplayString().Replace("ReferenceSearchTestProject.", "")}.{invoke.Name}";
    }
 
+   /// <summary>
+   /// The fixture method also creates the delegate with a target-typed new, and converts a method group and a cast method
+   /// group to it.
+   /// </summary>
+   [Fact]
+   public async Task OutgoingCallsAndFindCallers_DelegateConstructor_ListEachOtherInBothDirections()
+   {
+      (string Method, string Callee, int Line, int Column, OutgoingCallKind Kind)[] expected =
+      [
+         ("Create", "CreatedCallback", 22, 25, OutgoingCallKind.Explicit),
+         ("Create", "CreatedCallback", 24, 24, OutgoingCallKind.Explicit),
+         ("Create", "CreatedCallback", 26, 24, OutgoingCallKind.Explicit),
+         ("Things", "CreatedThing", 34, 23, OutgoingCallKind.Explicit),
+         ("Things", "CreatedThing", 35, 28, OutgoingCallKind.Explicit),
+      ];
+      var solution = _fixture.Workspace.EnsureSolutionLoaded();
+      var compilation = await solution.Projects.First().GetCompilationAsync(CT) ?? throw new InvalidOperationException("The fixture project compiles");
+      var methods = (compilation.GetTypeByMetadataName("ReferenceSearchTestProject.CreatedCallbackUses") ?? throw new InvalidOperationException("The fixture declares CreatedCallbackUses"))
+         .GetMembers()
+         .OfType<IMethodSymbol>()
+         .Where(method => method.MethodKind == MethodKind.Ordinary)
+         .ToList();
+      var constructors = new[] { "CreatedCallback", "CreatedThing" }
+         .Select(type => Assert.Single((compilation.GetTypeByMetadataName($"ReferenceSearchTestProject.{type}") ?? throw new InvalidOperationException($"The fixture declares {type}")).InstanceConstructors))
+         .ToList();
+
+      var listed = new List<(string Method, string Callee, int Line, int Column, OutgoingCallKind Kind, string? Through)>();
+      foreach (var method in methods)
+      {
+         listed.AddRange((await OutgoingCalls.FindAsync(method, solution, CT))
+            .Where(call => call.Callee is IMethodSymbol { MethodKind: MethodKind.Constructor })
+            .Select(call => (method.Name, call.Callee.ContainingType.Name, Line(call.Location), Column(call.Location), call.Kind, call.Through?.ToDisplayString())));
+      }
+
+      var reported = new List<(string Method, string Callee, int Line, int Column, string? Through)>();
+      foreach (var constructor in constructors)
+      {
+         foreach (var caller in await ReferenceSearch.FindCallersAsync(constructor, solution, CT))
+         {
+            foreach (var method in methods.Where(method => IsDeclaredIn(caller.CallingSymbol, method)))
+               reported.AddRange(caller.Sites.Select(site => (method.Name, constructor.ContainingType.Name, Line(site.Location), Column(site.Location), site.Through?.ToDisplayString())));
+         }
+      }
+
+      Assert.Equivalent(expected.Select(call => (call.Method, call.Callee, call.Line, call.Column, call.Kind, (string?)null)), listed, strict: true);
+      Assert.Equivalent(expected.Select(call => (call.Method, call.Callee, call.Line, call.Column, (string?)null)), reported, strict: true);
+   }
+
    private const string DispatchFixture = "NamedCallDispatch.cs";
 
    private const string AbstractDispatchFixture = "NamedCallDispatchAbstract.cs";

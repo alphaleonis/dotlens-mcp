@@ -256,12 +256,12 @@ public class FindCallersToolTests : TestFixtureTestBase, IClassFixture<Reference
 
    private const string DelegateInvokeFixture = "DelegateInvokeCallers.cs";
 
-   private async Task<List<(string Caller, string File, int Line, int Column, string? Through)>> FindDelegateInvokeCallersAsync(SymbolLookup lookup)
+   private async Task<List<(string Caller, string File, int Line, int Column, string? Through)>> FindDelegateCallersAsync(SymbolLookup lookup, string name = "Invoke")
    {
       var tool = new FindCallersTool(_referenceSearch.Workspace, new SymbolLookupService(_referenceSearch.Workspace));
       var result = await tool.FindCallersAsync(lookup, maxResults: 1000, cancellationToken: CT);
       var callers = result.Data.Callers ?? throw new InvalidOperationException("Compact verbosity lists callers");
-      Assert.Equal("Invoke", result.Data.Symbol.Name);
+      Assert.Equal(name, result.Data.Symbol.Name);
       Assert.Equal(callers.Count, result.Data.TotalCallers);
       return
       [
@@ -302,7 +302,7 @@ public class FindCallersToolTests : TestFixtureTestBase, IClassFixture<Reference
          _ => throw new InvalidOperationException($"Unexpected member: {member}"),
       };
 
-      var callers = await FindDelegateInvokeCallersAsync(new LookupByName { Name = member });
+      var callers = await FindDelegateCallersAsync(new LookupByName { Name = member });
 
       Assert.Equivalent(expected, callers, strict: true);
    }
@@ -314,7 +314,7 @@ public class FindCallersToolTests : TestFixtureTestBase, IClassFixture<Reference
    [Fact]
    public async Task FindCallers_MetadataDelegateInvoke_ListsOnlyTheInvocations()
    {
-      var callers = await FindDelegateInvokeCallersAsync(
+      var callers = await FindDelegateCallersAsync(
          new LookupByPosition { FilePath = _referenceSearch.GetPath(DelegateInvokeFixture), Line = 32, Column = 82 });
 
       Assert.Equivalent(
@@ -361,6 +361,39 @@ public class FindCallersToolTests : TestFixtureTestBase, IClassFixture<Reference
       }
 
       return [.. sites];
+   }
+
+   private const string DelegateConstructorFixture = "DelegateConstructorCallers.cs";
+
+   /// <summary>
+   /// Roslyn's caller search reports each use of a delegate's constructor under the delegate type, with the code that
+   /// only names the type. The fixture also converts a method group and a cast method group to the delegate, and creates
+   /// one with a target-typed new, which Roslyn's caller search does not report.
+   /// </summary>
+   [Theory]
+   [InlineData("CreatedCallback")]
+   [InlineData("CreatedThing")]
+   public async Task FindCallers_DelegateConstructor_ListsTheCreationsThatNameTheTypeLikeAClassConstructor(string type)
+   {
+      (string, string, int, int, string?)[] expected = type switch
+      {
+         "CreatedCallback" =>
+         [
+            ("CreatedCallbackUses.Create", DelegateConstructorFixture, 22, 25, null),
+            ("CreatedCallbackUses.Create", DelegateConstructorFixture, 24, 24, null),
+            ("CreatedCallbackUses.Create", DelegateConstructorFixture, 26, 24, null),
+         ],
+         "CreatedThing" =>
+         [
+            ("CreatedCallbackUses.Things", DelegateConstructorFixture, 34, 23, null),
+            ("CreatedCallbackUses.Things", DelegateConstructorFixture, 35, 28, null),
+         ],
+         _ => throw new InvalidOperationException($"Unexpected type: {type}"),
+      };
+
+      var callers = await FindDelegateCallersAsync(new LookupByName { Name = $"{type}..ctor" }, ".ctor");
+
+      Assert.Equivalent(expected, callers, strict: true);
    }
 
    #endregion
