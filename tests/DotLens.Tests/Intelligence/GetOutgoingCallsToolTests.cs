@@ -2,6 +2,9 @@ using DotLens.Infrastructure;
 using DotLens.Infrastructure.SymbolLookup;
 using DotLens.Tools.Intelligence;
 using DotLens.Tools.Shared;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Xunit;
 
 namespace DotLens.Tests.Intelligence;
@@ -163,12 +166,12 @@ public class GetOutgoingCallsToolTests : TestFixtureTestBase
 
    private const string OutgoingThroughFixture = "Calls/OutgoingThrough.cs";
 
-   private async Task<List<(string Callee, string Kinds, string? Through)>> ListCalleesAsync(string method)
+   private async Task<List<(string Callee, string Kinds, string? Through)>> ListCalleesAsync(string method, string fixture = OutgoingThroughFixture)
    {
       var result = await _tool.GetOutgoingCallsAsync(new LookupByName { Name = method, Project = "CoreTestProject" }, ToolResultVerbosity.Full, cancellationToken: CT);
       var callees = result.Data.OutgoingCalls ?? throw new InvalidOperationException("Full verbosity lists the callees");
       Assert.Equal(callees.Count, result.Data.OutgoingCallCount);
-      Assert.All(callees, callee => Assert.Equal(GetCoreTestProjectPath(OutgoingThroughFixture), GetAbsolutePath(callee.Symbol.Location?.FilePath ?? "")));
+      Assert.All(callees, callee => Assert.Equal(GetCoreTestProjectPath(fixture), GetAbsolutePath(callee.Symbol.Location?.FilePath ?? "")));
       return [.. callees.Select(callee => (Describe(callee.Symbol), string.Join(", ", callee.CallKinds), callee.Through is { } through ? Describe(through) : null))];
 
       // Names a member by its type and name, with the fixture's namespace left out.
@@ -260,6 +263,152 @@ public class GetOutgoingCallsToolTests : TestFixtureTestBase
             ("OutboundLouderGreeter.Greet", "MethodGroup", "OutboundLoudGreeter.Greet"),
          ],
          callees);
+   }
+
+   #endregion
+
+   #region Several Calls Into One Hierarchy At One Site
+
+   private const string SharedSiteFixture = "Calls/OutgoingSharedSite.cs";
+
+   /// <summary>
+   /// The outer call binds to the override and the nested call to the member it overrides.
+   /// </summary>
+   [Fact]
+   public async Task GetOutgoingCalls_NestedDeconstructionOfAnOverrideAndItsBaseMember_ListsBothAsDirectCalls()
+   {
+      var callees = await ListCalleesAsync("SharedSiteCalls.SplitLeaf", SharedSiteFixture);
+
+      Assert.Equal(
+         [
+            ("SharedSiteLeaf.Deconstruct", "Deconstruction", null),
+            ("SharedSiteNode.Deconstruct", "Deconstruction", null),
+         ],
+         callees);
+   }
+
+   /// <summary>
+   /// The outer call binds to the base member and the nested call to its override, and a written call follows.
+   /// </summary>
+   [Fact]
+   public async Task GetOutgoingCalls_NestedDeconstructionOfABaseMemberAndItsOverride_RanksBothBeforeALaterCall()
+   {
+      var callees = await ListCalleesAsync("SharedSiteCalls.SplitBranch", SharedSiteFixture);
+
+      Assert.Equal(
+         [
+            ("SharedSiteBranch.Deconstruct", "Deconstruction", null),
+            ("SharedSiteTwig.Deconstruct", "Deconstruction", null),
+            ("SharedSiteMark.Touch", "Explicit", null),
+         ],
+         callees);
+   }
+
+   [Fact]
+   public async Task GetOutgoingCalls_NestedDeconstructionOfOneMemberTwice_ListsItOnceAndItsOverrideThroughIt()
+   {
+      var callees = await ListCalleesAsync("SharedSiteCalls.SplitNode", SharedSiteFixture);
+
+      Assert.Equal(
+         [
+            ("SharedSiteNode.Deconstruct", "Deconstruction", null),
+            ("SharedSiteLeaf.Deconstruct", "Deconstruction", "SharedSiteNode.Deconstruct"),
+         ],
+         callees);
+   }
+
+   [Fact]
+   public async Task GetOutgoingCalls_NestedDeconstructionOfUnrelatedMembers_ListsBothAsDirectCalls()
+   {
+      var callees = await ListCalleesAsync("SharedSiteCalls.SplitPair", SharedSiteFixture);
+
+      Assert.Equal(
+         [
+            ("SharedSiteNode.Deconstruct", "Deconstruction", null),
+            ("SharedSitePair.Deconstruct", "Deconstruction", null),
+            ("SharedSiteLeaf.Deconstruct", "Deconstruction", "SharedSiteNode.Deconstruct"),
+         ],
+         callees);
+   }
+
+   /// <summary>
+   /// The outer call binds to the lowest override and the nested call to the root member, so the middle override
+   /// overrides one bound member and is overridden by the other.
+   /// </summary>
+   [Fact]
+   public async Task GetOutgoingCalls_NestedDeconstructionOfTheLowestAndRootOfAHierarchy_ListsTheMiddleMemberThroughTheRoot()
+   {
+      var callees = await ListCalleesAsync("SharedSiteCalls.SplitTop", SharedSiteFixture);
+
+      Assert.Equal(
+         [
+            ("SharedSiteRoot.Deconstruct", "Deconstruction", null),
+            ("SharedSiteTop.Deconstruct", "Deconstruction", null),
+            ("SharedSiteMiddle.Deconstruct", "Deconstruction", "SharedSiteRoot.Deconstruct"),
+         ],
+         callees);
+   }
+
+   /// <summary>
+   /// The outer call binds to the root member and the nested call to the lowest override, the reverse of SplitTop.
+   /// </summary>
+   [Fact]
+   public async Task GetOutgoingCalls_NestedDeconstructionOfTheRootAndLowestOfAHierarchy_ListsTheMiddleMemberThroughTheRoot()
+   {
+      var callees = await ListCalleesAsync("SharedSiteCalls.SplitBase", SharedSiteFixture);
+
+      Assert.Equal(
+         [
+            ("SharedSiteBase.Deconstruct", "Deconstruction", null),
+            ("SharedSiteLowest.Deconstruct", "Deconstruction", null),
+            ("SharedSiteLower.Deconstruct", "Deconstruction", "SharedSiteBase.Deconstruct"),
+         ],
+         callees);
+   }
+
+   [Fact]
+   public async Task OutgoingCallsAndFindCallers_NestedDeconstructions_ListEachOtherWithTheSameThrough()
+   {
+      var solution = Workspace.EnsureSolutionLoaded();
+      var path = GetCoreTestProjectPath(SharedSiteFixture);
+      var document = solution.Projects
+         .Where(project => project.Name == "CoreTestProject")
+         .SelectMany(project => project.Documents)
+         .Single(document => GetAbsolutePath(document.FilePath ?? "") == path);
+      var model = await document.GetSemanticModelAsync(CT) ?? throw new InvalidOperationException("The fixture has a semantic model");
+      var root = await document.GetSyntaxRootAsync(CT) ?? throw new InvalidOperationException("The fixture has a syntax root");
+      var methods = root.DescendantNodes()
+         .OfType<MethodDeclarationSyntax>()
+         .Select(declaration => model.GetDeclaredSymbol(declaration, CT) ?? throw new InvalidOperationException("Each method declares a symbol"))
+         .ToList();
+      var callers = methods.Where(method => method.ContainingType.Name == "SharedSiteCalls").ToList();
+      var callees = methods.Except(callers, SymbolEqualityComparer.Default).ToList();
+      Assert.Equal(6, callers.Count);
+      Assert.Equal(12, callees.Count);
+
+      var listed = new List<(string Caller, string Callee, int Line, int Column, string? Through)>();
+      foreach (var caller in callers)
+      {
+         foreach (var call in await OutgoingCalls.FindAsync(caller, solution, CT))
+            listed.Add((caller.Name, call.Callee.ToDisplayString(), Line(call.Location), Column(call.Location), call.Through?.ToDisplayString()));
+      }
+
+      var reported = new List<(string Caller, string Callee, int Line, int Column, string? Through)>();
+      foreach (var callee in callees)
+      {
+         foreach (var caller in await ReferenceSearch.FindCallersAsync(callee, solution, CT))
+         {
+            if (caller.CallingSymbol is { ContainingType.Name: "SharedSiteCalls" } callingSymbol)
+               reported.AddRange(caller.Sites.Select(site => (callingSymbol.Name, callee.ToDisplayString(), Line(site.Location), Column(site.Location), site.Through?.ToDisplayString())));
+         }
+      }
+
+      Assert.Equal(16, listed.Count);
+      Assert.Equal(listed.Order().ToList(), reported.Order().ToList());
+
+      static int Line(Location location) => location.GetLineSpan().StartLinePosition.Line + 1;
+
+      static int Column(Location location) => location.GetLineSpan().StartLinePosition.Character + 1;
    }
 
    #endregion

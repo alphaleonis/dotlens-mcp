@@ -445,22 +445,37 @@ internal static class OutgoingCalls
       /// <see cref="ReferenceSearch.CallTargets.FindBaseMembersAsync"/>. A call on an object member is listed under
       /// every override in the solution, so the overrides and implementations come last and a limit cuts them first.
       /// </para>
+      /// <para>
+      /// A site can make several calls into one hierarchy, as a nested deconstruction does. A member that one of them
+      /// binds to is then listed as a direct call. A member that overrides one bound member and is overridden by another
+      /// is listed through the one it overrides, as find_callers lists it, see
+      /// GetOutgoingCallsToolTests.OutgoingCallsAndFindCallers_NestedDeconstructions_ListEachOtherWithTheSameThrough.
+      /// </para>
       /// </remarks>
       public async Task<List<OutgoingCall>> ToSourceOrderedListAsync(CancellationToken cancellationToken)
       {
          const int OverrideRank = int.MaxValue;
          var calls = new List<(OutgoingCall Call, int Rank)>();
          var sites = new HashSet<(ISymbol Callee, Location Location)>(SiteKeyComparer.Instance);
+         var bound = new List<(SemanticModel Model, ISymbol Callee, Location Location, OutgoingCallKind Kind)>();
          foreach (var (model, callee, location, foundKind) in _found)
          {
             var kind = callee is IMethodSymbol { MethodKind: MethodKind.Conversion } ? OutgoingCallKind.Conversion : foundKind;
             Add(callee, location, kind, through: null, rank: 0);
+            bound.Add((model, callee, location, kind));
+         }
+
+         foreach (var (model, callee, location, kind) in bound)
+         {
+            foreach (var target in await _callTargets.FindOverridesAndImplementationsAsync(callee, location, cancellationToken))
+               Add(ToCompilation(target, model.Compilation, solution), location, kind, callee, OverrideRank);
+         }
+
+         foreach (var (model, callee, location, kind) in bound)
+         {
             var baseMembers = await _callTargets.FindBaseMembersAsync(callee, location, cancellationToken);
             for (var index = 0; index < baseMembers.Count; index++)
                Add(ToCompilation(baseMembers[index], model.Compilation, solution), location, kind, callee, index + 1);
-
-            foreach (var target in await _callTargets.FindOverridesAndImplementationsAsync(callee, location, cancellationToken))
-               Add(ToCompilation(target, model.Compilation, solution), location, kind, callee, OverrideRank);
          }
 
          return
