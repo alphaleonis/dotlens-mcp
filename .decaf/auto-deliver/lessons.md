@@ -248,3 +248,7 @@
 ## dotlens-tqra — get_outgoing_calls mirrors find_callers (2026-11-25)
 - Unifying two paths (written and inserted calls) into one rule exposed an order dependence the separate paths hid: first-entry-wins de-duplication let an override entry take a direct call's slot. When merging paths that feed one de-duplicated list, decide the precedence explicitly (direct before override before base) instead of relying on discovery order.
 - A fix-verifier with an explicit baseline commit (the tree before the fix round) is enough for a single Medium fix; the baseline must be stated, since HEAD sits at the group tag during the review.
+
+## dotlens-dswb, dotlens-jmmq — through for usings and delegate Invoke (2026-11-25)
+- A skip rule phrased as "X never counts" (a type is never called) needs a search over every kind of target that Roslyn reports X for, not only the one in the bug: the delegate's constructor reports its creations under the type too, and the review caught the drop. Brief "run the rule over every searched-member kind in the fixtures, before and after" for any new skip.
+- Choosing a binding rule for inserted calls (static type vs the compiler's interface call) trades answer size against re-implementation callers; record the trade as a decision and link it to any earlier question of the same shape rather than filing a second one.

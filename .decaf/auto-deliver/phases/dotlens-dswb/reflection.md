@@ -1,5 +1,20 @@
 # dotlens-dswb (with dotlens-jmmq) — through for usings and delegate Invoke
 
+## Acceptance results
+
+- dotlens-dswb [run] RoslynCallerParityTests, OutgoingCallsParityTests (both directions, no listed exceptions), GetOutgoingCallsToolTests, `just check` — passed: full suite 3550 total, 0 failed on bb54ff9; `dotnet format --verify-no-changes` exit 0.
+- dotlens-jmmq [run] FindCallersToolTests (delegate Invoke lists only invocations, no type as `through`), `just check` — passed in the same run.
+
+## Execution
+
+- One group (dswb, jmmq): an implementer for dswb, a fresh one for jmmq (the first passed 420k tokens), one conductor full suite, one `bugs` review — APPROVED with one Medium (jmmq's type skip dropped `new D(M)` from a delegate constructor's callers, a v1.1.0 caller) and one Low (test comments). Both fixed (bb54ff9), the Medium test-first; a fix-verifier confirmed both with no breakage.
+
+## Follow-ups filed
+
+- dotlens-dvjb (draft, under bomn after jmmq): analyze_method on a delegate's Invoke may count references to the delegate type as callers — unverified, reproduce first.
+- dotlens-nlxu (draft, under nh23): target-typed `new(M)` of a delegate is not listed under its constructor (a new inserted-call kind, out of plan scope; not a v1.1.0 regression).
+- The re-implementation drop (CompilerInsertedDispatch 201) is folded into phase 1's sibling-search decision in `phases/dotlens-9atc/reflection.md`.
+
 ## Open questions
 
 ### Which member a using on a class or struct counts as calling
