@@ -169,14 +169,15 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
    }
 
    /// <summary>
-   /// Find-references lists the implicit calls of the searched method's own hierarchy, as find-callers does, so a
-   /// sibling override's pattern and deconstruction assignment do not count. See ReferenceSearch.DispatchFilter.
+   /// Find-references cascades from CallDerived.Deconstruct through CallBase.Deconstruct to the sibling override, so it
+   /// lists the sibling's deconstruction assignment, which Roslyn's reference search reports. It leaves out the
+   /// sibling's positional pattern, an inserted call, until dotlens-nt9s.
    /// </summary>
    [Theory]
    [InlineData("ICallSource", new[] { "ViaInterface", "ViaImplementation" })]
    [InlineData("CallSource", new[] { "ViaInterface", "ViaImplementation" })]
    [InlineData("CallBase", new[] { "ViaBase", "ViaDerived", "ViaSibling", "ViaSiblingAssignment" })]
-   [InlineData("CallDerived", new[] { "ViaBase", "ViaDerived" })]
+   [InlineData("CallDerived", new[] { "ViaBase", "ViaDerived", "ViaSiblingAssignment" })]
    public async Task FindReferences_DeconstructInHierarchy_ReportsThePatternsOfTheHierarchyAsCall(string type, string[] users)
    {
       await AssertReferencesAsync(
@@ -586,7 +587,9 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
    /// collection type parameter. The using disposes a value of a type parameter whose constraint GenericReceiverResource
    /// meets and the enumerator does not. The loop over an IEnumerable&lt;T[]&gt; disposes an IEnumerator&lt;T[]&gt;, which an
    /// IEnumerator&lt;int[]&gt; can be, as it can be the covariant IEnumerator&lt;object&gt; of
-   /// CompilerInsertedDispatch.cs. Find-references reports MoveNext and the using itself.
+   /// CompilerInsertedDispatch.cs. Find-references reports the using itself, and MoveNext at every loop of the project
+   /// whose MoveNext binds to IEnumerator.MoveNext. find_references lists the Dispose of a loop, an inserted call, only
+   /// where its receiver can run the searched member until dotlens-nt9s.
    /// </summary>
    [Theory]
    [InlineData("GenericReceiverEnumerator.Dispose")]
@@ -597,11 +600,30 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
    {
       (int Line, int Column, (string File, int Line, int Column)[] Uses) called = member switch
       {
-         "GenericReceiverEnumerator.Dispose" or "GenericReceiverEnumerator.MoveNext" =>
+         "GenericReceiverEnumerator.Dispose" =>
+         (19, 16, [(CompilerInsertedGenericReceivers, 40, 7), (CompilerInsertedGenericReceivers, 49, 7), (CompilerInsertedBoundaries, 61, 7)]),
+         "GenericReceiverEnumerator.MoveNext" =>
          (
-            member.EndsWith("Dispose", StringComparison.Ordinal) ? 19 : 13,
+            13,
             16,
-            [(CompilerInsertedGenericReceivers, 40, 7), (CompilerInsertedGenericReceivers, 49, 7), (CompilerInsertedBoundaries, 61, 7)]
+            [
+               (CompilerInsertedBoundaries, 61, 7),
+               (CompilerInsertedCalls, 301, 7),
+               (CompilerInsertedDispatch, 199, 7),
+               (CompilerInsertedGenericReceivers, 40, 7),
+               (CompilerInsertedGenericReceivers, 49, 7),
+               (CompilerInsertedGenericReceivers, 85, 7),
+               (CompilerInsertedSpreadInitializers, 37, 60),
+               (CompilerInsertedSpreadInitializers, 39, 90),
+               (CompilerInsertedSpreadInitializers, 41, 61),
+               (CompilerInsertedTuples, 89, 7),
+               (CompilerInsertedTuples, 93, 7),
+               (OutgoingCallsParity, 537, 7),
+               (OutgoingCallsParity, 544, 7),
+               (OutgoingCallsParity, 551, 7),
+               (OutgoingCallsParity, 878, 7),
+               (OutgoingCallsParity, 885, 7),
+            ]
          ),
          "ArrayReceiverEnumerator.Dispose" =>
          (

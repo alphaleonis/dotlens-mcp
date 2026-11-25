@@ -288,4 +288,72 @@ public class FindReferencesToolTests : TestFixtureTestBase
          strict: true);
       Assert.Equal(1, data.TotalReferences);
    }
+
+   private const string WrittenReferences = "CoreTestProject/References/WrittenReferences.cs";
+
+   /// <summary>
+   /// WrIntPair implements only IWrPair&lt;int&gt;. The deconstruction of an IWrPair&lt;string&gt; binds to
+   /// IWrPair&lt;T&gt;.Deconstruct, which WrIntPair.Deconstruct implements, though no IWrPair&lt;string&gt; can be a
+   /// WrIntPair.
+   /// </summary>
+   [Fact]
+   public async Task FindReferences_ImplementationOfOneConstructionOfAGenericInterface_ListsTheUsesOfEveryConstruction()
+   {
+      await AssertReferenceSitesAsync("WrIntPair.Deconstruct", [(WrittenReferences, 56, 7), (WrittenReferences, 57, 7), (WrittenReferences, 58, 12)]);
+   }
+
+   /// <summary>
+   /// WrMutedBell.Ring hides WrBell.Ring with <c>new virtual</c>, and nothing overrides either.
+   /// </summary>
+   [Theory]
+   [InlineData("WrBell.Ring", 64, 12)]
+   [InlineData("WrMutedBell.Ring", 65, 13)]
+   public async Task FindReferences_MemberRelatedOnlyByHiding_ListsNoUseOfTheOtherMember(string member, int line, int column)
+   {
+      await AssertReferenceSitesAsync(member, [(WrittenReferences, line, column)]);
+   }
+
+   /// <summary>
+   /// WrLabel's ToString, WrNote's generated ToString and WrTag.ToString each override object.ToString. Of the
+   /// project's ToString calls, only m.ToString() in MethodKinds.cs binds to object.ToString itself.
+   /// </summary>
+   [Fact]
+   public async Task FindReferences_RecordToStringOverride_ListsNoCallOfAnotherToStringOverride()
+   {
+      await AssertReferenceSitesAsync("WrLabel.ToString", [("CoreTestProject/Types/MethodKinds.cs", 31, 16), (WrittenReferences, 68, 80)]);
+   }
+
+   /// <summary>
+   /// WrPool maps IDisposable.Dispose to the Dispose it inherits from WrPoolBase, so WrPoolBase.Dispose implements
+   /// IDisposable.Dispose. WrHandle.Dispose implements it too. The using of a WrHandle binds to WrHandle.Dispose, which
+   /// links to WrPoolBase.Dispose only through IDisposable.Dispose. Only the sites in the fixture are compared, as other
+   /// fixtures of the project also use IDisposable.Dispose.
+   /// </summary>
+   [Theory]
+   [InlineData("WrPoolBase.Dispose", new[] { 72, 16, 73, 7, 75, 29 })]
+   [InlineData("WrHandle.Dispose", new[] { 73, 7, 74, 7, 75, 29 })]
+   public async Task FindReferences_DisposeThatImplementsIDisposable_ListsTheUsingOfAnIDisposable(string member, int[] sites)
+   {
+      var result = await _tool.FindReferencesAsync(new LookupByName { Name = member }, maxResults: 1000, cancellationToken: CT);
+
+      var data = GetTypedData<FindReferencesResponse>(result);
+      var references = data.References ?? throw new InvalidOperationException("Compact verbosity lists references");
+      Assert.Equal(references.Count, data.TotalReferences);
+      Assert.Equivalent(
+         sites.Chunk(2).Select(site => (site[0], site[1])),
+         references.Where(r => r.FilePath == WrittenReferences).Select(r => (r.Line, r.Column)),
+         strict: true);
+   }
+
+   private async Task AssertReferenceSitesAsync(string member, (string File, int Line, int Column)[] expected)
+   {
+      var result = await _tool.FindReferencesAsync(new LookupByName { Name = member }, cancellationToken: CT);
+
+      var data = GetTypedData<FindReferencesResponse>(result);
+      Assert.Equivalent(
+         expected,
+         (data.References ?? throw new InvalidOperationException("Compact verbosity lists references")).Select(r => (r.FilePath, r.Line, r.Column)),
+         strict: true);
+      Assert.Equal(expected.Length, data.TotalReferences);
+   }
 }

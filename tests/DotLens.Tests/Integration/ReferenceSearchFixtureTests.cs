@@ -470,6 +470,53 @@ public class ReferenceSearchFixtureTests : IClassFixture<ReferenceSearchFixtureW
    }
 
    /// <summary>
+   /// The sites of <see cref="EventAccessorSites"/> that a rename of each accessor's event changes, each as the file,
+   /// line and column. They hold the <c>base.Struck</c> uses in TempleGongSource's accessors, which find_callers lists
+   /// only under GongSource's.
+   /// </summary>
+   private static (string File, int Line, int Column)[] GetEventAccessorReferenceSites(string accessor) =>
+   [
+      .. EventAccessorSites[accessor].Select(site => (site.File, site.Line, site.Column)),
+      .. accessor switch
+      {
+         "TempleGongSource.add_Struck" => [(EventAccessorUses, 20, 19)],
+         "TempleGongSource.remove_Struck" => [(EventAccessorUses, 21, 22)],
+         _ => Array.Empty<(string, int, int)>(),
+      },
+   ];
+
+   [Theory]
+   [MemberData(nameof(EventAccessors))]
+   public async Task FindReferences_AccessorOfAnEventInAHierarchy_ListsTheUsesThatRunIt(string accessor)
+   {
+      var tool = new FindReferencesTool(_fixture.Workspace, new SymbolLookupService(_fixture.Workspace));
+
+      var result = await tool.FindReferencesAsync(new LookupByName { Name = accessor }, cancellationToken: CT);
+
+      var expected = GetEventAccessorReferenceSites(accessor);
+      Assert.Equivalent(
+         expected.Select(site => (site.File, site.Line, site.Column, ReferenceKind.Write)),
+         (result.Data.References ?? throw new InvalidOperationException("Compact verbosity lists references")).Select(r => (r.FilePath, r.Line, r.Column, r.Kind)),
+         strict: true);
+      Assert.Equal(expected.Length, result.Data.TotalReferences);
+   }
+
+   [Theory]
+   [MemberData(nameof(EventAccessors))]
+   public async Task AnalyzeChangeImpact_AccessorOfAnEventInAHierarchy_ReportsTheUsesThatRunIt(string accessor)
+   {
+      var result = await new AnalyzeChangeImpactTool(_fixture.Workspace, new SymbolLookupService(_fixture.Workspace))
+         .AnalyzeChangeImpactAsync(new LookupByName { Name = accessor }, ChangeType.Rename, "Renamed", cancellationToken: CT);
+
+      var expected = GetEventAccessorReferenceSites(accessor);
+      Assert.Equivalent(
+         expected.Select(site => (site.File, site.Line, site.Column, false)),
+         (result.Data.ImpactedLocations ?? throw new InvalidOperationException("Compact verbosity lists locations")).Select(l => (l.FilePath, l.Line, l.Column, l.IsDefinition)),
+         strict: true);
+      Assert.Equal(expected.Length, result.Data.ReferenceCount);
+   }
+
+   /// <summary>
    /// The sites in SiblingThroughMetadataCalls.cs that a rename of each member changes, each as line and column. A call
    /// of a member that links to the searched member only through a member from metadata is absent, as tag.ToString()
    /// links through object.ToString and lease.Dispose() through IDisposable.Dispose. The call of object.ToString itself

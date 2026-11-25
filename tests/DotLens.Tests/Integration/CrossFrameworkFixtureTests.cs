@@ -191,16 +191,18 @@ public class CrossFrameworkFixtureTests : IClassFixture<CrossFrameworkFixtureWor
    /// <summary>
    /// Each use reaches the member across target frameworks: a using, foreach or call through object in the project of
    /// the other framework, or the member's own explicit interface implementation. HashAny also binds to object's
-   /// GetHashCode through netstandard, and is listed once.
+   /// GetHashCode through netstandard, and is listed once. A loop over IEnumerable&lt;string&gt; and one over
+   /// IEnumerable&lt;int&gt; bind to the same IEnumerable&lt;T&gt; and IEnumerator&lt;T&gt; members, so each counts for an
+   /// implementation of either construction.
    /// </summary>
    [Theory]
    [InlineData("CrossFrameworkLibrary", "CrossFrameworkLibrary.ReflectedResource", "Dispose", new[] { "CrossInterfaceUses.cs:7:7" })]
    [InlineData("CrossFrameworkLibrary", "CrossFrameworkLibrary.ReflectedExplicitResource", "System.IDisposable.Dispose", new[] { "CrossInterfaceUses.cs:7:7" })]
    [InlineData("CrossFrameworkLibrary", "CrossFrameworkLibrary.ReflectedAsyncResource", "DisposeAsync", new[] { "CrossInterfaceUses.cs:14:7" })]
    [InlineData("CrossFrameworkLibrary", "CrossFrameworkLibrary.ReflectedCursor", "Dispose", new[] { "CrossInterfaceUses.cs:21:7", "CrossInterfaceUses.cs:7:7" })]
-   [InlineData("CrossFrameworkLibrary", "CrossFrameworkLibrary.ReflectedCursor", "Current", new[] { "CrossInterfaceUses.cs:21:7", "ReflectedInterfaces.cs:47:34" })]
-   [InlineData("CrossFrameworkLibrary", "CrossFrameworkLibrary.ReflectedSequence", "GetEnumerator", new[] { "CrossInterfaceUses.cs:21:7", "ReflectedInterfaces.cs:38:47" })]
-   [InlineData("CrossFrameworkTestProject", "CrossFrameworkTestProject.LocalWords", "GetEnumerator", new[] { "LibraryInterfaceCalls.cs:9:7", "LocalWords.cs:10:47" })]
+   [InlineData("CrossFrameworkLibrary", "CrossFrameworkLibrary.ReflectedCursor", "Current", new[] { "CrossInterfaceUses.cs:21:7", "LibraryInterfaceCalls.cs:9:7", "ReflectedInterfaces.cs:47:34" })]
+   [InlineData("CrossFrameworkLibrary", "CrossFrameworkLibrary.ReflectedSequence", "GetEnumerator", new[] { "CrossInterfaceUses.cs:21:7", "LibraryInterfaceCalls.cs:9:7", "ReflectedInterfaces.cs:38:47" })]
+   [InlineData("CrossFrameworkTestProject", "CrossFrameworkTestProject.LocalWords", "GetEnumerator", new[] { "CrossInterfaceUses.cs:21:7", "LibraryInterfaceCalls.cs:9:7", "LocalWords.cs:10:47" })]
    [InlineData("CrossFrameworkTestProject", "CrossFrameworkTestProject.LocalNote", "GetHashCode", new[] { "LibraryCalls.cs:5:53" })]
    public async Task FindReferences_ImplementationUsedAcrossTargetFrameworks_ListsEachUseOnce(string projectName, string typeName, string memberName, string[] expected)
    {
@@ -288,6 +290,34 @@ public class CrossFrameworkFixtureTests : IClassFixture<CrossFrameworkFixtureWor
          callers.Select(call => (call.CallingSymbol?.Name, Path.GetFileName(call.Location.FilePath), call.Location.Line, call.Location.Column, call.Through?.FullyQualifiedName)),
          strict: true);
       Assert.Equal(2, result.Data.TotalCallers);
+   }
+
+   /// <summary>
+   /// The uses of <see cref="FindReferences_OverrideOfAPlatformVirtualEvent_ListsTheUsesOfTheBaseEventInBothTargetFrameworks"/>
+   /// that run each accessor, through find_references and analyze_change_impact.
+   /// </summary>
+   [Theory]
+   [InlineData("LocalCollection.add_CollectionChanged", 8, 20, 116)]
+   [InlineData("LocalCollection.remove_CollectionChanged", 10, 22, 118)]
+   public async Task ReferenceTools_AccessorOfAnOverrideOfAPlatformVirtualEvent_ListTheUsesOfTheBaseEventThatRunIt(
+      string accessor, int libraryLine, int projectLine, int column)
+   {
+      var lookup = new LookupByName { Name = accessor };
+      var references = await new FindReferencesTool(_fixture.Workspace, new SymbolLookupService(_fixture.Workspace)).FindReferencesAsync(lookup, cancellationToken: CT);
+      var impact = await new AnalyzeChangeImpactTool(_fixture.Workspace, new SymbolLookupService(_fixture.Workspace))
+         .AnalyzeChangeImpactAsync(lookup, ChangeType.Rename, "Renamed", cancellationToken: CT);
+
+      var expected = new[] { ("LibraryCollectionUses.cs", libraryLine, column), ("LocalCollection.cs", projectLine, column) };
+      Assert.Equivalent(
+         expected,
+         (references.Data.References ?? throw new InvalidOperationException("Compact verbosity lists references")).Select(r => (Path.GetFileName(r.FilePath), r.Line, r.Column)),
+         strict: true);
+      Assert.Equal(2, references.Data.TotalReferences);
+      Assert.Equivalent(
+         expected,
+         (impact.Data.ImpactedLocations ?? throw new InvalidOperationException("Compact verbosity lists locations")).Select(l => (Path.GetFileName(l.FilePath), l.Line, l.Column)),
+         strict: true);
+      Assert.Equal(2, impact.Data.ReferenceCount);
    }
 
    /// <summary>

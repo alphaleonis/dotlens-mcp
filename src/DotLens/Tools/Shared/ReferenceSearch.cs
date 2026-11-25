@@ -67,23 +67,39 @@ internal static class ReferenceSearch
    /// Returns the references in source to <paramref name="symbol"/> and to the symbols that find-references cascades to.
    /// </summary>
    /// <remarks>
+   /// Each reference that <see cref="SymbolFinder"/> reports counts, except those that <see cref="UseScope.References"/>
+   /// leaves out.
+   /// <para>
+   /// For an event's add or remove accessor, the references are the uses of the event that run the accessor, see
+   /// <see cref="RunsEventAccessor"/>, as <see cref="SymbolFinder"/> reports no use of the accessor itself.
+   /// </para>
+   /// <para>
    /// A use in a file that several projects compile is listed once for each symbol that it refers to, with the
    /// document and definition of the first project that reports it.
+   /// </para>
    /// </remarks>
    public static Task<IReadOnlyList<SourceReference>> FindReferencesAsync(
-      ISymbol symbol, Solution solution, CancellationToken cancellationToken) =>
-      FindReferencesAsync(new DispatchFilter(symbol, solution, DispatchRule.Implicit, UseScope.References), solution, cancellationToken);
+      ISymbol symbol, Solution solution, CancellationToken cancellationToken)
+   {
+      var eventAccessor = GetEventAccessor(symbol);
+      var filter = new DispatchFilter(eventAccessor?.AssociatedSymbol ?? symbol, solution, DispatchRule.Implicit, UseScope.References);
+      return FindReferencesAsync(filter, eventAccessor, solution, cancellationToken);
+   }
 
    /// <summary>
-   /// Returns the references of <see cref="FindReferencesAsync(ISymbol, Solution, CancellationToken)"/>, filtered by
-   /// <see cref="DispatchRule.All"/>.
+   /// Returns the references of <see cref="FindReferencesAsync(ISymbol, Solution, CancellationToken)"/> without the
+   /// event accessor rule, filtered by <see cref="DispatchRule.All"/>.
    /// </summary>
    public static Task<IReadOnlyList<SourceReference>> FindDispatchedReferencesAsync(
       ISymbol symbol, Solution solution, CancellationToken cancellationToken) =>
-      FindReferencesAsync(new DispatchFilter(symbol, solution, DispatchRule.All, UseScope.Calls), solution, cancellationToken);
+      FindReferencesAsync(new DispatchFilter(symbol, solution, DispatchRule.All, UseScope.Calls), eventAccessor: null, solution, cancellationToken);
 
+   /// <summary>
+   /// Returns the references to the filter's symbol. The filter decides which uses reach the symbol only for
+   /// <see cref="UseScope.Calls"/>, and a non-null <paramref name="eventAccessor"/> keeps only the uses that run it.
+   /// </summary>
    private static async Task<IReadOnlyList<SourceReference>> FindReferencesAsync(
-      DispatchFilter filter, Solution solution, CancellationToken cancellationToken)
+      DispatchFilter filter, IMethodSymbol? eventAccessor, Solution solution, CancellationToken cancellationToken)
    {
       var referencedSymbols = new List<ReferencedSymbol>();
       foreach (var searched in WithExtensionBlockMember(filter.Symbol))
@@ -118,7 +134,8 @@ internal static class ReferenceSearch
          {
             if (!location.Location.IsInSource
                || (indexer is not null && await IsAtBindingAsync(location.Location, cancellationToken))
-               || !await filter.ReachesAsync(referenced.Definition, location, cancellationToken))
+               || (eventAccessor is not null && !await RunsEventAccessorAsync(location.Document, location.Location, eventAccessor, cancellationToken))
+               || (filter.Scope == UseScope.Calls && !await filter.ReachesAsync(referenced.Definition, location, cancellationToken)))
                continue;
 
             references.Add(new SourceReference(referenced.Definition, location.Document, location.Location, location.IsImplicit));
@@ -138,7 +155,8 @@ internal static class ReferenceSearch
       foreach (var binding in await FindIndexerBindingsAsync(solution, indexers, cancellationToken))
       {
          var definition = indexers.FirstOrDefault(indexer => binding.Indexers.Any(bound => IsSameSymbol(bound, indexer)));
-         if (definition is not null && await filter.ReachesExplicitlyAsync(definition, binding.Document, binding.Location, cancellationToken))
+         if (definition is not null
+            && (filter.Scope == UseScope.References || await filter.ReachesExplicitlyAsync(definition, binding.Document, binding.Location, cancellationToken)))
             references.Add(new SourceReference(definition, binding.Document, binding.Location, IsImplicit: false));
       }
 
@@ -1044,8 +1062,8 @@ internal static class ReferenceSearch
    /// searched member's type or of a class derived from it, or for an interface member, of a type that implements the
    /// interface. Other implementations do not count, so a foreach over a framework collection is no call to a user's
    /// Dispose. Explicit uses outside the rule stay as find-references cascades them, except those through base and
-   /// those of a hiding member for <see cref="UseScope.Calls"/>, and those that <see cref="UseScope.References"/> leaves
-   /// out.
+   /// those of a hiding member, see <see cref="CallRules"/>. A search for <see cref="UseScope.References"/> runs no
+   /// filter on the uses that find-references reports.
    /// </remarks>
    private sealed class DispatchFilter(ISymbol symbol, Solution solution, DispatchRule rule, UseScope scope)
    {
@@ -1129,9 +1147,8 @@ internal static class ReferenceSearch
       /// <param name="cancellationToken">The token to cancel the check.</param>
       /// <remarks>
       /// Only a use of an instance member is decided, as dispatch picks the member that a call runs by the instance. The
-      /// rules of <see cref="CallRules"/> apply to <see cref="UseScope.Calls"/> only, as a rename changes the uses through
-      /// base, and a rename through the interface member that a hiding member implements changes the hiding member's uses
-      /// too. A use with no call or member access, such as a cref, has no receiver.
+      /// rules of <see cref="CallRules"/> apply to <see cref="UseScope.Calls"/> only. A use with no call or member
+      /// access, such as a cref, has no receiver.
       /// Under <see cref="DispatchRule.Implicit"/>, the receiver decides only when every type that runs the searched
       /// member is a ref struct, see <see cref="CanHoldRefStruct"/>. A use of a property counts against the property of
       /// a searched set or init accessor, as find-references cascades from the accessor to the property.
@@ -3212,9 +3229,7 @@ internal static class ReferenceSearch
    {
       // SymbolFinder.FindCallersAsync lists no use of an event accessor, see RoslynCallerParityTests. So the search runs
       // on the event and keeps the uses that run the accessor.
-      var eventAccessor = symbol is IMethodSymbol { MethodKind: MethodKind.EventAdd or MethodKind.EventRemove, AssociatedSymbol: IEventSymbol } eventMethod
-         ? eventMethod
-         : null;
+      var eventAccessor = GetEventAccessor(symbol);
       var searchedMember = eventAccessor?.AssociatedSymbol ?? symbol;
 
       var callerInfos = new List<SymbolCallerInfo>();
@@ -3368,9 +3383,14 @@ internal static class ReferenceSearch
    }
 
    /// <summary>
-   /// Returns whether the event use at <paramref name="location"/> runs an accessor of the kind of
-   /// <paramref name="accessor"/>: the add accessor as the target of <c>+=</c>, or the remove accessor as the target of
-   /// <c>-=</c>.
+   /// Returns the searched add or remove accessor of an event, or null for any other symbol.
+   /// </summary>
+   private static IMethodSymbol? GetEventAccessor(ISymbol symbol) =>
+      symbol is IMethodSymbol { MethodKind: MethodKind.EventAdd or MethodKind.EventRemove, AssociatedSymbol: IEventSymbol } accessor ? accessor : null;
+
+   /// <summary>
+   /// Returns whether the event use at <paramref name="location"/>, in the member <paramref name="callingSymbol"/>, runs
+   /// an accessor of the kind of <paramref name="accessor"/>, see <see cref="RunsEventAccessor"/>.
    /// </summary>
    /// <param name="solution">The solution that holds the use.</param>
    /// <param name="callingSymbol">The member that holds the use, whose project compiles it.</param>
@@ -3399,7 +3419,32 @@ internal static class ReferenceSearch
          models[tree] = model = compilation.GetSemanticModel(tree);
       }
 
-      var token = (await tree.GetRootAsync(cancellationToken)).FindToken(location.SourceSpan.Start);
+      return RunsEventAccessor(model, await tree.GetRootAsync(cancellationToken), location, accessor, cancellationToken);
+   }
+
+   /// <summary>
+   /// Returns whether the event use at <paramref name="location"/> in <paramref name="document"/> runs an accessor of
+   /// the kind of <paramref name="accessor"/>, see <see cref="RunsEventAccessor"/>.
+   /// </summary>
+   private static async Task<bool> RunsEventAccessorAsync(
+      Document document, Location location, IMethodSymbol accessor, CancellationToken cancellationToken) =>
+      await document.GetSemanticModelAsync(cancellationToken) is { } model
+      && RunsEventAccessor(model, await model.SyntaxTree.GetRootAsync(cancellationToken), location, accessor, cancellationToken);
+
+   /// <summary>
+   /// Returns whether the event use at <paramref name="location"/> runs an accessor of the kind of
+   /// <paramref name="accessor"/>: the add accessor as the target of <c>+=</c>, or the remove accessor as the target of
+   /// <c>-=</c>.
+   /// </summary>
+   /// <param name="model">The semantic model of the tree that holds the use.</param>
+   /// <param name="root">The root of that tree.</param>
+   /// <param name="location">The name of the event at the use, where find-references reports it.</param>
+   /// <param name="accessor">The searched add or remove accessor.</param>
+   /// <param name="cancellationToken">The token to cancel the check.</param>
+   private static bool RunsEventAccessor(
+      SemanticModel model, SyntaxNode root, Location location, IMethodSymbol accessor, CancellationToken cancellationToken)
+   {
+      var token = root.FindToken(location.SourceSpan.Start);
       var access = token.Parent switch
       {
          { Parent: MemberAccessExpressionSyntax member } name when member.Name == name => member,

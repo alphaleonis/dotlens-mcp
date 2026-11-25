@@ -1229,7 +1229,10 @@ public static class Uses
             UnderEveryImplementation(["R1", "R2"], ["Struct", "Unmanaged", "StructLoop", "UnmanagedLoop"]),
             callers,
             strict: true);
-         Assert.Equivalent(new[] { ("R1", 13, true), ("R1", 14, true), ("R1", 15, true), ("R1", 16, true) }, references, strict: true);
+         Assert.Equivalent(
+            new[] { ("R1", 13, true), ("R1", 14, true), ("R1", 15, true), ("R1", 16, true), ("R2", 13, true), ("R2", 14, true) },
+            references,
+            strict: true);
       }
       finally
       {
@@ -1282,7 +1285,7 @@ public static class Uses
          };
          Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (method.Method, $"{type}.Dispose()", method.Line))), listed, strict: true);
          Assert.Equivalent(UnderEveryImplementation(["RI", "RN"], methods), callers, strict: true);
-         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (type, method.Line, true))), references, strict: true);
+         Assert.Equivalent(new[] { "RI", "RN" }.SelectMany(type => reached.Select(method => (type, method.Line, true))), references, strict: true);
       }
       finally
       {
@@ -1475,7 +1478,11 @@ public static class Uses
             UnderEveryImplementation(["BaseNew", "DerivedNoCtor", "BaseNoCtor", "DerivedNoCtor2", "CompBase", "CompDerived", "S", "SSelf", "SOther", "SComp", "R", "RD", "RS", "EqBase", "EqDerived"], methods),
             callers,
             strict: true);
-         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (type, method.Line, true))), references, strict: true);
+         Assert.Equivalent(
+            reached.SelectMany(method => method.Types.Select(type => (type, method.Line, true)))
+               .Union(WithEveryType(["BaseNew", "DerivedNoCtor", "BaseNoCtor", "DerivedNoCtor2", "CompBase", "CompDerived", "S", "SSelf", "SOther", "SComp", "R", "RD", "RS", "EqBase", "EqDerived"], [28, 29])),
+            references,
+            strict: true);
       }
       finally
       {
@@ -1957,7 +1964,13 @@ public static class Uses
                methods),
             callers,
             strict: true);
-         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => ($"{type}`1", method.Line, true))), references, strict: true);
+         Assert.Equivalent(
+            reached.SelectMany(method => method.Types.Select(type => ($"{type}`1", method.Line, true)))
+               .Union(WithEveryType(
+                  ["NestedImpl`1", "ListImpl`1", "ArrayImpl`1", "DeepImpl`1", "VarImpl`1", "PairNested`1", "PairSelf`1", "PairArray`1", "PairWrong`1"],
+                  [.. Enumerable.Range(22, 12)])),
+            references,
+            strict: true);
       }
       finally
       {
@@ -2149,7 +2162,11 @@ public static class ArrayUses
                reached.Select(method => method.Method)),
             callers,
             strict: true);
-         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (type == "G" ? "G`1" : type, method.Line, true))), references, strict: true);
+         Assert.Equivalent(
+            reached.SelectMany(method => method.Types.Select(type => (type == "G" ? "G`1" : type, method.Line, true)))
+               .Union(WithEveryType(["C", "V", "Arr", "ArrInt", "CIn", "CInBad", "SBox", "RBox", "RMark", "G`1", "OutStrArr", "OutIntArr", "PArr", "PIntArr"], [32, 33, 34])),
+            references,
+            strict: true);
       }
       finally
       {
@@ -2711,7 +2728,8 @@ public static class Uses
             callers,
             strict: true);
          Assert.Equivalent(
-            new[] { ("HoldSelf.Dispose", 21, true), ("OutSelf.Dispose", 22, true), ("EnSelf.Dispose", 23, true), ("EnSelf.MoveNext", 23, true) },
+            types.SelectMany(type => new[] { ($"{type}.Dispose", 21, true), ($"{type}.Dispose", 22, true) })
+               .Concat([("EnSelf.Dispose", 23, true), ("EnSelf.MoveNext", 23, true), ("EnInt.MoveNext", 23, true)]),
             references,
             strict: true);
       }
@@ -2725,8 +2743,9 @@ public static class Uses
    /// Each ref struct implements IDisposable, IEnumerator or IWaitable. A ref struct converts to no interface, class,
    /// object or dynamic, so only a receiver of its own type or of a type parameter that allows ref structs holds one.
    /// See ReferenceSearch.CanHoldRefStruct. find_callers also lists the calls that Roslyn's caller search reports through
-   /// the interface members, whatever their receivers can hold. get_outgoing_calls leaves those out until dotlens-tqra,
-   /// and find_references until dotlens-nt9s.
+   /// the interface members, whatever their receivers can hold, and find_references those that Roslyn's reference search
+   /// reports. get_outgoing_calls leaves those out until dotlens-tqra, and find_references leaves out the other inserted
+   /// calls, such as the Dispose of a loop, until dotlens-nt9s.
    /// </summary>
    [Fact]
    public async Task OutgoingCallsAndFindCallers_RefStructsBehindAnInterface_ReachOnlyTheReceiversThatCanHoldARefStruct()
@@ -2815,10 +2834,10 @@ public static class Uses
          Assert.Equivalent(
             new[]
             {
-               ("RefRes.Dispose", 21), ("RefRes.Dispose", 23),
-               ("RefCursor.MoveNext", 25), ("RefCursor.MoveNext", 27),
-               ("RefCursor.Dispose", 21), ("RefCursor.Dispose", 25), ("RefCursor.Dispose", 27),
-               ("RefWait.GetAwaiter", 29),
+               ("RefRes.Dispose", 18), ("RefRes.Dispose", 21), ("RefRes.Dispose", 23),
+               ("RefCursor.MoveNext", 24), ("RefCursor.MoveNext", 25), ("RefCursor.MoveNext", 26), ("RefCursor.MoveNext", 27),
+               ("RefCursor.Dispose", 18), ("RefCursor.Dispose", 21), ("RefCursor.Dispose", 25), ("RefCursor.Dispose", 27),
+               ("RefWait.GetAwaiter", 28), ("RefWait.GetAwaiter", 29),
             },
             references.Where(reference => reference.IsImplicit).Select(reference => (reference.Member, reference.Line)),
             strict: true);
@@ -2833,8 +2852,8 @@ public static class Uses
    /// Each call names the member it calls on a receiver of an interface, object, class or type parameter type, or of
    /// the ref struct itself. A type parameter that allows ref structs has no object members to call, so only a receiver
    /// of its own type reaches RefRes.ToString. See ReferenceSearch.CanHoldRefStruct. find_callers lists every call
-   /// through a member that the ref struct's member overrides or implements, whatever its receiver can hold.
-   /// get_outgoing_calls leaves the other receivers out until dotlens-tqra, and find_references until dotlens-nt9s.
+   /// through a member that the ref struct's member overrides or implements, whatever its receiver can hold, and so
+   /// does find_references. get_outgoing_calls leaves the other receivers out until dotlens-tqra.
    /// </summary>
    [Fact]
    public async Task OutgoingCallsAndFindCallers_ExplicitCallsOnARefStructsInterfaces_ReachOnlyTheReceiversThatCanHoldARefStruct()
@@ -2916,10 +2935,10 @@ public static class Uses
          Assert.Equivalent(
             new[]
             {
-               ("RefRes.Dispose", 20, false), ("RefRes.Dispose", 21, false),
-               ("RefRes.ToString", 21, false),
-               ("RefList.this[]", 24, false), ("RefList.this[]", 25, false),
-               ("RefList.Count", 24, false), ("RefList.Count", 25, false),
+               ("RefRes.Dispose", 15, false), ("RefRes.Dispose", 16, false), ("RefRes.Dispose", 19, false), ("RefRes.Dispose", 20, false), ("RefRes.Dispose", 21, false),
+               ("RefRes.ToString", 17, false), ("RefRes.ToString", 18, false), ("RefRes.ToString", 21, false),
+               ("RefList.this[]", 22, false), ("RefList.this[]", 23, false), ("RefList.this[]", 24, false), ("RefList.this[]", 25, false),
+               ("RefList.Count", 22, false), ("RefList.Count", 24, false), ("RefList.Count", 25, false),
             },
             references,
             strict: true);
@@ -2933,11 +2952,10 @@ public static class Uses
    /// <summary>
    /// Each use reads, writes, initializes or subscribes to a member of a ref struct, on the ref struct itself, through a
    /// type parameter that allows ref structs, or through IFoo, which holds no ref struct. Each accessor is searched
-   /// alone. find_callers lists the uses through IFoo too, as Roslyn's caller search does. find_references leaves them
-   /// out until dotlens-nt9s, see ReferenceSearch.CanHoldRefStruct.
+   /// alone. find_callers and find_references list the uses through IFoo too, as Roslyn's searches do.
    /// </summary>
    [Fact]
-   public async Task FindCallersAndFindReferences_AccessorsOfARefStruct_ListOnlyTheReceiversThatCanHoldARefStruct()
+   public async Task FindCallersAndFindReferences_AccessorsOfARefStruct_ListEveryReceiver()
    {
       var code = """
 using System;
@@ -3012,8 +3030,12 @@ public static class Uses
             ("IFoo.set_Prop", [.. propertySetters, "IfSet", "NoRefSet"]),
             ("IFoo.E", ["AllowsEvent", "IfEvent", "SelfEvent"]),
          ];
-         (int Line, int Column)[] propertySites = [(15, 41), (16, 41), (17, 46), (18, 41), (19, 49), (20, 47), (24, 80), (25, 80), (25, 92), (25, 105)];
-         (int Line, int Column)[] eventSites = [(23, 53), (23, 63), (27, 92), (27, 102)];
+         (int Line, int Column)[] propertySites =
+         [
+            (15, 41), (16, 41), (17, 46), (18, 41), (19, 49), (20, 47), (24, 80), (25, 80), (25, 92), (25, 105),
+            (29, 42), (30, 42), (30, 54), (30, 67), (34, 60), (35, 60),
+         ];
+         (int Line, int Column)[] eventSites = [(23, 53), (23, 63), (27, 92), (27, 102), (32, 54), (32, 64)];
 
          Assert.Equivalent(expected.SelectMany(member => member.Callers.Select(caller => (member.Member, caller))), callers.Distinct(), strict: true);
          Assert.Equivalent(
@@ -3029,12 +3051,11 @@ public static class Uses
 
    /// <summary>
    /// R implements P and the indexer for IG, which only gets them, IS, which only sets them, and IRW, which does both.
-   /// Find-references cascades from each accessor to all of them, and only the receivers that can hold a ref struct
-   /// keep a use of another interface's member until dotlens-nt9s, see ReferenceSearch.CanHoldRefStruct. find_callers
-   /// keeps every receiver, as Roslyn's caller search does.
+   /// Find-references cascades from each accessor to all of them, so find_references lists the uses of every interface's
+   /// member on every receiver. find_callers keeps every receiver too, as Roslyn's caller search does.
    /// </summary>
    [Fact]
-   public async Task FindCallersAndFindReferences_RefStructMembersOfGetOnlySetOnlyAndReadWriteInterfaces_ListOnlyTheReceiversThatCanHoldARefStruct()
+   public async Task FindCallersAndFindReferences_RefStructMembersOfGetOnlySetOnlyAndReadWriteInterfaces_ListEveryReceiver()
    {
       var code = """
 using System;
@@ -3088,17 +3109,19 @@ public static class Uses
             ("IS.P", ["SAllows", "SIface", "SelfRead", "SelfWrite"]),
             ("IG.this[]", ["GAllows", "GIface", "GNoRef", "SelfRead", "SelfWrite"]),
          ];
-         (int Line, int Column)[] propertySites = [(14, 42), (15, 43), (16, 76), (17, 76), (18, 78), (18, 84), (18, 102)];
-         (int Line, int Column)[] indexerSites = [(14, 47), (15, 51), (16, 81), (17, 84), (18, 88), (18, 95), (18, 108)];
+         (int Line, int Column)[] propertySites =
+            [(14, 42), (15, 43), (16, 76), (17, 76), (18, 78), (18, 84), (18, 102), (19, 41), (20, 41), (21, 45), (21, 52), (22, 56)];
+         (int Line, int Column)[] indexerSites =
+            [(14, 47), (15, 51), (16, 81), (17, 84), (18, 88), (18, 95), (18, 108), (19, 46), (20, 49), (21, 57), (21, 65), (22, 61)];
          (string Member, (int Line, int Column)[] Sites)[] expectedReferences =
          [
             ("R.get_P", propertySites),
             ("R.set_P", propertySites),
             ("R.get_Item", indexerSites),
             ("R.set_Item", indexerSites),
-            ("IG.P", [.. propertySites, (19, 41), (22, 56)]),
-            ("IS.P", [.. propertySites, (20, 41)]),
-            ("IG.this[]", [.. indexerSites, (19, 46), (22, 61)]),
+            ("IG.P", propertySites),
+            ("IS.P", propertySites),
+            ("IG.this[]", indexerSites),
          ];
 
          Assert.Equivalent(expectedCallers.SelectMany(member => member.Callers.Select(caller => (member.Member, caller))), callers.Distinct(), strict: true);
@@ -3218,7 +3241,15 @@ public static class Uses
                reached.Select(method => method.Method)),
             callers,
             strict: true);
-         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (type, method.Line, true))), references, strict: true);
+         Assert.Equivalent(
+            WithEveryType(
+               [
+                  "PIntInt", "PIntStr", "PIntListInt", "PIntListStr", "OSubBase", "OSubVal", "IMarks", "MSubBase", "MBaseSub", "ImplL`1", "ImplA`1",
+                  "ImplN`1", "ImplC`1", "ImplBad`1", "D4", "A4", "OccL`1", "OccR`1", "SV`2", "SV2`2", "M3`1", "MixArr`1",
+               ],
+               [.. reached.Select(method => method.Line)]),
+            references,
+            strict: true);
       }
       finally
       {
@@ -3366,7 +3397,7 @@ public static class Witness
             listed,
             strict: true);
          Assert.Equivalent(UnderEveryImplementation(displays.Keys, reached.Select(method => method.Method).Distinct()), callers, strict: true);
-         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (type, method.Line, true))), references, strict: true);
+         Assert.Equivalent(WithEveryType(displays.Keys, [.. reached.Select(method => method.Line)]), references, strict: true);
       }
       finally
       {
@@ -3569,7 +3600,7 @@ public static class Witness
             listed,
             strict: true);
          Assert.Equivalent(UnderEveryImplementation(displays.Keys, reached.Select(method => method.Method)), callers, strict: true);
-         Assert.Equivalent(reached.SelectMany(method => method.Types.Select(type => (type, method.Line, true))), references, strict: true);
+         Assert.Equivalent(WithEveryType(displays.Keys, [.. reached.Select(method => method.Line)]), references, strict: true);
       }
       finally
       {
@@ -3650,8 +3681,9 @@ public static class Uses
    /// The loops, usings and awaits have receivers of interface, class, sealed class and type parameter types. The method
    /// Explicit calls MoveNext in a foreach collection, a using resource and a collection initializer, at sites whose
    /// own inserted calls cannot run on an En. find_callers also lists the loops, usings and awaits that Roslyn's caller
-   /// search reports through an interface or base member, whatever their receivers can hold. get_outgoing_calls leaves
-   /// those out until dotlens-tqra, and find_references until dotlens-nt9s.
+   /// search reports through an interface or base member, whatever their receivers can hold, and find_references those
+   /// that Roslyn's reference search reports. get_outgoing_calls leaves those out until dotlens-tqra, and find_references
+   /// leaves out the Dispose of a loop and a using on a type parameter until dotlens-nt9s.
    /// </summary>
    [Fact]
    public async Task OutgoingCallsAndFindCallers_InsertedCallsOnEachKindOfReceiver_ListOnlyTheReceiversThatCanRunTheMember()
@@ -3740,7 +3772,13 @@ public static class Uses
             ("Waitable.GetAwaiter()", "Wait", 35, 54),
          ];
          Assert.Equivalent(reachable, inserted, strict: true);
-         Assert.Equivalent(reachable.Select(site => (site.Callee, site.Line, site.Column)), implicitReferences, strict: true);
+         (string Callee, int Line, int Column)[] reportedThroughInterfaceOrBase =
+         [
+            ("En.MoveNext()", 24, 63), ("En.MoveNext()", 29, 87), ("En.MoveNext()", 39, 9),
+            ("DerivedRes.Dispose()", 32, 60), ("DerivedRes.Dispose()", 40, 9),
+            ("Waitable.GetAwaiter()", 36, 60),
+         ];
+         Assert.Equivalent(reachable.Select(site => (site.Callee, site.Line, site.Column)).Concat(reportedThroughInterfaceOrBase), implicitReferences, strict: true);
          (string Callee, string Method, int Line, int Column)[] named =
             [("En.MoveNext()", "Explicit", 39, 43), ("En.MoveNext()", "Explicit", 40, 28), ("En.MoveNext()", "Explicit", 41, 45)];
          Assert.Equivalent(named, dispatched, strict: true);
@@ -3791,7 +3829,8 @@ public static class Uses
    /// <summary>
    /// The sites that find_callers lists for each member of <see cref="ReachingSites"/> beyond those, all inserted calls
    /// through an interface or base member that find_callers lists whatever their receivers can hold. find_references
-   /// leaves them out until dotlens-nt9s.
+   /// lists those of <see cref="ReferencedThroughInterfaceSites"/>, which Roslyn's reference search reports, and leaves
+   /// the others out until dotlens-nt9s.
    /// </summary>
    private static readonly Dictionary<string, (string Caller, string File, int Line, int Column)[]> ThroughInterfaceSites = new()
    {
@@ -3863,11 +3902,47 @@ public static class Uses
       ],
    };
 
+   /// <summary>
+   /// The sites of <see cref="ThroughInterfaceSites"/> that Roslyn's reference search reports for each member: the loops
+   /// whose MoveNext or Current binds to IEnumerator's, and the using of a ParitySealedResource, which binds to
+   /// ParityBaseResource.Dispose.
+   /// </summary>
+   private static readonly Dictionary<string, (string File, int Line, int Column)[]> ReferencedThroughInterfaceSites = new()
+   {
+      ["ParityOneCursor.MoveNext"] =
+      [
+         ("CompilerInsertedBoundaries.cs", 61, 7),
+         ("CompilerInsertedCalls.cs", 301, 7),
+         ("CompilerInsertedGenericReceivers.cs", 49, 7),
+         ("CompilerInsertedGenericReceivers.cs", 85, 7),
+         ("CompilerInsertedSpreadInitializers.cs", 37, 60),
+         ("CompilerInsertedSpreadInitializers.cs", 39, 90),
+         ("CompilerInsertedSpreadInitializers.cs", 41, 61),
+         ("CompilerInsertedTuples.cs", 89, 7),
+         ("CompilerInsertedTuples.cs", 93, 7),
+         (Fixture, 537, 7),
+         (Fixture, 551, 7),
+         (Fixture, 878, 7),
+         (Fixture, 885, 7),
+      ],
+      ["ParityOneCursor.Current"] =
+      [
+         ("CompilerInsertedBoundaries.cs", 61, 7),
+         ("CompilerInsertedGenericReceivers.cs", 49, 7),
+         ("CompilerInsertedGenericReceivers.cs", 85, 7),
+         (Fixture, 537, 7),
+         (Fixture, 551, 7),
+         (Fixture, 878, 7),
+         (Fixture, 885, 7),
+      ],
+      ["ParityDerivedResource.Dispose"] = [(Fixture, 572, 7)],
+   };
+
    [Theory]
    [InlineData("ParityOneCursor.MoveNext")]
    [InlineData("ParityOneCursor.Current")]
    [InlineData("ParityDerivedResource.Dispose")]
-   public async Task FindCallersAndFindReferences_InsertedCallThroughABaseOrInterfaceMember_ListOnlyTheSitesWhoseReceiverCanRunTheMember(string member)
+   public async Task FindCallersAndFindReferences_InsertedCallThroughABaseOrInterfaceMember_FindReferencesListsOnlyTheSitesThatRoslynReportsOrWhoseReceiverCanRunTheMember(string member)
    {
       var solution = _fixture.Workspace.EnsureSolutionLoaded();
       var compilation = await solution.Projects.First().GetCompilationAsync(CT) ?? throw new InvalidOperationException("The fixture project compiles");
@@ -3881,7 +3956,7 @@ public static class Uses
          callers.SelectMany(caller => caller.Locations.Select(location => (caller.CallingSymbol?.Name ?? "", FileName(location), Line(location), Column(location)))),
          strict: true);
       Assert.Equivalent(
-         ReachingSites[member].Where(site => site.IsImplicit).Select(site => (site.File, site.Line, site.Column)),
+         ReachingSites[member].Where(site => site.IsImplicit).Select(site => (site.File, site.Line, site.Column)).Concat(ReferencedThroughInterfaceSites[member]),
          references.Where(reference => reference.IsImplicit).Select(reference => (FileName(reference.Location), Line(reference.Location), Column(reference.Location))),
          strict: true);
    }
@@ -4296,11 +4371,21 @@ public static class Uses
    /// written or inserted: under every implementation of the member, whatever the receiver can hold.
    /// </summary>
    /// <remarks>
-   /// get_outgoing_calls lists such a call only under the implementations that its receiver can hold until dotlens-tqra,
-   /// and find_references until dotlens-nt9s.
+   /// get_outgoing_calls lists such a call only under the implementations that its receiver can hold until dotlens-tqra.
+   /// find_references lists the calls that Roslyn's reference search reports under every implementation too, see
+   /// <see cref="WithEveryType"/>, and an inserted call on a type parameter only under those its receiver can hold
+   /// until dotlens-nt9s.
    /// </remarks>
    private static IEnumerable<(string Type, string Method)> UnderEveryImplementation(IEnumerable<string> types, IEnumerable<string> methods) =>
       types.SelectMany(type => methods.Select(method => (type, method)));
+
+   /// <summary>
+   /// Returns each type paired with each line of a using, as find_references lists the usings whose resource is no type
+   /// parameter: Roslyn's reference search reports them through IDisposable.Dispose, which each type's Dispose
+   /// implements.
+   /// </summary>
+   private static IEnumerable<(string Type, int Line, bool IsImplicit)> WithEveryType(IEnumerable<string> types, int[] lines) =>
+      types.SelectMany(type => lines.Select(line => (type, line, true)));
 
    /// <summary>
    /// Returns, for the Dispose of each type, the methods that find_callers lists and the references that
