@@ -2,11 +2,11 @@
   "plan": "dotlens-bomn",
   "tracker": "nibs",
   "integration_branch": "deliver/dotlens-bomn",
-  "current_phase": null,
-  "step": "SELECT",
+  "current_phase": "dotlens-dswb",
+  "step": "EXECUTE",
   "review_spec": "bugs",
-  "note": "Phases 9atc, nt9s, tqra and bug m1g6 closed (latest 1f7185b). Open questions in phases/dotlens-9atc, dotlens-m1g6, dotlens-nt9s and dotlens-tqra reflection.md. Prior nh23 batch run state (paused, scope 0p9a/6xpu/s1cd): Operator paused after 3au2, then asked to complete the in-progress nibs: h1xt, akot, 9ga7, 6ks6, 3au2 reviewed together (bugs, 3 iterations, final APPROVED), review fixes in 907455e, full suite 3352/3352, all five closed. Remaining in the batch scope: 0p9a, 6xpu, s1cd (multi-target group, one implementer resumed across them, then one review pass over their commits). y4tc excluded by the operator. Open questions in phases/dotlens-nh23-batch/reflection.md, not yet filed.",
+  "note": "Phases 9atc, nt9s, tqra and bug m1g6 closed (latest 1f7185b). Open questions in phases/dotlens-9atc, dotlens-m1g6, dotlens-nt9s and dotlens-tqra reflection.md. dswb+jmmq EXECUTE as group G4, tag batch-bomn-group-4. Prior nh23 batch run state (paused, scope 0p9a/6xpu/s1cd): Operator paused after 3au2, then asked to complete the in-progress nibs: h1xt, akot, 9ga7, 6ks6, 3au2 reviewed together (bugs, 3 iterations, final APPROVED), review fixes in 907455e, full suite 3352/3352, all five closed. Remaining in the batch scope: 0p9a, 6xpu, s1cd (multi-target group, one implementer resumed across them, then one review pass over their commits). y4tc excluded by the operator. Open questions in phases/dotlens-nh23-batch/reflection.md, not yet filed.",
   "exit": "",
   "started_at": "2026-11-25T09:09:27Z",
-  "updated_at": "2026-11-25T14:17:47Z"
+  "updated_at": "2026-11-25T14:18:12Z"
 }
