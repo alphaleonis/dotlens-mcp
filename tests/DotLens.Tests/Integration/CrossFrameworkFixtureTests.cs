@@ -264,6 +264,33 @@ public class CrossFrameworkFixtureTests : IClassFixture<CrossFrameworkFixtureWor
    }
 
    /// <summary>
+   /// The uses of <see cref="FindReferences_OverrideOfAPlatformVirtualEvent_ListsTheUsesOfTheBaseEventInBothTargetFrameworks"/>
+   /// that run each accessor. Each binds to the accessor of ObservableCollection&lt;T&gt;.CollectionChanged in its own
+   /// target framework.
+   /// </summary>
+   [Theory]
+   [InlineData("LocalCollection.add_CollectionChanged", "Watch", 8, 20, 116, "System.Collections.ObjectModel.ObservableCollection<T>.CollectionChanged.add")]
+   [InlineData("LocalCollection.remove_CollectionChanged", "Unwatch", 10, 22, 118, "System.Collections.ObjectModel.ObservableCollection<T>.CollectionChanged.remove")]
+   public async Task FindCallers_AccessorOfAnOverrideOfAPlatformVirtualEvent_ListsTheUsesOfTheBaseEventThatRunIt(
+      string accessor, string caller, int libraryLine, int projectLine, int column, string through)
+   {
+      var tool = new FindCallersTool(_fixture.Workspace, new SymbolLookupService(_fixture.Workspace));
+
+      var result = await tool.FindCallersAsync(new LookupByName { Name = accessor }, verbosity: ToolResultVerbosity.Full, cancellationToken: CT);
+
+      var callers = result.Data.Callers ?? throw new InvalidOperationException("Full verbosity lists callers");
+      Assert.Equivalent(
+         new[]
+         {
+            (caller, "LibraryCollectionUses.cs", libraryLine, column, through),
+            (caller, "LocalCollection.cs", projectLine, column, through),
+         },
+         callers.Select(call => (call.CallingSymbol?.Name, Path.GetFileName(call.Location.FilePath), call.Location.Line, call.Location.Column, call.Through?.FullyQualifiedName)),
+         strict: true);
+      Assert.Equal(2, result.Data.TotalCallers);
+   }
+
+   /// <summary>
    /// Two unsigned assemblies with different names each declare SideBySide.IThing, one for the library and one for the
    /// net10.0 project, so the interfaces share a documentation ID but are different types at run time.
    /// </summary>

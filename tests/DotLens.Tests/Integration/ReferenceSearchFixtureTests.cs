@@ -19,6 +19,9 @@ public class ReferenceSearchFixtureTests : IClassFixture<ReferenceSearchFixtureW
    private const string RefAndAttributeWrites = "RefAndAttributeWrites.cs";
    private const string InitializerUses = "InitializerUses.cs";
    private const string DispatchedBaseEvents = "DispatchedBaseEvents.cs";
+   private const string EventAccessorUses = "EventAccessorUses.cs";
+   private const string EventHidingUses = "EventHidingUses.cs";
+   private const string ParenthesizedEventUses = "ParenthesizedEventUses.cs";
    private const string SiblingThroughMetadataCalls = "SiblingThroughMetadataCalls.cs";
 
    private readonly ReferenceSearchFixtureWorkspace _fixture;
@@ -327,6 +330,143 @@ public class ReferenceSearchFixtureTests : IClassFixture<ReferenceSearchFixtureW
          (DispatchedBaseEvents, 24, 87, ReferenceKind.Write),
          (DispatchedBaseEvents, 26, 93, ReferenceKind.Write),
          (DispatchedBaseEvents, 28, 89, ReferenceKind.Write));
+   }
+
+   /// <summary>
+   /// The sites that run each event accessor, each as the calling member, the file, the line and column, and the
+   /// accessor that the site binds to when it is not the searched one. In EventAccessorUses.cs, the assignment and the
+   /// invocation of GongSource.Struck in Arm use its field, and a <c>base.Struck</c> use runs only GongSource's accessor.
+   /// In EventHidingUses.cs, an event and the event that hides it with <c>new</c> list none of each other's uses.
+   /// ParenthesizedEventUses.cs puts the target of each <c>+=</c> and <c>-=</c> in parentheses.
+   /// </summary>
+   private static readonly Dictionary<string, (string Caller, string File, int Line, int Column, string? Through)[]> EventAccessorSites = new()
+   {
+      ["ChimeSource.add_Chimed"] =
+      [
+         ("ThroughBase", DispatchedBaseEvents, 24, 87, null),
+         ("ThroughInterface", DispatchedBaseEvents, 26, 93, "ReferenceSearchTestProject.IChimeSource.Chimed.add"),
+         ("OnSibling", DispatchedBaseEvents, 28, 89, null),
+      ],
+      ["TowerChimeSource.add_Chimed"] =
+      [
+         ("ThroughBase", DispatchedBaseEvents, 24, 87, "ReferenceSearchTestProject.ChimeSource.Chimed.add"),
+         ("ThroughInterface", DispatchedBaseEvents, 26, 93, "ReferenceSearchTestProject.IChimeSource.Chimed.add"),
+         ("OnSibling", DispatchedBaseEvents, 28, 89, "ReferenceSearchTestProject.ChimeSource.Chimed.add"),
+      ],
+      ["IChimeSource.add_Chimed"] =
+      [
+         ("ThroughBase", DispatchedBaseEvents, 24, 87, "ReferenceSearchTestProject.ChimeSource.Chimed.add"),
+         ("ThroughInterface", DispatchedBaseEvents, 26, 93, null),
+         ("OnSibling", DispatchedBaseEvents, 28, 89, "ReferenceSearchTestProject.ChimeSource.Chimed.add"),
+      ],
+      ["ChimeSource.remove_Chimed"] = [],
+      ["GongSource.add_Struck"] =
+      [
+         ("Arm", EventAccessorUses, 9, 7, null),
+         ("Struck", EventAccessorUses, 20, 19, null),
+         ("Maybe", EventAccessorUses, 27, 82, null),
+      ],
+      ["GongSource.remove_Struck"] =
+      [
+         ("Arm", EventAccessorUses, 10, 7, null),
+         ("Struck", EventAccessorUses, 21, 22, null),
+         ("Off", EventAccessorUses, 29, 84, "ReferenceSearchTestProject.TempleGongSource.Struck.remove"),
+      ],
+      ["TempleGongSource.add_Struck"] =
+      [
+         ("Arm", EventAccessorUses, 9, 7, "ReferenceSearchTestProject.GongSource.Struck.add"),
+         ("Maybe", EventAccessorUses, 27, 82, "ReferenceSearchTestProject.GongSource.Struck.add"),
+      ],
+      ["TempleGongSource.remove_Struck"] =
+      [
+         ("Arm", EventAccessorUses, 10, 7, "ReferenceSearchTestProject.GongSource.Struck.remove"),
+         ("Off", EventAccessorUses, 29, 84, null),
+      ],
+      ["HiddenBell.add_Rung"] = [("OnHidden", EventHidingUses, 45, 79, null)],
+      ["HidingBell.add_Rung"] =
+      [
+         ("OnHiding", EventHidingUses, 47, 79, null),
+         ("OnPealing", EventHidingUses, 49, 81, "ReferenceSearchTestProject.PealingBell.Rung.add"),
+      ],
+      ["PealingBell.add_Rung"] =
+      [
+         ("OnHiding", EventHidingUses, 47, 79, "ReferenceSearchTestProject.HidingBell.Rung.add"),
+         ("OnPealing", EventHidingUses, 49, 81, null),
+      ],
+      ["PlainBell.add_Rung"] = [("OnPlain", EventHidingUses, 53, 77, null)],
+      ["InterfaceHidingBell.add_Rung"] =
+      [
+         ("OnInterface", EventHidingUses, 51, 77, "ReferenceSearchTestProject.IBell.Rung.add"),
+         ("OnInterfaceHiding", EventHidingUses, 55, 97, null),
+      ],
+      ["IBell.add_Rung"] =
+      [
+         ("OnInterface", EventHidingUses, 51, 77, null),
+         ("OnInterfaceHiding", EventHidingUses, 55, 97, "ReferenceSearchTestProject.InterfaceHidingBell.Rung.add"),
+      ],
+      ["QuietBell.add_Rung"] = [("OnQuiet", EventHidingUses, 74, 77, null)],
+      ["HushingBell.add_Rung"] = [("OnHushing", EventHidingUses, 76, 81, null)],
+      ["Drum.add_Beaten"] =
+      [
+         ("Inside", ParenthesizedEventUses, 14, 8, null),
+         ("Inside", ParenthesizedEventUses, 16, 9, null),
+         ("Single", ParenthesizedEventUses, 27, 77, "ReferenceSearchTestProject.SnareDrum.Beaten.add"),
+         ("ThroughInterface", ParenthesizedEventUses, 33, 83, "ReferenceSearchTestProject.IDrum.Beaten.add"),
+      ],
+      ["Drum.remove_Beaten"] =
+      [
+         ("Inside", ParenthesizedEventUses, 15, 13, null),
+         ("Nested", ParenthesizedEventUses, 29, 78, "ReferenceSearchTestProject.SnareDrum.Beaten.remove"),
+         ("ThroughBase", ParenthesizedEventUses, 31, 77, null),
+      ],
+      ["SnareDrum.add_Beaten"] =
+      [
+         ("Inside", ParenthesizedEventUses, 14, 8, "ReferenceSearchTestProject.Drum.Beaten.add"),
+         ("Inside", ParenthesizedEventUses, 16, 9, "ReferenceSearchTestProject.Drum.Beaten.add"),
+         ("Single", ParenthesizedEventUses, 27, 77, null),
+         ("ThroughInterface", ParenthesizedEventUses, 33, 83, "ReferenceSearchTestProject.IDrum.Beaten.add"),
+      ],
+      ["SnareDrum.remove_Beaten"] =
+      [
+         ("Inside", ParenthesizedEventUses, 15, 13, "ReferenceSearchTestProject.Drum.Beaten.remove"),
+         ("Nested", ParenthesizedEventUses, 29, 78, null),
+         ("ThroughBase", ParenthesizedEventUses, 31, 77, "ReferenceSearchTestProject.Drum.Beaten.remove"),
+      ],
+      ["IDrum.add_Beaten"] =
+      [
+         ("Inside", ParenthesizedEventUses, 14, 8, "ReferenceSearchTestProject.Drum.Beaten.add"),
+         ("Inside", ParenthesizedEventUses, 16, 9, "ReferenceSearchTestProject.Drum.Beaten.add"),
+         ("Single", ParenthesizedEventUses, 27, 77, "ReferenceSearchTestProject.SnareDrum.Beaten.add"),
+         ("ThroughInterface", ParenthesizedEventUses, 33, 83, null),
+      ],
+      ["Crate.add_Opened"] =
+      [
+         ("OnCrate", EventHidingUses, 57, 80, null),
+         ("OnIntCrate", EventHidingUses, 59, 81, "ReferenceSearchTestProject.IntCrate.Opened.add"),
+      ],
+      ["IntCrate.add_Opened"] =
+      [
+         ("OnCrate", EventHidingUses, 57, 80, "ReferenceSearchTestProject.Crate<T>.Opened.add"),
+         ("OnIntCrate", EventHidingUses, 59, 81, null),
+      ],
+   };
+
+   public static TheoryData<string> EventAccessors => [.. EventAccessorSites.Keys];
+
+   [Theory]
+   [MemberData(nameof(EventAccessors))]
+   public async Task FindCallers_AccessorOfAnEventInAHierarchy_ListsTheUsesThatRunItWithTheAccessorTheyBindTo(string accessor)
+   {
+      var tool = new FindCallersTool(_fixture.Workspace, new SymbolLookupService(_fixture.Workspace));
+
+      var result = await tool.FindCallersAsync(new LookupByName { Name = accessor }, verbosity: ToolResultVerbosity.Full, cancellationToken: CT);
+
+      var callers = result.Data.Callers ?? throw new InvalidOperationException("Full verbosity lists callers");
+      Assert.Equivalent(
+         EventAccessorSites[accessor],
+         callers.Select(c => (c.CallingSymbol?.Name, c.Location.FilePath, c.Location.Line, c.Location.Column, c.Through?.FullyQualifiedName)),
+         strict: true);
+      Assert.Equal(EventAccessorSites[accessor].Length, result.Data.TotalCallers);
    }
 
    /// <summary>

@@ -43,6 +43,7 @@ public class RoslynCallerParityTests : TestFixtureTestBase
    private const string Deconstruct = "RcpPair.Deconstruct(out int, out int)";
    private const string Dispose = "System.IDisposable.Dispose()";
    private const string Loops = "RcpCalls.Loops(IRcpItems, RcpItems, RcpBag, System.Collections.Generic.IEnumerable<int>)";
+   private const string Counters = "RcpCalls.Counters(RcpCounter, RcpLoggingCounter, System.Action)";
 
    /// <summary>
    /// The positional patterns of the fixture, each as its calling member, line and column, and whether it binds to
@@ -117,12 +118,14 @@ public class RoslynCallerParityTests : TestFixtureTestBase
 
    /// <summary>
    /// The written calls that Roslyn's caller search does not list, by searched member: an indexer set in a
-   /// null-conditional assignment.
+   /// null-conditional assignment, and the += and -= of an event, which run its add and remove accessors.
    /// </summary>
    private static readonly Dictionary<string, (string Caller, int Line, int Column, string? Through)[]> CallsRoslynMisses = new()
    {
       ["IRcpGrid.this[int].set"] = [("RcpMoreCalls.Grids(IRcpGrid, RcpGrid)", 444, 12, null)],
       ["RcpGrid.this[int].set"] = [("RcpMoreCalls.Grids(IRcpGrid, RcpGrid)", 444, 12, "IRcpGrid.this[int].set")],
+      ["RcpCounter.Changed.add"] = [(Counters, 261, 15, null)],
+      ["RcpCounter.Changed.remove"] = [(Counters, 262, 15, null)],
    };
 
    /// <summary>

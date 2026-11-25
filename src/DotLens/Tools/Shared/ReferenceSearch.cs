@@ -3201,7 +3201,8 @@ internal static class ReferenceSearch
    /// <see cref="CallRules"/> says, and carries that member as <see cref="CallSite.Through"/>, see
    /// <see cref="GetDirectForms"/>. A use that the compiler inserts and that find-references misses counts as a written
    /// call to the member it binds to, see <see cref="FindInsertedCallsInHierarchyAsync"/>.
-   /// For an accessor, a reference counts only when it gets or sets the value with that accessor.
+   /// For an accessor, a reference counts only when it gets or sets the value with that accessor, or adds or removes a
+   /// handler with it.
    /// A use in a file that several projects compile is listed once, under the calling symbol of the first project
    /// that reports it. A use in an initializer or in top-level statements counts under the member that declares it,
    /// see <see cref="GetDeclaredMember"/>.
@@ -3209,11 +3210,18 @@ internal static class ReferenceSearch
    public static async Task<IReadOnlyList<SymbolCallers>> FindCallersAsync(
       ISymbol symbol, Solution solution, CancellationToken cancellationToken)
    {
+      // SymbolFinder.FindCallersAsync lists no use of an event accessor, see RoslynCallerParityTests. So the search runs
+      // on the event and keeps the uses that run the accessor.
+      var eventAccessor = symbol is IMethodSymbol { MethodKind: MethodKind.EventAdd or MethodKind.EventRemove, AssociatedSymbol: IEventSymbol } eventMethod
+         ? eventMethod
+         : null;
+      var searchedMember = eventAccessor?.AssociatedSymbol ?? symbol;
+
       var callerInfos = new List<SymbolCallerInfo>();
-      foreach (var searched in WithExtensionBlockMember(symbol))
+      foreach (var searched in WithExtensionBlockMember(searchedMember))
          callerInfos.AddRange(await SymbolFinder.FindCallersAsync(searched, solution, cancellationToken));
 
-      var filter = new DispatchFilter(symbol, solution, DispatchRule.Implicit, UseScope.Calls);
+      var filter = new DispatchFilter(searchedMember, solution, DispatchRule.Implicit, UseScope.Calls);
       foreach (var (copy, documents) in await filter.FindTargetBaseCopiesAsync(cancellationToken))
       {
          callerInfos.AddRange((await SymbolFinder.FindCallersAsync(copy, solution, documents, cancellationToken))
@@ -3221,10 +3229,11 @@ internal static class ReferenceSearch
       }
 
       var baseMembers = new Dictionary<ISymbol, List<ISymbol>>(SymbolEqualityComparer.Default);
-      var rules = new CallRules(symbol, solution, baseMembers);
+      var rules = new CallRules(searchedMember, solution, baseMembers);
       var directForms = GetDirectForms(symbol);
       var callers = new CallerList();
       var sites = new HashSet<Location>(SiteComparer.Instance);
+      var models = new Dictionary<SyntaxTree, SemanticModel>();
       foreach (var callerInfo in callerInfos)
       {
          var isIndexer = GetIndexer(callerInfo.CalledSymbol) is not null;
@@ -3236,6 +3245,7 @@ internal static class ReferenceSearch
             if (!location.IsInSource
                || sites.Contains(location)
                || (isIndexer && await IsAtBindingAsync(location, cancellationToken))
+               || (eventAccessor is not null && !await RunsEventAccessorAsync(solution, callerInfo.CallingSymbol, location, eventAccessor, models, cancellationToken))
                || !await rules.CountsAsync(callerInfo.CalledSymbol, location, cancellationToken))
                continue;
 
@@ -3338,7 +3348,8 @@ internal static class ReferenceSearch
    /// <remarks>
    /// When <paramref name="symbol"/> is a property accessor and the call binds to a property, the call goes through that
    /// property's accessor of the same kind, the member that SymbolFinder.FindCallersAsync reports for a written use, see
-   /// RoslynCallerParityTests.
+   /// RoslynCallerParityTests. When <paramref name="symbol"/> is an event accessor and the call binds to an event, the
+   /// call goes through that event's accessor of the same kind.
    /// </remarks>
    private static ISymbol? GetThrough(ISymbol symbol, List<ISymbol> directForms, ISymbol called)
    {
@@ -3350,8 +3361,61 @@ internal static class ReferenceSearch
       {
          (IMethodSymbol { MethodKind: MethodKind.PropertyGet }, IPropertySymbol { GetMethod: { } getter }) => getter,
          (IMethodSymbol { MethodKind: MethodKind.PropertySet }, IPropertySymbol { SetMethod: { } setter }) => setter,
+         (IMethodSymbol { MethodKind: MethodKind.EventAdd }, IEventSymbol { AddMethod: { } adder }) => adder,
+         (IMethodSymbol { MethodKind: MethodKind.EventRemove }, IEventSymbol { RemoveMethod: { } remover }) => remover,
          (_, var definition) => definition,
       };
+   }
+
+   /// <summary>
+   /// Returns whether the event use at <paramref name="location"/> runs an accessor of the kind of
+   /// <paramref name="accessor"/>: the add accessor as the target of <c>+=</c>, or the remove accessor as the target of
+   /// <c>-=</c>.
+   /// </summary>
+   /// <param name="solution">The solution that holds the use.</param>
+   /// <param name="callingSymbol">The member that holds the use, whose project compiles it.</param>
+   /// <param name="location">The name of the event at the use, where find-references reports it.</param>
+   /// <param name="accessor">The searched add or remove accessor.</param>
+   /// <param name="models">The semantic models of the trees checked so far, one for each tree.</param>
+   /// <param name="cancellationToken">The token to cancel the check.</param>
+   private static async Task<bool> RunsEventAccessorAsync(
+      Solution solution,
+      ISymbol callingSymbol,
+      Location location,
+      IMethodSymbol accessor,
+      Dictionary<SyntaxTree, SemanticModel> models,
+      CancellationToken cancellationToken)
+   {
+      if (location.SourceTree is not { } tree)
+         return false;
+
+      if (!models.TryGetValue(tree, out var model))
+      {
+         if (solution.GetProject(callingSymbol.ContainingAssembly, cancellationToken) is not { } project
+            || await project.GetCompilationAsync(cancellationToken) is not { } compilation
+            || !compilation.ContainsSyntaxTree(tree))
+            return false;
+
+         models[tree] = model = compilation.GetSemanticModel(tree);
+      }
+
+      var token = (await tree.GetRootAsync(cancellationToken)).FindToken(location.SourceSpan.Start);
+      var access = token.Parent switch
+      {
+         { Parent: MemberAccessExpressionSyntax member } name when member.Name == name => member,
+         { Parent: MemberBindingExpressionSyntax binding } name when binding.Name == name => binding,
+         var name => name,
+      };
+      if (access is null)
+         return false;
+
+      // The event reference of a parenthesized target is the outermost parenthesized expression.
+      while (access.Parent is ParenthesizedExpressionSyntax parenthesized)
+         access = parenthesized;
+
+      return model.GetOperation(access, cancellationToken) is IEventReferenceOperation { Parent: IEventAssignmentOperation assignment }
+         && assignment.EventReference.Syntax == access
+         && assignment.Adds == (accessor.MethodKind == MethodKind.EventAdd);
    }
 
    private static ISymbol GetAssociatedMember(ISymbol member) =>
