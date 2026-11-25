@@ -65,7 +65,8 @@ public class FindCallersTool
       Not found: the Add calls of a collection expression or params collection whose type is built on an anonymous type,
       when a generic method infers that type from the collection's own elements, or when its method wins overload
       resolution only on how those elements convert.
-      A call that the compiler inserts through generic types or type parameters with complex constraints can be listed for implementations that no construction reaches.
+      A call that the compiler inserts, such as a foreach, using, await, pattern or collection expression, is listed like a
+      written call to the member it binds to.
       """)]
    public async Task<ToolResult<FindCallersResponse>> FindCallersAsync(
       [Description("Method or property to find callers for.")] SymbolLookup target,

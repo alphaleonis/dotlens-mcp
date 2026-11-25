@@ -163,9 +163,9 @@ public class CrossFrameworkFixtureTests : IClassFixture<CrossFrameworkFixtureWor
    /// </summary>
    /// <remarks>
    /// The foreach of Read over an IEnumerable&lt;string&gt; and the foreach of Loop over an IEnumerable&lt;int&gt; bind to
-   /// IEnumerable&lt;T&gt;.GetEnumerator, IEnumerator&lt;T&gt;.Current and IEnumerator.MoveNext. find_callers lists each
-   /// under the implementations of those members for the other type argument too, as Roslyn's caller search does, and
-   /// get_outgoing_calls leaves them out until dotlens-tqra.
+   /// IEnumerable&lt;T&gt;.GetEnumerator, IEnumerator&lt;T&gt;.Current and IEnumerator.MoveNext, and both loops dispose through
+   /// IDisposable.Dispose. find_callers lists each under every implementation of those members, as Roslyn's caller
+   /// search does, and get_outgoing_calls leaves them out until dotlens-tqra.
    /// </remarks>
    [Fact]
    public async Task OutgoingCallsAndFindCallers_InterfaceCallsAcrossTargetFrameworks_ListEachOtherInBothDirections()
@@ -182,6 +182,9 @@ public class CrossFrameworkFixtureTests : IClassFixture<CrossFrameworkFixtureWor
             ["CrossFrameworkLibrary.ReflectedCursor.MoveNext()"] = [("Read", 9, 7)],
             ["CrossFrameworkLibrary.ReflectedSequence.GetEnumerator()"] = [("Read", 9, 7)],
             ["CrossFrameworkTestProject.LocalWords.GetEnumerator()"] = [("Loop", 21, 7)],
+            ["CrossFrameworkLibrary.ReflectedCursor.Dispose()"] = [("Read", 9, 7)],
+            ["CrossFrameworkLibrary.ReflectedResource.Dispose()"] = [("Loop", 21, 7), ("Read", 9, 7)],
+            ["CrossFrameworkLibrary.ReflectedExplicitResource.System.IDisposable.Dispose()"] = [("Loop", 21, 7), ("Read", 9, 7)],
          });
    }
 

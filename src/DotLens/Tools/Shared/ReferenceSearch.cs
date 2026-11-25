@@ -1325,12 +1325,16 @@ internal static class ReferenceSearch
       /// Returns whether the call at <paramref name="location"/>, which binds to <paramref name="called"/>, counts as a
       /// call of the searched member.
       /// </summary>
+      /// <remarks>
+      /// The rules compare definitions, as an inserted call can bind to a constructed generic method, see
+      /// FindCallers_GenericInterpolatedStringHandlers_ListEachSiteUnderTheMembersThatItsHandlerTypeRuns.
+      /// </remarks>
       public async Task<bool> CountsAsync(ISymbol called, Location location, CancellationToken cancellationToken)
       {
          if (_target is not (IMethodSymbol or IPropertySymbol or IEventSymbol) || called is not (IMethodSymbol or IPropertySymbol or IEventSymbol))
             return true;
 
-         var member = GetMemberTarget(GetAccessorOwner(called));
+         var member = GetMemberTarget(GetAccessorOwner(called.OriginalDefinition));
          if (IsSameSymbol(member, _target) || member.IsStatic)
             return true;
 
@@ -3195,8 +3199,8 @@ internal static class ReferenceSearch
    /// The search follows the inheritance hierarchy one way from <paramref name="symbol"/>, to the members it overrides
    /// or implements and to the members that override or implement it. A use of one of those members counts as
    /// <see cref="CallRules"/> says, and carries that member as <see cref="CallSite.Through"/>, see
-   /// <see cref="GetDirectForms"/>. A use that the compiler inserts and that find-references misses counts only when its
-   /// receiver can run the searched member, see <see cref="FindImplicitCallsInHierarchyAsync"/>.
+   /// <see cref="GetDirectForms"/>. A use that the compiler inserts and that find-references misses counts as a written
+   /// call to the member it binds to, see <see cref="FindInsertedCallsInHierarchyAsync"/>.
    /// For an accessor, a reference counts only when it gets or sets the value with that accessor.
    /// A use in a file that several projects compile is listed once, under the calling symbol of the first project
    /// that reports it. A use in an initializer or in top-level statements counts under the member that declares it,
@@ -3267,13 +3271,56 @@ internal static class ReferenceSearch
             callers.Add(callingSymbol, [new CallSite(location, Through: null)]);
       }
 
-      foreach (var (call, bound) in await FindImplicitCallsInHierarchyAsync(filter, solution, cancellationToken))
+      foreach (var (call, bound) in await FindInsertedCallsInHierarchyAsync(symbol, baseMembers, solution, cancellationToken))
       {
-         if (sites.Add(call.Location) && GetCallingSymbol(call.Model, call.Location.SourceSpan.Start, cancellationToken) is { } callingSymbol)
+         // A site makes several calls, so one that the rules drop leaves the site to the others.
+         if (sites.Contains(call.Location) || !await rules.CountsAsync(call.Member, call.Location, cancellationToken))
+            continue;
+
+         sites.Add(call.Location);
+         if (GetCallingSymbol(call.Model, call.Location.SourceSpan.Start, cancellationToken) is { } callingSymbol)
             callers.Add(callingSymbol, [new CallSite(call.Location, GetThrough(directForms, bound))]);
       }
 
       return callers.ToSourceOrderedList();
+   }
+
+   /// <summary>
+   /// Returns the calls that the compiler inserts and that bind to a member of the hierarchy of
+   /// <paramref name="symbol"/>, each with that member as <see cref="GetMemberTarget"/> gives it.
+   /// </summary>
+   /// <remarks>
+   /// The hierarchy is what find-callers follows for a written call: the symbol, the members it overrides or
+   /// implements, and the members that override or implement it, see <see cref="FindCalledMemberAsync"/>. The scan
+   /// covers the shapes of the symbol and of each member it overrides or implements, as the shapes follow the names
+   /// that the compiler looks members up by, and the members below the symbol share those names. The Add of a class
+   /// is decided by its derived classes, see <see cref="ImplicitCalls.GetAddBaseClass"/>.
+   /// </remarks>
+   private static async Task<List<(ImplicitCall Call, ISymbol Bound)>> FindInsertedCallsInHierarchyAsync(
+      ISymbol symbol, Dictionary<ISymbol, List<ISymbol>> baseMembers, Solution solution, CancellationToken cancellationToken)
+   {
+      var target = GetMemberTarget(symbol.OriginalDefinition);
+      List<ISymbol> members = [target, .. await GetBaseMembersAsync(target, baseMembers, solution, cancellationToken)];
+      var shapes = ImplicitCallShapes.None;
+      foreach (var member in members)
+      {
+         shapes |= ImplicitCalls.GetShapes(member);
+         if (ImplicitCalls.GetAddBaseClass(member) is { } owner
+            && (await SymbolFinder.FindDerivedClassesAsync(owner, solution, transitive: true, cancellationToken: cancellationToken)).Any(ImplicitCalls.IsEnumerable))
+            shapes |= ImplicitCallShapes.CollectionExpression;
+      }
+
+      if (shapes == ImplicitCallShapes.None)
+         return [];
+
+      var calls = new List<(ImplicitCall Call, ISymbol Bound)>();
+      foreach (var call in await FindImplicitCallsAsync(solution, members, shapes, cancellationToken))
+      {
+         if (await FindCalledMemberAsync([GetMemberTarget(call.Member)], target, baseMembers, solution, cancellationToken) is { } bound)
+            calls.Add((call, bound));
+      }
+
+      return calls;
    }
 
    /// <summary>
