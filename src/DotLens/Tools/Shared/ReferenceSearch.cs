@@ -68,7 +68,9 @@ internal static class ReferenceSearch
    /// </summary>
    /// <remarks>
    /// Each reference that <see cref="SymbolFinder"/> reports counts, except those that <see cref="UseScope.References"/>
-   /// leaves out.
+   /// leaves out. A call that the compiler inserts and that binds to one of the definitions left counts as a written call
+   /// there, see <see cref="FindInsertedReferencesAsync"/>, and a site that <see cref="SymbolFinder"/> reports is listed
+   /// once.
    /// <para>
    /// For an event's add or remove accessor, the references are the uses of the event that run the accessor, see
    /// <see cref="RunsEventAccessor"/>, as <see cref="SymbolFinder"/> reports no use of the accessor itself.
@@ -146,8 +148,20 @@ internal static class ReferenceSearch
       foreach (var (document, _, location) in await FindPrimaryConstructorBaseCallsAsync(filter.Symbol, solution, cancellationToken))
          references.Add(new SourceReference(FindCalledDefinition(definitions, filter.Symbol) ?? filter.Symbol, document, location, IsImplicit: false));
 
-      foreach (var (call, bound) in await FindImplicitCallsInHierarchyAsync(filter, solution, cancellationToken))
-         references.Add(new SourceReference(FindCalledDefinition(definitions, bound) ?? bound, call.Document, call.Location, IsImplicit: true));
+      if (filter.Scope == UseScope.References)
+      {
+         var sites = new HashSet<Location>(references.Select(reference => reference.Location), SiteComparer.Instance);
+         foreach (var (call, definition) in await FindInsertedReferencesAsync(definitions, solution, cancellationToken))
+         {
+            if (sites.Add(call.Location))
+               references.Add(new SourceReference(definition, call.Document, call.Location, IsImplicit: true));
+         }
+      }
+      else
+      {
+         foreach (var (call, bound) in await FindImplicitCallsInHierarchyAsync(filter, solution, cancellationToken))
+            references.Add(new SourceReference(FindCalledDefinition(definitions, bound) ?? bound, call.Document, call.Location, IsImplicit: true));
+      }
 
       if (indexers.Count == 0)
          return DistinctReferences(references);
@@ -164,8 +178,8 @@ internal static class ReferenceSearch
    }
 
    /// <summary>
-   /// Returns the calls that the compiler inserts and that reach the searched member, see
-   /// <see cref="DispatchFilter"/>, each with the member it binds to.
+   /// Returns the calls that the compiler inserts and that reach the searched member of a
+   /// <see cref="UseScope.Calls"/> search, see <see cref="DispatchFilter"/>, each with the member it binds to.
    /// </summary>
    /// <remarks>
    /// A site that makes several such calls, such as the awaiters of MoveNextAsync and DisposeAsync in one await
@@ -193,6 +207,55 @@ internal static class ReferenceSearch
       }
 
       return calls;
+   }
+
+   /// <summary>
+   /// Returns the calls that the compiler inserts and that bind to one of <paramref name="definitions"/>, each with the
+   /// definition it refers to, see <see cref="FindCalledDefinition"/>.
+   /// </summary>
+   /// <remarks>
+   /// An inserted call refers to the member it binds to, as a written call there would. The scan covers the shapes of
+   /// every definition, as a using on a type parameter binds to IDisposable.Dispose, which the definitions of an
+   /// implementation of it hold.
+   /// </remarks>
+   private static async Task<List<(ImplicitCall Call, ISymbol Definition)>> FindInsertedReferencesAsync(
+      IReadOnlyList<ISymbol> definitions, Solution solution, CancellationToken cancellationToken)
+   {
+      List<ISymbol> members = [.. definitions.Select(definition => GetMemberTarget(definition.OriginalDefinition))];
+      var shapes = await GetInsertedCallShapesAsync(members, solution, cancellationToken);
+      if (shapes == ImplicitCallShapes.None)
+         return [];
+
+      var calls = new List<(ImplicitCall Call, ISymbol Definition)>();
+      foreach (var call in await FindImplicitCallsAsync(solution, members, shapes, cancellationToken))
+      {
+         if (FindCalledDefinition(definitions, GetMemberTarget(call.Member)) is { } definition)
+            calls.Add((call, definition));
+      }
+
+      return calls;
+   }
+
+   /// <summary>
+   /// Returns the kinds of code that can call one of <paramref name="members"/> without naming it, see
+   /// <see cref="ImplicitCalls.GetShapes"/>.
+   /// </summary>
+   /// <remarks>
+   /// The Add of a class is decided by its derived classes, see <see cref="ImplicitCalls.GetAddBaseClass"/>.
+   /// </remarks>
+   private static async Task<ImplicitCallShapes> GetInsertedCallShapesAsync(
+      IEnumerable<ISymbol> members, Solution solution, CancellationToken cancellationToken)
+   {
+      var shapes = ImplicitCallShapes.None;
+      foreach (var member in members)
+      {
+         shapes |= ImplicitCalls.GetShapes(member);
+         if (ImplicitCalls.GetAddBaseClass(member) is { } owner
+            && (await SymbolFinder.FindDerivedClassesAsync(owner, solution, transitive: true, cancellationToken: cancellationToken)).Any(ImplicitCalls.IsEnumerable))
+            shapes |= ImplicitCallShapes.CollectionExpression;
+      }
+
+      return shapes;
    }
 
    /// <summary>
@@ -1063,7 +1126,7 @@ internal static class ReferenceSearch
    /// interface. Other implementations do not count, so a foreach over a framework collection is no call to a user's
    /// Dispose. Explicit uses outside the rule stay as find-references cascades them, except those through base and
    /// those of a hiding member, see <see cref="CallRules"/>. A search for <see cref="UseScope.References"/> runs no
-   /// filter on the uses that find-references reports.
+   /// filter on the uses that find-references reports, nor on the calls that the compiler inserts.
    /// </remarks>
    private sealed class DispatchFilter(ISymbol symbol, Solution solution, DispatchRule rule, UseScope scope)
    {
@@ -3318,23 +3381,15 @@ internal static class ReferenceSearch
    /// The hierarchy is what find-callers follows for a written call: the symbol, the members it overrides or
    /// implements, and the members that override or implement it, see <see cref="FindCalledMemberAsync"/>. The scan
    /// covers the shapes of the symbol and of each member it overrides or implements, as the shapes follow the names
-   /// that the compiler looks members up by, and the members below the symbol share those names. The Add of a class
-   /// is decided by its derived classes, see <see cref="ImplicitCalls.GetAddBaseClass"/>.
+   /// that the compiler looks members up by, and the members below the symbol share those names, see
+   /// <see cref="GetInsertedCallShapesAsync"/>.
    /// </remarks>
    private static async Task<List<(ImplicitCall Call, ISymbol Bound)>> FindInsertedCallsInHierarchyAsync(
       ISymbol symbol, Dictionary<ISymbol, List<ISymbol>> baseMembers, Solution solution, CancellationToken cancellationToken)
    {
       var target = GetMemberTarget(symbol.OriginalDefinition);
       List<ISymbol> members = [target, .. await GetBaseMembersAsync(target, baseMembers, solution, cancellationToken)];
-      var shapes = ImplicitCallShapes.None;
-      foreach (var member in members)
-      {
-         shapes |= ImplicitCalls.GetShapes(member);
-         if (ImplicitCalls.GetAddBaseClass(member) is { } owner
-            && (await SymbolFinder.FindDerivedClassesAsync(owner, solution, transitive: true, cancellationToken: cancellationToken)).Any(ImplicitCalls.IsEnumerable))
-            shapes |= ImplicitCallShapes.CollectionExpression;
-      }
-
+      var shapes = await GetInsertedCallShapesAsync(members, solution, cancellationToken);
       if (shapes == ImplicitCallShapes.None)
          return [];
 

@@ -193,13 +193,14 @@ public class CrossFrameworkFixtureTests : IClassFixture<CrossFrameworkFixtureWor
    /// the other framework, or the member's own explicit interface implementation. HashAny also binds to object's
    /// GetHashCode through netstandard, and is listed once. A loop over IEnumerable&lt;string&gt; and one over
    /// IEnumerable&lt;int&gt; bind to the same IEnumerable&lt;T&gt; and IEnumerator&lt;T&gt; members, so each counts for an
-   /// implementation of either construction.
+   /// implementation of either construction. Both loops dispose through IDisposable.Dispose, so each counts for every
+   /// Dispose that implements it, as the using does.
    /// </summary>
    [Theory]
-   [InlineData("CrossFrameworkLibrary", "CrossFrameworkLibrary.ReflectedResource", "Dispose", new[] { "CrossInterfaceUses.cs:7:7" })]
-   [InlineData("CrossFrameworkLibrary", "CrossFrameworkLibrary.ReflectedExplicitResource", "System.IDisposable.Dispose", new[] { "CrossInterfaceUses.cs:7:7" })]
+   [InlineData("CrossFrameworkLibrary", "CrossFrameworkLibrary.ReflectedResource", "Dispose", new[] { "CrossInterfaceUses.cs:21:7", "CrossInterfaceUses.cs:7:7", "LibraryInterfaceCalls.cs:9:7" })]
+   [InlineData("CrossFrameworkLibrary", "CrossFrameworkLibrary.ReflectedExplicitResource", "System.IDisposable.Dispose", new[] { "CrossInterfaceUses.cs:21:7", "CrossInterfaceUses.cs:7:7", "LibraryInterfaceCalls.cs:9:7" })]
    [InlineData("CrossFrameworkLibrary", "CrossFrameworkLibrary.ReflectedAsyncResource", "DisposeAsync", new[] { "CrossInterfaceUses.cs:14:7" })]
-   [InlineData("CrossFrameworkLibrary", "CrossFrameworkLibrary.ReflectedCursor", "Dispose", new[] { "CrossInterfaceUses.cs:21:7", "CrossInterfaceUses.cs:7:7" })]
+   [InlineData("CrossFrameworkLibrary", "CrossFrameworkLibrary.ReflectedCursor", "Dispose", new[] { "CrossInterfaceUses.cs:21:7", "CrossInterfaceUses.cs:7:7", "LibraryInterfaceCalls.cs:9:7" })]
    [InlineData("CrossFrameworkLibrary", "CrossFrameworkLibrary.ReflectedCursor", "Current", new[] { "CrossInterfaceUses.cs:21:7", "LibraryInterfaceCalls.cs:9:7", "ReflectedInterfaces.cs:47:34" })]
    [InlineData("CrossFrameworkLibrary", "CrossFrameworkLibrary.ReflectedSequence", "GetEnumerator", new[] { "CrossInterfaceUses.cs:21:7", "LibraryInterfaceCalls.cs:9:7", "ReflectedInterfaces.cs:38:47" })]
    [InlineData("CrossFrameworkTestProject", "CrossFrameworkTestProject.LocalWords", "GetEnumerator", new[] { "CrossInterfaceUses.cs:21:7", "LibraryInterfaceCalls.cs:9:7", "LocalWords.cs:10:47" })]

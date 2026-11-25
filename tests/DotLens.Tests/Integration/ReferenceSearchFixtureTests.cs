@@ -520,7 +520,7 @@ public class ReferenceSearchFixtureTests : IClassFixture<ReferenceSearchFixtureW
    /// The sites in SiblingThroughMetadataCalls.cs that a rename of each member changes, each as line and column. A call
    /// of a member that links to the searched member only through a member from metadata is absent, as tag.ToString()
    /// links through object.ToString and lease.Dispose() through IDisposable.Dispose. The call of object.ToString itself
-   /// stays.
+   /// stays, and so do the calls of IDisposable.Dispose, see <see cref="GetSiblingThroughMetadataSites"/>.
    /// </summary>
    private static readonly Dictionary<string, (int Line, int Column)[]> SiblingThroughMetadataSites = new()
    {
@@ -531,6 +531,19 @@ public class ReferenceSearchFixtureTests : IClassFixture<ReferenceSearchFixtureW
 
    public static TheoryData<string> SiblingThroughMetadataMembers => [.. SiblingThroughMetadataSites.Keys];
 
+   /// <summary>
+   /// Returns the sites of <see cref="SiblingThroughMetadataSites"/> for the member, each as file, line and column.
+   /// </summary>
+   /// <remarks>
+   /// SiblingHandle.Dispose implements IDisposable.Dispose, so the loops, spreads and usings of the project that call
+   /// IDisposable.Dispose count too, see <see cref="ImplicitCallTests.DisposeThroughInterfaceSites"/>.
+   /// </remarks>
+   private static List<(string File, int Line, int Column)> GetSiblingThroughMetadataSites(string member) =>
+   [
+      .. SiblingThroughMetadataSites[member].Select(site => (SiblingThroughMetadataCalls, site.Line, site.Column)),
+      .. member == "SiblingHandle.Dispose" ? ImplicitCallTests.DisposeThroughInterfaceSites.Select(site => (site.File, site.Line, site.Column)) : [],
+   ];
+
    [Theory]
    [MemberData(nameof(SiblingThroughMetadataMembers))]
    public async Task FindReferences_SiblingThroughMetadataMember_ListsOnlyTheSitesThatARenameChanges(string member)
@@ -539,11 +552,9 @@ public class ReferenceSearchFixtureTests : IClassFixture<ReferenceSearchFixtureW
          .FindReferencesAsync(new LookupByName { Name = member }, cancellationToken: CT);
 
       var references = result.Data.References ?? throw new InvalidOperationException("Compact verbosity lists references");
-      Assert.Equivalent(
-         SiblingThroughMetadataSites[member].Select(site => (SiblingThroughMetadataCalls, site.Line, site.Column)),
-         references.Select(r => (r.FilePath, r.Line, r.Column)),
-         strict: true);
-      Assert.Equal(SiblingThroughMetadataSites[member].Length, result.Data.TotalReferences);
+      var expected = GetSiblingThroughMetadataSites(member);
+      Assert.Equivalent(expected, references.Select(r => (r.FilePath, r.Line, r.Column)), strict: true);
+      Assert.Equal(expected.Count, result.Data.TotalReferences);
    }
 
    [Theory]
@@ -553,9 +564,10 @@ public class ReferenceSearchFixtureTests : IClassFixture<ReferenceSearchFixtureW
       var result = await new AnalyzeChangeImpactTool(_fixture.Workspace, new SymbolLookupService(_fixture.Workspace))
          .AnalyzeChangeImpactAsync(new LookupByName { Name = member }, ChangeType.Rename, "Renamed", cancellationToken: CT);
 
-      Assert.Equal(SiblingThroughMetadataSites[member].Length, result.Data.ReferenceCount);
+      var expected = GetSiblingThroughMetadataSites(member);
+      Assert.Equal(expected.Count, result.Data.ReferenceCount);
       Assert.Equivalent(
-         SiblingThroughMetadataSites[member].Select(site => (SiblingThroughMetadataCalls, site.Line, site.Column, false)),
+         expected.Select(site => (site.File, site.Line, site.Column, false)),
          (result.Data.ImpactedLocations ?? throw new InvalidOperationException("Compact verbosity lists locations"))
             .Select(l => (l.FilePath, l.Line, l.Column, l.IsDefinition)),
          strict: true);
@@ -568,7 +580,7 @@ public class ReferenceSearchFixtureTests : IClassFixture<ReferenceSearchFixtureW
       var result = await new AnalyzeMethodTool(_fixture.Workspace, new SymbolLookupService(_fixture.Workspace))
          .AnalyzeMethodAsync(new LookupByName { Name = member }, cancellationToken: CT);
 
-      Assert.Equal(SiblingThroughMetadataSites[member].Length, result.Data.CallerCount);
+      Assert.Equal(GetSiblingThroughMetadataSites(member).Count, result.Data.CallerCount);
    }
 
    // The workspace gives a generated document a path under the target's intermediate directory.

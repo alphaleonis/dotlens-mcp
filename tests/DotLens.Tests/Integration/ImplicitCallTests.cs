@@ -41,10 +41,10 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
    /// The foreach loops, spreads and usings of the fixture project that dispose through IDisposable.Dispose.
    /// </summary>
    /// <remarks>
-   /// find_callers lists each under every Dispose that implements IDisposable.Dispose, as it lists a written call
-   /// through it. find_references lists only those whose receiver can run the searched member until dotlens-nt9s.
+   /// find_callers and find_references list each under every Dispose that implements IDisposable.Dispose, as they list a
+   /// written call through it.
    /// </remarks>
-   private static readonly (string Caller, string File, int Line, int Column)[] DisposeThroughInterfaceSites =
+   internal static readonly (string Caller, string File, int Line, int Column)[] DisposeThroughInterfaceSites =
    [
       ("Method Fill", CompilerInsertedAnonymousCollections, 135, 56),
       ("Method Fill", CompilerInsertedAnonymousCollections, 137, 49),
@@ -82,10 +82,12 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
       ("Method StringFeed", OutgoingCallsParity, 885, 7),
    ];
 
+   private static (string File, int Line, int Column)[] DisposeThroughInterfaceFileSites =>
+      [.. DisposeThroughInterfaceSites.Select(site => (site.File, site.Line, site.Column))];
+
    /// <summary>
-   /// The awaits of the fixture project whose awaiter's OnCompleted the builder calls through INotifyCompletion. find_callers
-   /// lists each under every OnCompleted that implements INotifyCompletion.OnCompleted, and find_references lists
-   /// only those of the searched awaiter until dotlens-nt9s.
+   /// The awaits of the fixture project whose awaiter's OnCompleted the builder calls through INotifyCompletion.
+   /// find_callers and find_references list each under every OnCompleted that implements INotifyCompletion.OnCompleted.
    /// </summary>
    private static readonly (string Caller, string File, int Line, int Column)[] OnCompletedThroughInterfaceSites =
    [
@@ -170,14 +172,14 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
 
    /// <summary>
    /// Find-references cascades from CallDerived.Deconstruct through CallBase.Deconstruct to the sibling override, so it
-   /// lists the sibling's deconstruction assignment, which Roslyn's reference search reports. It leaves out the
-   /// sibling's positional pattern, an inserted call, until dotlens-nt9s.
+   /// lists the sibling's deconstruction assignment, which Roslyn's reference search reports, and the sibling's
+   /// positional pattern, an inserted call to the same member.
    /// </summary>
    [Theory]
    [InlineData("ICallSource", new[] { "ViaInterface", "ViaImplementation" })]
    [InlineData("CallSource", new[] { "ViaInterface", "ViaImplementation" })]
    [InlineData("CallBase", new[] { "ViaBase", "ViaDerived", "ViaSibling", "ViaSiblingAssignment" })]
-   [InlineData("CallDerived", new[] { "ViaBase", "ViaDerived", "ViaSiblingAssignment" })]
+   [InlineData("CallDerived", new[] { "ViaBase", "ViaDerived", "ViaSibling", "ViaSiblingAssignment" })]
    public async Task FindReferences_DeconstructInHierarchy_ReportsThePatternsOfTheHierarchyAsCall(string type, string[] users)
    {
       await AssertReferencesAsync(
@@ -199,13 +201,20 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
          (ImplicitCalls, referenceLine, referenceColumn, ReferenceKind.Call));
    }
 
+   /// <summary>
+   /// ImplicitResource.Dispose implements IDisposable.Dispose, so the loops, spreads and usings of
+   /// <see cref="DisposeThroughInterfaceSites"/> count too.
+   /// </summary>
    [Fact]
    public async Task FindReferences_DisposeOfUsingStatementAndDeclaration_ReportsBothAsCall()
    {
       await AssertReferencesAsync(
          new LookupByPosition { FilePath = _fixture.GetPath(ImplicitCalls), Line = 36, Column = 16 },
-         (ImplicitCalls, 86, 7, ReferenceKind.Call),
-         (ImplicitCalls, 90, 7, ReferenceKind.Call));
+         [
+            (ImplicitCalls, 86, 7, ReferenceKind.Call),
+            (ImplicitCalls, 90, 7, ReferenceKind.Call),
+            .. DisposeThroughInterfaceSites.Select(site => (site.File, site.Line, site.Column, ReferenceKind.Call)),
+         ]);
    }
 
    [Fact]
@@ -414,118 +423,95 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
       (string Caller, string File, int Line, int Column)[] throughInterface =
          member == "InsertedHiddenAsyncResource.DisposeAsync" ? [("Method AsyncLoop", CompilerInsertedDispatch, 213, 7)] : [];
 
-      await AssertReferencesAsync(lookup, [.. inserted.Uses.Select(use => (CompilerInsertedCalls, use.Line, use.Column, use.Kind))]);
+      await AssertReferencesAsync(
+         lookup,
+         [.. inserted.Uses.Select(use => (CompilerInsertedCalls, use.Line, use.Column, use.Kind)), .. throughInterface.Select(site => (site.File, site.Line, site.Column, ReferenceKind.Call))]);
       await AssertCallersInAsync(lookup, [.. inserted.Uses.Select(use => (use.Caller, CompilerInsertedCalls, use.Line, use.Column)), .. throughInterface]);
    }
 
    /// <summary>
-   /// Find-references cascades through INotifyCompletion to the OnCompleted of every awaiter, but the awaits of other
-   /// awaiters do not count. The critical awaiter's awaits call UnsafeOnCompleted, so its OnCompleted has no use.
-   /// find_callers lists every await through INotifyCompletion.OnCompleted, see <see cref="OnCompletedThroughInterfaceSites"/>.
+   /// Each awaiter's OnCompleted implements INotifyCompletion.OnCompleted, so every await through it counts, the critical
+   /// awaiter's included, though its own awaits call UnsafeOnCompleted.
    /// </summary>
    [Theory]
    [InlineData("InsertedAwaiter")]
    [InlineData("InsertedCriticalAwaiter")]
-   public async Task FindReferencesAndCallers_OnCompletedOfAwaiter_FindReferencesListsOnlyTheAwaitsOfThatAwaiter(string awaiter)
+   public async Task FindReferencesAndCallers_OnCompletedOfAwaiter_ListEveryAwaitThroughINotifyCompletion(string awaiter)
    {
-      (SymbolLookup Lookup, (string Caller, int Line, int Column)[] Uses) onCompleted = awaiter switch
+      var lookup = awaiter switch
       {
-         "InsertedAwaiter" => (AtCompilerInsertedCalls(18, 16), [("Method Await", 261, 19), ("Method Await", 263, 22)]),
-         "InsertedCriticalAwaiter" => (AtCompilerInsertedCalls(34, 16), []),
+         "InsertedAwaiter" => AtCompilerInsertedCalls(18, 16),
+         "InsertedCriticalAwaiter" => AtCompilerInsertedCalls(34, 16),
          _ => throw new InvalidOperationException($"Unexpected awaiter: {awaiter}"),
       };
 
-      await AssertReferencesAsync(
-         onCompleted.Lookup,
-         [.. onCompleted.Uses.Select(use => (CompilerInsertedCalls, use.Line, use.Column, ReferenceKind.Call))]);
-      await AssertCallersInAsync(onCompleted.Lookup, OnCompletedThroughInterfaceSites);
+      await AssertReferencesAsync(lookup, [.. OnCompletedThroughInterfaceSites.Select(site => (site.File, site.Line, site.Column, ReferenceKind.Call))]);
+      await AssertCallersInAsync(lookup, OnCompletedThroughInterfaceSites);
    }
 
    /// <summary>
-   /// The await usings await a ValueTask, which binds to the UnsafeOnCompleted of a framework awaiter that
-   /// find-references cascades to through ICriticalNotifyCompletion, outside this awaiter's hierarchy. find_callers
-   /// lists every await through ICriticalNotifyCompletion.UnsafeOnCompleted, see
-   /// <see cref="UnsafeOnCompletedThroughInterfaceSites"/>.
+   /// The critical awaiter's UnsafeOnCompleted implements ICriticalNotifyCompletion.UnsafeOnCompleted, so every await
+   /// through it counts, the await usings of a ValueTask included.
    /// </summary>
    [Fact]
-   public async Task FindReferencesAndCallers_UnsafeOnCompletedOfCriticalAwaiter_FindReferencesListsOnlyItsOwnAwait()
+   public async Task FindReferencesAndCallers_UnsafeOnCompletedOfCriticalAwaiter_ListEveryAwaitThroughICriticalNotifyCompletion()
    {
       var lookup = AtCompilerInsertedCalls(36, 16);
 
-      await AssertReferencesAsync(lookup, (CompilerInsertedCalls, 262, 7, ReferenceKind.Call));
+      await AssertReferencesAsync(lookup, [.. UnsafeOnCompletedThroughInterfaceSites.Select(site => (site.File, site.Line, site.Column, ReferenceKind.Call))]);
       await AssertCallersInAsync(lookup, UnsafeOnCompletedThroughInterfaceSites);
    }
 
    /// <summary>
-   /// The loop over a List&lt;int&gt; disposes the list's own enumerator. The loop over an IEnumerable&lt;int&gt; disposes an
-   /// IEnumerator&lt;int&gt;, which BoundaryEnumerator implements and BoundaryResource does not. The using statements of
-   /// ImplicitCalls.cs, which find-references cascades to through IDisposable, dispose an ImplicitResource. find_callers
-   /// lists every loop, spread and using through IDisposable.Dispose, see <see cref="DisposeThroughInterfaceSites"/>.
+   /// Each Dispose implements IDisposable.Dispose, BoundaryResource's too, though no loop's enumerator is a
+   /// BoundaryResource, so every loop, spread and using through IDisposable.Dispose counts.
    /// </summary>
    [Theory]
    [InlineData("BoundaryResource")]
    [InlineData("BoundaryEnumerator")]
    [InlineData("BoundaryDerivedEnumerator")]
-   public async Task FindReferencesAndCallers_DisposeOfForeach_FindReferencesListsOnlyTheLoopsThatCanCallIt(string type)
+   public async Task FindReferencesAndCallers_DisposeOfForeach_ListEveryLoopThroughIDisposable(string type)
    {
-      (int Line, int Column, (string Caller, string File, int Line, int Column)[] Loops) dispose = type switch
+      var (line, column) = type switch
       {
-         "BoundaryResource" => (9, 16, []),
-         "BoundaryEnumerator" => (31, 24, [.. EnumeratorLoops]),
-         "BoundaryDerivedEnumerator" => (38, 25, [.. EnumeratorLoops]),
+         "BoundaryResource" => (9, 16),
+         "BoundaryEnumerator" => (31, 24),
+         "BoundaryDerivedEnumerator" => (38, 25),
          _ => throw new InvalidOperationException($"Unexpected type: {type}"),
       };
-      var lookup = new LookupByPosition { FilePath = _fixture.GetPath(CompilerInsertedBoundaries), Line = dispose.Line, Column = dispose.Column };
+      var lookup = new LookupByPosition { FilePath = _fixture.GetPath(CompilerInsertedBoundaries), Line = line, Column = column };
 
-      await AssertReferencesAsync(lookup, [.. dispose.Loops.Select(loop => (loop.File, loop.Line, loop.Column, ReferenceKind.Call))]);
+      await AssertReferencesAsync(lookup, [.. DisposeThroughInterfaceSites.Select(site => (site.File, site.Line, site.Column, ReferenceKind.Call))]);
       await AssertCallersInAsync(lookup, DisposeThroughInterfaceSites);
    }
 
    /// <summary>
-   /// The loops that can dispose a BoundaryEnumerator: its sequence's, the one over an IEnumerable&lt;int&gt;, and those of
-   /// generic code over an IEnumerable&lt;T&gt; and over a collection type parameter.
-   /// </summary>
-   private static readonly (string Caller, string File, int Line, int Column)[] EnumeratorLoops =
-   [
-      ("Method Loops", CompilerInsertedBoundaries, 59, 7),
-      ("Method Loops", CompilerInsertedBoundaries, 61, 7),
-      ("Method Count", CompilerInsertedGenericReceivers, 40, 7),
-      ("Method Sum", CompilerInsertedGenericReceivers, 49, 7),
-   ];
-
-   /// <summary>
    /// The accesses to a List&lt;int&gt; read List&lt;int&gt;.Count, another implementation of IReadOnlyCollection&lt;int&gt;.Count.
-   /// find_callers also lists the reads of IReadOnlyCollection&lt;T&gt;.Count in CompilerInsertedDispatch.cs, as it lists a
-   /// written call through the interface member, and find_references leaves them out until dotlens-nt9s.
+   /// The reads of IReadOnlyCollection&lt;T&gt;.Count in CompilerInsertedDispatch.cs count, as a written call through the
+   /// interface member does.
    /// </summary>
    [Fact]
-   public async Task FindReferencesAndCallers_CountOfCollection_FindReferencesListsOnlyItsOwnAccesses()
+   public async Task FindReferencesAndCallers_CountOfCollection_ListItsOwnAccessesAndThoseThroughTheInterface()
    {
       var lookup = new LookupByPosition { FilePath = _fixture.GetPath(CompilerInsertedBoundaries), Line = 45, Column = 15 };
+      (string Caller, string File, int Line, int Column)[] sites =
+      [
+         ("Method Counts", CompilerInsertedBoundaries, 69, 17),
+         ("Method Counts", CompilerInsertedBoundaries, 69, 50),
+         ("Method Lists", CompilerInsertedDispatch, 219, 14),
+         ("Method Lists", CompilerInsertedDispatch, 219, 26),
+         ("Method Lists", CompilerInsertedDispatch, 219, 52),
+         ("Method Lists", CompilerInsertedDispatch, 219, 81),
+      ];
 
-      await AssertReferencesAsync(
-         lookup,
-         (CompilerInsertedBoundaries, 69, 17, ReferenceKind.Read),
-         (CompilerInsertedBoundaries, 69, 50, ReferenceKind.Read));
-      await AssertCallersInAsync(
-         lookup,
-         [
-            ("Method Counts", CompilerInsertedBoundaries, 69, 17),
-            ("Method Counts", CompilerInsertedBoundaries, 69, 50),
-            ("Method Lists", CompilerInsertedDispatch, 219, 14),
-            ("Method Lists", CompilerInsertedDispatch, 219, 26),
-            ("Method Lists", CompilerInsertedDispatch, 219, 52),
-            ("Method Lists", CompilerInsertedDispatch, 219, 81),
-         ]);
+      await AssertReferencesAsync(lookup, [.. sites.Select(site => (site.File, site.Line, site.Column, ReferenceKind.Read))]);
+      await AssertCallersInAsync(lookup, sites);
    }
 
    /// <summary>
-   /// Each member is reached through an interface member, a pattern member on a struct, or an extension form. A loop
-   /// counts when a value of its enumerator's static type can be an instance whose implementation is the member: an
-   /// open generic or a variant enumerator, a class that re-implements the interface, a boxed struct, or a class that
-   /// takes a default interface method. Other implementations of the interface do not count for find_references, see
-   /// ReferenceSearch.DispatchFilter. find_callers lists each call through an interface member that the member
-   /// implements, as it lists a written call, until dotlens-nt9s gives find_references the same rule.
+   /// Each member is reached through an interface member, a pattern member on a struct, or an extension form. A call
+   /// through an interface member that the member implements counts as a written call through it does, whatever
+   /// implementations the value it is made on can hold.
    /// </summary>
    [Theory]
    [InlineData("DispatchGenericEnumerator.Dispose")]
@@ -542,54 +528,49 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
    [InlineData("DispatchSpanEnumerator.Dispose")]
    [InlineData("DispatchExtendedSequenceExtensions.GetEnumerator")]
    [InlineData("DispatchBlockSequenceExtensions.GetEnumerator")]
-   public async Task FindReferencesAndCallers_MemberReachedThroughInterfaceOrExtension_FindReferencesListsOnlyTheCallsThatCanRunIt(string member)
+   public async Task FindReferencesAndCallers_MemberReachedThroughInterfaceOrExtension_ListEveryCallThroughTheMembersItImplements(string member)
    {
-      (int Line, int Column, (string Caller, string File, int Line, int Column, ReferenceKind Kind)[] Uses) reached = member switch
+      (int Line, int Column, (string Caller, string File, int Line, int Column)[] Sites) reached = member switch
       {
-         "DispatchGenericEnumerator.Dispose" => (19, 16, [("Method Fill", CompilerInsertedAnonymousCollections, 137, 49, ReferenceKind.Call), ("Method Loops", CompilerInsertedBoundaries, 61, 7, ReferenceKind.Call), ("Method Loops", CompilerInsertedDispatch, 199, 7, ReferenceKind.Call), ("Method Count", CompilerInsertedGenericReceivers, 40, 7, ReferenceKind.Call), ("Method Sum", CompilerInsertedGenericReceivers, 49, 7, ReferenceKind.Call), ("Method Rows", CompilerInsertedGenericReceivers, 85, 7, ReferenceKind.Call)]),
-         "DispatchAsyncEnumerator.MoveNextAsync" => (28, 27, [("Method AsyncLoop", CompilerInsertedDispatch, 213, 7, ReferenceKind.Call)]),
-         "DispatchAsyncEnumerator.DisposeAsync" => (30, 21, [("Method AsyncLoop", CompilerInsertedDispatch, 213, 7, ReferenceKind.Call)]),
-         "DispatchStringEnumerator.Dispose" => (45, 16, [("Method Loops", CompilerInsertedDispatch, 199, 7, ReferenceKind.Call), ("Method Count", CompilerInsertedGenericReceivers, 40, 7, ReferenceKind.Call)]),
-         "DispatchBaseEnumerator.Dispose" => (62, 16, [("Method Loops", CompilerInsertedBoundaries, 61, 7, ReferenceKind.Call), ("Method Loops", CompilerInsertedDispatch, 201, 7, ReferenceKind.Call), ("Method Count", CompilerInsertedGenericReceivers, 40, 7, ReferenceKind.Call), ("Method Sum", CompilerInsertedGenericReceivers, 49, 7, ReferenceKind.Call)]),
-         "DispatchReimplementingEnumerator.Dispose" => (69, 21, [("Method Loops", CompilerInsertedBoundaries, 61, 7, ReferenceKind.Call), ("Method Loops", CompilerInsertedDispatch, 201, 7, ReferenceKind.Call), ("Method Count", CompilerInsertedGenericReceivers, 40, 7, ReferenceKind.Call), ("Method Sum", CompilerInsertedGenericReceivers, 49, 7, ReferenceKind.Call)]),
-         "DispatchStructEnumerator.Dispose" => (91, 16, [("Method Loops", CompilerInsertedBoundaries, 61, 7, ReferenceKind.Call), ("Method Loops", CompilerInsertedDispatch, 203, 7, ReferenceKind.Call), ("Method Count", CompilerInsertedGenericReceivers, 40, 7, ReferenceKind.Call), ("Method Sum", CompilerInsertedGenericReceivers, 49, 7, ReferenceKind.Call)]),
-         "IDispatchDisposable.Dispose" => (103, 21, [("Method Loops", CompilerInsertedBoundaries, 61, 7, ReferenceKind.Call), ("Method Loops", CompilerInsertedDispatch, 205, 7, ReferenceKind.Call), ("Method Count", CompilerInsertedGenericReceivers, 40, 7, ReferenceKind.Call), ("Method Sum", CompilerInsertedGenericReceivers, 49, 7, ReferenceKind.Call)]),
-         "DispatchList.Count" => (128, 15, [("Method Lists", CompilerInsertedDispatch, 219, 14, ReferenceKind.Read), ("Method Lists", CompilerInsertedDispatch, 219, 52, ReferenceKind.Read)]),
-         "DispatchSliceableExtensions.Slice" => (146, 36, [("Method Extended", CompilerInsertedDispatch, 223, 28, ReferenceKind.Call)]),
-         "DispatchPinnedExtensions.GetPinnableReference" => (158, 22, [("Method Extended", CompilerInsertedDispatch, 228, 27, ReferenceKind.Call)]),
-         "DispatchSpanEnumerator.Dispose" => (168, 16, [("Method Extended", CompilerInsertedDispatch, 224, 7, ReferenceKind.Call), ("Method Extended", CompilerInsertedDispatch, 226, 7, ReferenceKind.Call)]),
-         "DispatchExtendedSequenceExtensions.GetEnumerator" => (179, 41, [("Method Extended", CompilerInsertedDispatch, 224, 7, ReferenceKind.Call)]),
-         "DispatchBlockSequenceExtensions.GetEnumerator" => (190, 37, [("Method Extended", CompilerInsertedDispatch, 226, 7, ReferenceKind.Call)]),
+         "DispatchGenericEnumerator.Dispose" => (19, 16, DisposeThroughInterfaceSites),
+         "DispatchAsyncEnumerator.MoveNextAsync" => (28, 27, [("Method AsyncLoop", CompilerInsertedDispatch, 213, 7)]),
+         "DispatchAsyncEnumerator.DisposeAsync" => (30, 21, [("Method Release", CompilerInsertedCalls, 294, 7), ("Method AsyncLoop", CompilerInsertedDispatch, 213, 7)]),
+         "DispatchStringEnumerator.Dispose" => (45, 16, DisposeThroughInterfaceSites),
+         "DispatchBaseEnumerator.Dispose" => (62, 16, DisposeThroughInterfaceSites),
+         "DispatchReimplementingEnumerator.Dispose" => (69, 21, DisposeThroughInterfaceSites),
+         "DispatchStructEnumerator.Dispose" => (91, 16, DisposeThroughInterfaceSites),
+         "IDispatchDisposable.Dispose" => (103, 21, DisposeThroughInterfaceSites),
+         "DispatchList.Count" =>
+         (
+            128,
+            15,
+            [
+               ("Method Lists", CompilerInsertedDispatch, 219, 14),
+               ("Method Lists", CompilerInsertedDispatch, 219, 26),
+               ("Method Lists", CompilerInsertedDispatch, 219, 52),
+               ("Method Lists", CompilerInsertedDispatch, 219, 81),
+            ]
+         ),
+         "DispatchSliceableExtensions.Slice" => (146, 36, [("Method Extended", CompilerInsertedDispatch, 223, 28)]),
+         "DispatchPinnedExtensions.GetPinnableReference" => (158, 22, [("Method Extended", CompilerInsertedDispatch, 228, 27)]),
+         "DispatchSpanEnumerator.Dispose" => (168, 16, [("Method Extended", CompilerInsertedDispatch, 224, 7), ("Method Extended", CompilerInsertedDispatch, 226, 7)]),
+         "DispatchExtendedSequenceExtensions.GetEnumerator" => (179, 41, [("Method Extended", CompilerInsertedDispatch, 224, 7)]),
+         "DispatchBlockSequenceExtensions.GetEnumerator" => (190, 37, [("Method Extended", CompilerInsertedDispatch, 226, 7)]),
          _ => throw new InvalidOperationException($"Unexpected member: {member}"),
       };
       var lookup = new LookupByPosition { FilePath = _fixture.GetPath(CompilerInsertedDispatch), Line = reached.Line, Column = reached.Column };
-      (string Caller, string File, int Line, int Column)[] callerSites = member switch
-      {
-         "DispatchGenericEnumerator.Dispose" or "DispatchStringEnumerator.Dispose" or "DispatchBaseEnumerator.Dispose"
-            or "DispatchReimplementingEnumerator.Dispose" or "DispatchStructEnumerator.Dispose" or "IDispatchDisposable.Dispose" => DisposeThroughInterfaceSites,
-         "DispatchAsyncEnumerator.DisposeAsync" => [("Method Release", CompilerInsertedCalls, 294, 7), ("Method AsyncLoop", CompilerInsertedDispatch, 213, 7)],
-         "DispatchList.Count" =>
-         [
-            ("Method Lists", CompilerInsertedDispatch, 219, 14),
-            ("Method Lists", CompilerInsertedDispatch, 219, 26),
-            ("Method Lists", CompilerInsertedDispatch, 219, 52),
-            ("Method Lists", CompilerInsertedDispatch, 219, 81),
-         ],
-         _ => [.. reached.Uses.Select(use => (use.Caller, use.File, use.Line, use.Column))],
-      };
+      var kind = member == "DispatchList.Count" ? ReferenceKind.Read : ReferenceKind.Call;
 
-      await AssertReferencesAsync(lookup, [.. reached.Uses.Select(use => (use.File, use.Line, use.Column, use.Kind))]);
-      await AssertCallersInAsync(lookup, callerSites);
+      await AssertReferencesAsync(lookup, [.. reached.Sites.Select(site => (site.File, site.Line, site.Column, kind))]);
+      await AssertCallersInAsync(lookup, reached.Sites);
    }
 
    /// <summary>
-   /// The loops of generic code dispose an IEnumerator&lt;T&gt; of the method's own T, or the IEnumerator&lt;int&gt; of a
-   /// collection type parameter. The using disposes a value of a type parameter whose constraint GenericReceiverResource
-   /// meets and the enumerator does not. The loop over an IEnumerable&lt;T[]&gt; disposes an IEnumerator&lt;T[]&gt;, which an
-   /// IEnumerator&lt;int[]&gt; can be, as it can be the covariant IEnumerator&lt;object&gt; of
-   /// CompilerInsertedDispatch.cs. Find-references reports the using itself, and MoveNext at every loop of the project
-   /// whose MoveNext binds to IEnumerator.MoveNext. find_references lists the Dispose of a loop, an inserted call, only
-   /// where its receiver can run the searched member until dotlens-nt9s.
+   /// The loops of generic code dispose an IEnumerator&lt;T&gt; of the method's own T, the IEnumerator&lt;int&gt; of a
+   /// collection type parameter or an IEnumerator&lt;T[]&gt;, and the using disposes a value of a type parameter. Each
+   /// Dispose implements IDisposable.Dispose, so every loop, spread and using through it counts, see
+   /// <see cref="DisposeThroughInterfaceSites"/>. MoveNext counts at every loop and spread of the project whose MoveNext
+   /// binds to IEnumerator.MoveNext.
    /// </summary>
    [Theory]
    [InlineData("GenericReceiverEnumerator.Dispose")]
@@ -600,13 +581,13 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
    {
       (int Line, int Column, (string File, int Line, int Column)[] Uses) called = member switch
       {
-         "GenericReceiverEnumerator.Dispose" =>
-         (19, 16, [(CompilerInsertedGenericReceivers, 40, 7), (CompilerInsertedGenericReceivers, 49, 7), (CompilerInsertedBoundaries, 61, 7)]),
+         "GenericReceiverEnumerator.Dispose" => (19, 16, DisposeThroughInterfaceFileSites),
          "GenericReceiverEnumerator.MoveNext" =>
          (
             13,
             16,
             [
+               (CompilerInsertedAnonymousCollections, 137, 49),
                (CompilerInsertedBoundaries, 61, 7),
                (CompilerInsertedCalls, 301, 7),
                (CompilerInsertedDispatch, 199, 7),
@@ -625,13 +606,8 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
                (OutgoingCallsParity, 885, 7),
             ]
          ),
-         "ArrayReceiverEnumerator.Dispose" =>
-         (
-            75,
-            16,
-            [(CompilerInsertedDispatch, 199, 7), (CompilerInsertedGenericReceivers, 40, 7), (CompilerInsertedGenericReceivers, 85, 7)]
-         ),
-         "GenericReceiverResource.Dispose" => (30, 16, [(CompilerInsertedGenericReceivers, 57, 7)]),
+         "ArrayReceiverEnumerator.Dispose" => (75, 16, DisposeThroughInterfaceFileSites),
+         "GenericReceiverResource.Dispose" => (30, 16, DisposeThroughInterfaceFileSites),
          _ => throw new InvalidOperationException($"Unexpected member: {member}"),
       };
 
@@ -762,8 +738,9 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
    /// <summary>
    /// Each member is the Add that a collection expression calls for an element or a spread, or the constructor or the
    /// builder method that a params collection calls at the call site. Find-references reports the constructor and the
-   /// builder method of a collection expression with brackets itself. An Add through an interface reaches only the
-   /// implementations that the collection type can hold, see ReferenceSearch.DispatchFilter.
+   /// builder method of a collection expression with brackets itself. An Add through an interface counts as a written
+   /// call through it does. Find-references also cascades from CollectedImplementation.Add through ICollectedItems.Add
+   /// to OtherCollectedImplementation.Add, so it lists the collection expression that binds to that sibling.
    /// </summary>
    [Theory]
    [InlineData("CollectedItems()")]
@@ -791,8 +768,11 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
          _ => throw new InvalidOperationException($"Unexpected member: {member}"),
       };
       var lookup = new LookupByPosition { FilePath = _fixture.GetPath(CompilerInsertedCollections), Line = inserted.Line, Column = inserted.Column };
+      (int Line, int Column, ReferenceKind Kind)[] sibling = member == "CollectedImplementation.Add" ? [(115, 45, ReferenceKind.Call)] : [];
 
-      await AssertReferencesAsync(lookup, [.. inserted.Uses.Select(use => (CompilerInsertedCollections, use.Line, use.Column, use.Kind))]);
+      await AssertReferencesAsync(
+         lookup,
+         [.. inserted.Uses.Select(use => (CompilerInsertedCollections, use.Line, use.Column, use.Kind)), .. sibling.Select(use => (CompilerInsertedCollections, use.Line, use.Column, use.Kind))]);
       await AssertCallersInAsync(lookup, [.. inserted.Uses.Select(use => (use.Caller, CompilerInsertedCollections, use.Line, use.Column))]);
    }
 
@@ -1017,8 +997,8 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
 
    /// <summary>
    /// Each operator is declared in an extension block, or is a user-defined compound assignment or increment that the
-   /// compound assignment, ++ or -- calls on its operand. A call through a base or interface operator reaches the
-   /// searched operator's hierarchy, see ReferenceSearch.DispatchFilter.
+   /// compound assignment, ++ or -- calls on its operand. A call through a base or interface operator counts as a written
+   /// call through it does.
    /// </summary>
    [Theory]
    [InlineData("OperatorValueExtensions.operator +")]
@@ -1121,12 +1101,12 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
       var lookup = new LookupByPosition { FilePath = _fixture.GetPath(CompilerInsertedSpreads), Line = declared.Line, Column = declared.Column };
 
       // SpreadCountedEnumerator.Dispose implements IDisposable.Dispose, see DisposeThroughInterfaceSites.
-      (string Caller, string File, int Line, int Column)[] callerSites = member == "SpreadCountedEnumerator.Dispose"
+      (string Caller, string File, int Line, int Column)[] sites = member == "SpreadCountedEnumerator.Dispose"
          ? DisposeThroughInterfaceSites
          : [.. declared.Uses.Select(use => (use.Caller, CompilerInsertedSpreads, use.Line, use.Column))];
 
-      await AssertReferencesAsync(lookup, [.. declared.Uses.Select(use => (CompilerInsertedSpreads, use.Line, use.Column, declared.Kind))]);
-      await AssertCallersInAsync(lookup, callerSites);
+      await AssertReferencesAsync(lookup, [.. sites.Select(site => (site.File, site.Line, site.Column, declared.Kind))]);
+      await AssertCallersInAsync(lookup, sites);
    }
 
    /// <summary>

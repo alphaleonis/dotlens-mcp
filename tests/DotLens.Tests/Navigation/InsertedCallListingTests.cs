@@ -1,4 +1,5 @@
 using DotLens.Infrastructure.SymbolLookup;
+using DotLens.Tools.Intelligence;
 using DotLens.Tools.Navigation;
 using DotLens.Tools.Shared;
 using Xunit;
@@ -6,21 +7,28 @@ using Xunit;
 namespace DotLens.Tests.Navigation;
 
 /// <summary>
-/// Covers how find_callers lists a call that the compiler inserts: exactly as a written call to the member it binds
-/// to in the same place, with the same calling member and the same <c>through</c>.
+/// Covers how find_callers, find_references and analyze_change_impact list a call that the compiler inserts: exactly as
+/// a written call to the member it binds to in the same place. find_callers lists it with the same calling member and
+/// the same <c>through</c>, and find_references and analyze_change_impact under the same searched members, with the same
+/// kind.
 /// </summary>
 [Collection("TestFixtures")]
 public class InsertedCallListingTests : TestFixtureTestBase
 {
    private const string Fixture = "Calls/InsertedCallListing.cs";
+   private const string SiblingFixture = "Calls/InsertedCallSiblings.cs";
 
    private FindCallersTool _tool = null!;
+   private FindReferencesTool _references = null!;
+   private AnalyzeChangeImpactTool _impact = null!;
 
    public InsertedCallListingTests(TestFixturesCollectionFixture fixture) : base(fixture) { }
 
    public override ValueTask InitializeAsync()
    {
       _tool = new FindCallersTool(Workspace, new SymbolLookupService(Workspace));
+      _references = new FindReferencesTool(Workspace, new SymbolLookupService(Workspace));
+      _impact = new AnalyzeChangeImpactTool(Workspace, new SymbolLookupService(Workspace));
       return ValueTask.CompletedTask;
    }
 
@@ -85,6 +93,38 @@ public class InsertedCallListingTests : TestFixtureTestBase
       ("InsertedCallListing.PairLabel", 94, 10, "IListingPair.Deconstruct"),
    ];
 
+   /// <summary>
+   /// The members of each kind that find_references and analyze_change_impact are run on, the interface member and its
+   /// implementation where the fixture names both, and the sites in the fixture that they list for each, with the kind
+   /// of each reference.
+   /// </summary>
+   /// <remarks>
+   /// Each member's definitions hold the member that both calls of the kind bind to: the interface member, or for a
+   /// collection expression ListingBag.Add, and for the using on a type parameter IDisposable.Dispose, which
+   /// ListingResource.Dispose implements.
+   /// </remarks>
+   private static readonly Dictionary<string, (string[] Members, (int Line, int Column, ReferenceKind Kind)[] Sites)> ReferenceKinds = new()
+   {
+      ["PositionalPattern"] = (["ListingPair.Deconstruct", "IListingPair.Deconstruct"], PairReferenceSites),
+      ["SwitchArmPattern"] = (["ListingPair.Deconstruct", "IListingPair.Deconstruct"], PairReferenceSites),
+      ["CollectionExpressionAdd"] = (
+         ["ListingBag.Add", "IListingAdder.Add"],
+         [(101, 13, ReferenceKind.Call), (102, 25, ReferenceKind.Call), (102, 28, ReferenceKind.Call), (103, 11, ReferenceKind.Call)]),
+      ["SpreadGetEnumerator"] = (
+         ["ListingItems.GetEnumerator", "IListingItems.GetEnumerator"],
+         [(109, 17, ReferenceKind.Call), (110, 15, ReferenceKind.Call)]),
+      ["AwaitIsCompleted"] = (
+         ["ListingAwaiter.IsCompleted", "IListingAwaiter.IsCompleted"],
+         [(116, 19, ReferenceKind.Read), (118, 14, ReferenceKind.Read)]),
+      ["AwaitGetResult"] = (
+         ["ListingAwaiter.GetResult", "IListingAwaiter.GetResult"],
+         [(117, 19, ReferenceKind.Call), (118, 14, ReferenceKind.Call)]),
+      ["TypeParameterUsing"] = (["ListingResource.Dispose"], [(124, 16, ReferenceKind.Call), (125, 7, ReferenceKind.Call)]),
+   };
+
+   private static (int Line, int Column, ReferenceKind Kind)[] PairReferenceSites =>
+      [(85, 12, ReferenceKind.Call), (86, 22, ReferenceKind.Call), (91, 12, ReferenceKind.Call), (94, 10, ReferenceKind.Call)];
+
    public static TheoryData<string> KindNames => [.. Kinds.Keys];
 
    /// <summary>
@@ -112,6 +152,108 @@ public class InsertedCallListingTests : TestFixtureTestBase
       var writtenSite = Assert.Single(sites, site => (site.Line, site.Column) == written);
       var insertedSite = Assert.Single(sites, site => (site.Line, site.Column) == inserted);
       Assert.Equal((writtenSite.Item1, writtenSite.Item4), (insertedSite.Item1, insertedSite.Item4));
+   }
+
+   /// <summary>
+   /// The references outside the fixture count only for ListingResource.Dispose, whose IDisposable.Dispose every using
+   /// and foreach of the project can call, so only the fixture's sites are compared.
+   /// </summary>
+   [Theory]
+   [MemberData(nameof(KindNames))]
+   public async Task FindReferences_InsertedCall_IsListedLikeTheWrittenCallToTheSameMember(string kind)
+   {
+      var (_, _, written, inserted) = Kinds[kind];
+      var (members, expected) = ReferenceKinds[kind];
+      var fixturePath = GetCoreTestProjectPath(Fixture);
+
+      Assert.NotEmpty(members);
+      foreach (var member in members)
+      {
+         var result = await _references.FindReferencesAsync(new LookupByName { Name = member, Project = "CoreTestProject" }, maxResults: 1000, cancellationToken: CT);
+         var references = result.Data.References ?? throw new InvalidOperationException("Compact verbosity lists references");
+         var sites = references
+            .Where(reference => GetAbsolutePath(reference.FilePath) == fixturePath)
+            .Select(reference => (reference.Line, reference.Column, reference.Kind))
+            .ToList();
+
+         Assert.Equal(references.Count, result.Data.TotalReferences);
+         if (kind != "TypeParameterUsing")
+            Assert.Equal(references.Count, sites.Count);
+         Assert.Equivalent(expected, sites, strict: true);
+         var writtenSite = Assert.Single(sites, site => (site.Line, site.Column) == written);
+         var insertedSite = Assert.Single(sites, site => (site.Line, site.Column) == inserted);
+         Assert.Equal(writtenSite.Kind, insertedSite.Kind);
+      }
+   }
+
+   /// <summary>
+   /// analyze_change_impact takes its locations from the same search as find_references, see
+   /// <see cref="FindReferences_InsertedCall_IsListedLikeTheWrittenCallToTheSameMember"/>.
+   /// </summary>
+   [Theory]
+   [MemberData(nameof(KindNames))]
+   public async Task AnalyzeChangeImpact_InsertedCall_IsListedLikeTheWrittenCallToTheSameMember(string kind)
+   {
+      var (_, _, written, inserted) = Kinds[kind];
+      var (members, expected) = ReferenceKinds[kind];
+      var fixturePath = GetCoreTestProjectPath(Fixture);
+
+      Assert.NotEmpty(members);
+      foreach (var member in members)
+      {
+         var result = await _impact.AnalyzeChangeImpactAsync(
+            new LookupByName { Name = member, Project = "CoreTestProject" }, ChangeType.Rename, "Renamed", maxLocations: 1000, cancellationToken: CT);
+         var locations = result.Data.ImpactedLocations ?? throw new InvalidOperationException("Compact verbosity lists locations");
+         var sites = locations
+            .Where(location => GetAbsolutePath(location.FilePath) == fixturePath)
+            .Select(location => (location.Line, location.Column, location.IsDefinition))
+            .ToList();
+
+         Assert.Equal(locations.Count, result.Data.ReferenceCount);
+         if (kind != "TypeParameterUsing")
+            Assert.Equal(locations.Count, sites.Count);
+         Assert.Equivalent(expected.Select(site => (site.Line, site.Column, false)), sites, strict: true);
+         Assert.Single(sites, site => (site.Line, site.Column) == written);
+         Assert.Single(sites, site => (site.Line, site.Column) == inserted);
+      }
+   }
+
+   public static TheoryData<string> SiblingMembers => ["ListingResource.Dispose", "ListingLoopCursor.Dispose"];
+
+   /// <summary>
+   /// The written Dispose and the foreach both bind to ListingLoopCursor.Dispose, which links to ListingResource.Dispose
+   /// only through IDisposable.Dispose, so the searches of ListingResource.Dispose list neither. See
+   /// ReferenceSearch.FindLinkedThroughMetadataAsync for find_references.
+   /// </summary>
+   [Theory]
+   [MemberData(nameof(SiblingMembers))]
+   public async Task InsertedCallBoundToASiblingThroughMetadata_IsListedOnlyWhereTheWrittenCallIs(string member)
+   {
+      (int Line, int Column)[] expected = member == "ListingLoopCursor.Dispose" ? [(25, 14), (26, 7)] : [];
+      var lookup = new LookupByName { Name = member, Project = "CoreTestProject" };
+      var fixturePath = GetCoreTestProjectPath(SiblingFixture);
+
+      var callers = (await _tool.FindCallersAsync(lookup, maxResults: 1000, cancellationToken: CT)).Data.Callers
+         ?? throw new InvalidOperationException("Compact verbosity lists callers");
+      var references = (await _references.FindReferencesAsync(lookup, maxResults: 1000, cancellationToken: CT)).Data.References
+         ?? throw new InvalidOperationException("Compact verbosity lists references");
+      var locations = (await _impact.AnalyzeChangeImpactAsync(lookup, ChangeType.Rename, "Renamed", maxLocations: 1000, cancellationToken: CT)).Data.ImpactedLocations
+         ?? throw new InvalidOperationException("Compact verbosity lists locations");
+
+      Assert.Equivalent(
+         expected.Select(site => ("InsertedCallSiblings.ReleaseLoop", site.Line, site.Column, (string?)null)),
+         callers
+            .Where(caller => GetAbsolutePath(caller.Location.FilePath) == fixturePath)
+            .Select(caller => (Describe(caller.CallingSymbol), caller.Location.Line, caller.Location.Column, caller.Through is { } through ? Describe(through) : null)),
+         strict: true);
+      Assert.Equivalent(
+         expected.Select(site => (site.Line, site.Column, ReferenceKind.Call)),
+         references.Where(reference => GetAbsolutePath(reference.FilePath) == fixturePath).Select(reference => (reference.Line, reference.Column, reference.Kind)),
+         strict: true);
+      Assert.Equivalent(
+         expected.Select(site => (site.Line, site.Column, false)),
+         locations.Where(location => GetAbsolutePath(location.FilePath) == fixturePath).Select(location => (location.Line, location.Column, location.IsDefinition)),
+         strict: true);
    }
 
    // Names a member by its type and name, with the fixture's namespace left out.
