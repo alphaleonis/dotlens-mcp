@@ -39,7 +39,7 @@
 - Iteration 2 (APPROVED, 1 Low): the IAsyncDisposable polyfill theory passes without the key fix (the using scan already finds it); the INotifyCompletion theory guards the key. Left as is. The conductor aligned the AddInitializerCalls summary with its remark.
 - Cost: get_outgoing_calls on one DotLens method is 25-60 ms slower warm (FindCallersAsync 86-149 -> 123-174 ms), consistent with the uncached FindPlatformSubtypesAsync (not profiled); a pass over all 133 ReferenceSearch methods is not slower.
 
-## Open questions
+## Open questions (filed: dotlens-741m)
 
 ### Cache the platform-subtype search, or accept the per-query cost
 - **Kind:** decision

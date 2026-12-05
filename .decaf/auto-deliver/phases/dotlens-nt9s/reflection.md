@@ -18,7 +18,7 @@
 - m1po's example (from decision 2.1) was amended before it was built: an inserted using bound to IDisposable.Dispose is listed on Resource.Dispose, as a written d.Dispose() is (first open question).
 - analyze_method takes no accessor, so "analyze_method follows" does not reach event accessors (second open question).
 
-## Open questions
+## Open questions (filed: dotlens-741m)
 
 ### An inserted using on T : IDisposable is listed in find_references on Resource.Dispose
 - **Kind:** confirm

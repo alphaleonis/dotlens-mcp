@@ -35,7 +35,7 @@
 - Iteration 3 (APPROVED, 1 Low): GetHashCode reads only a struct's first field, so the wording now names only ValueType.Equals; fixed by the conductor.
 - Final differential over the 10 fixture solutions: apart from the new GeneratedRecordReads.cs fixture, nothing is reported unused that v1.1.0 did not report, other than the four approved HandFormattedThroughBase.cs members.
 
-## Open questions
+## Open questions (filed: dotlens-741m)
 
 ### How broad the struct-field rule is
 - **Kind:** confirm

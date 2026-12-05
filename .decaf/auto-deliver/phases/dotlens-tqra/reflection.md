@@ -17,7 +17,7 @@
 - dotlens-jmmq (todo, after dswb): find_callers on `Func<TResult>.Invoke` lists a type reference as a call through the delegate type.
 - Notes added to dotlens-dswb (using over an explicit Dispose missed by find_callers; outgoing now binds a using on a class to the type's Dispose implementation, as Roslyn does) and dotlens-lhi6 (framework-member copies inconsistent across target frameworks).
 
-## Open questions
+## Open questions (filed: dotlens-741m)
 
 ### get_outgoing_calls lists one entry per callee and through, and counts those
 - **Kind:** confirm

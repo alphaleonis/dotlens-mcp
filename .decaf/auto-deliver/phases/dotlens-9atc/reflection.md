@@ -27,7 +27,7 @@
 
 - Injected dotlens-dswb into the plan after phase 3 (blocked by tqra), since its fix must change get_outgoing_calls' `through` too. No remaining phase looks unnecessary.
 
-## Open questions
+## Open questions (filed: dotlens-741m)
 
 ### find_callers no longer lists a using through an interface that only an override re-implements
 - **Kind:** decision

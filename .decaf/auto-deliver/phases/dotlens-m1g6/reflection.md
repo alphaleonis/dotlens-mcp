@@ -14,7 +14,7 @@
 
 - find_references on an accessor has the same gap (Roslyn's FindReferencesAsync also returns nothing); left for dotlens-nt9s, which owns find_references. Noted there.
 
-## Open questions
+## Open questions (filed: dotlens-741m)
 
 ### Should find_callers accept an event itself?
 - **Kind:** decision

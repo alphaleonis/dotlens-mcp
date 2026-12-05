@@ -267,3 +267,8 @@
 - Deleting a search that "the identity rule makes redundant" lost sites the differential caught at once (17 cross-framework implementations): the rule covered symbol matching but not SymbolFinder's hierarchy searches. Run the differential after a pure deletion before writing the replacement, so the gap is measured, not guessed.
 - A scan that adds sites Roslyn also reports must place each site at Roslyn's exact span; a whole-element span against Roslyn's first token defeated the exact-span de-duplication only for multi-token elements, which single-token fixtures never exercise. Ask for multi-token fixtures whenever sites are merged by span.
 - Narrowing a lookup key to the new identity rule (GetPlatformId) silently dropped source polyfills in an unrelated consumer (dynamic uses); when a shared identity helper replaces local comparisons, check each consumer's old key for cases the new one excludes.
+
+## dotlens-ha84 — remove the reachability code, release text (2026-12-06)
+- The DotLens MCP server in an agent's session is the installed release, not the branch. It is a clean v1.1.0 reference for CHANGELOG contrasts, but any "DotLens tool bug" seen through it must be re-checked at HEAD before filing.
+- A CHANGELOG written during a plan drifts silently: the plan never touched it, so every entry described pre-plan rules. Rewrite it from probes on both the release and HEAD, not from commit messages.
+- A pure deletion of ~2300 lines passed a six-tool differential with zero changes; instrumenting the removed gate (does it ever disagree with the check that stays?) was the cheapest proof it was redundant.

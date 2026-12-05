@@ -15,7 +15,7 @@
 - dotlens-nlxu (draft, under nh23): target-typed `new(M)` of a delegate is not listed under its constructor (a new inserted-call kind, out of plan scope; not a v1.1.0 regression).
 - The re-implementation drop (CompilerInsertedDispatch 201) is folded into phase 1's sibling-search decision in `phases/dotlens-9atc/reflection.md`.
 
-## Open questions
+## Open questions (filed: dotlens-741m)
 
 ### Which member a using on a class or struct counts as calling
 - **Kind:** confirm
