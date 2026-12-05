@@ -1,14 +1,20 @@
 using DotLens.Infrastructure;
 using DotLens.Infrastructure.SymbolLookup;
+using DotLens.Tests.Integration;
 using DotLens.Tools.Intelligence;
 using Xunit;
 
 namespace DotLens.Tests.Intelligence;
 
 [Collection("TestFixtures")]
-public class AnalyzeMethodToolTests : TestFixtureTestBase
+public class AnalyzeMethodToolTests : TestFixtureTestBase, IClassFixture<ReferenceSearchFixtureWorkspace>
 {
-   public AnalyzeMethodToolTests(TestFixturesCollectionFixture fixture) : base(fixture) { }
+   private readonly ReferenceSearchFixtureWorkspace _referenceSearch;
+
+   public AnalyzeMethodToolTests(TestFixturesCollectionFixture fixture, ReferenceSearchFixtureWorkspace referenceSearch) : base(fixture)
+   {
+      _referenceSearch = referenceSearch;
+   }
 
    private AnalyzeMethodTool _tool = null!;
 
@@ -185,5 +191,74 @@ public class AnalyzeMethodToolTests : TestFixtureTestBase
             cancellationToken: CT));
 
       Assert.Equal(DotLens.Infrastructure.ErrorCodes.SymbolNotFound, ex.Code);
+   }
+
+   private const string DelegateConstructorFixture = "DelegateConstructorCallers.cs";
+
+   /// <summary>
+   /// Roslyn's reference search reports each use of a delegate's constructor under the delegate type, with the code that
+   /// only names the type. The fixture also converts a method group and a cast method group to the delegate, and creates
+   /// one with a target-typed new, which Roslyn's search does not report. The class constructor of CreatedThing is the
+   /// reference answer. maxIncomingCalls is the number of creations, so a type site listed before a creation would push
+   /// that creation out.
+   /// </summary>
+   [Theory]
+   [InlineData("CreatedCallback")]
+   [InlineData("CreatedThing")]
+   public async Task AnalyzeMethod_DelegateConstructor_ListsTheCreationsThatNameTheTypeLikeAClassConstructor(string type)
+   {
+      (string, int, int)[] expected = type switch
+      {
+         "CreatedCallback" =>
+         [
+            (DelegateConstructorFixture, 22, 25),
+            (DelegateConstructorFixture, 24, 24),
+            (DelegateConstructorFixture, 26, 24),
+         ],
+         "CreatedThing" =>
+         [
+            (DelegateConstructorFixture, 34, 23),
+            (DelegateConstructorFixture, 35, 28),
+         ],
+         _ => throw new InvalidOperationException($"Unexpected type: {type}"),
+      };
+      var tool = new AnalyzeMethodTool(_referenceSearch.Workspace, new SymbolLookupService(_referenceSearch.Workspace));
+
+      var result = await tool.AnalyzeMethodAsync(new LookupByName { Name = $"{type}..ctor" }, maxIncomingCalls: expected.Length, cancellationToken: CT);
+
+      var callers = result.Data.Callers ?? throw new InvalidOperationException("Compact verbosity lists the callers");
+      Assert.Equal(($"ReferenceSearchTestProject.{type}", ".ctor", expected.Length), (result.Data.TypeName, result.Data.MethodName, result.Data.CallerCount));
+      Assert.Equivalent(expected, callers.Select(caller => (Path.GetFileName(caller.FilePath), caller.Line, caller.Column)), strict: true);
+   }
+
+   [Fact]
+   public async Task AnalyzeMethod_DelegateConstructorInSummary_CountsOnlyTheCreations()
+   {
+      var tool = new AnalyzeMethodTool(_referenceSearch.Workspace, new SymbolLookupService(_referenceSearch.Workspace));
+
+      var result = await tool.AnalyzeMethodAsync(
+         new LookupByName { Name = "CreatedCallback..ctor" },
+         verbosity: ToolResultVerbosity.Summary,
+         cancellationToken: CT);
+
+      Assert.Equal((".ctor", 3), (result.Data.MethodName, result.Data.CallerCount));
+      Assert.Null(result.Data.Callers);
+   }
+
+   /// <summary>
+   /// Roslyn's reference search cascades from a delegate's BeginInvoke and EndInvoke to the delegate type too, and the
+   /// fixture calls neither.
+   /// </summary>
+   [Theory]
+   [InlineData("BeginInvoke")]
+   [InlineData("EndInvoke")]
+   public async Task AnalyzeMethod_DelegateAsyncInvoke_ListsNoCodeThatNamesTheType(string method)
+   {
+      var tool = new AnalyzeMethodTool(_referenceSearch.Workspace, new SymbolLookupService(_referenceSearch.Workspace));
+
+      var result = await tool.AnalyzeMethodAsync(new LookupByName { Name = $"CreatedCallback.{method}" }, cancellationToken: CT);
+
+      Assert.Equal((method, 0), (result.Data.MethodName, result.Data.CallerCount));
+      Assert.Equal([], result.Data.Callers ?? throw new InvalidOperationException("Compact verbosity lists the callers"));
    }
 }

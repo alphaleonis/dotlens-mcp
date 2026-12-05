@@ -90,7 +90,13 @@ public class AnalyzeMethodTool
       CancellationToken cancellationToken)
    {
       var solution = _workspaceManager.EnsureSolutionLoaded();
-      var allLocations = await ReferenceSearch.FindReferencesAsync(method, solution, cancellationToken);
+      var allLocations = new List<SourceReference>();
+      foreach (var reference in await ReferenceSearch.FindReferencesAsync(method, solution, cancellationToken))
+      {
+         if (await ReferenceSearch.CountsAsCallAsync(method, reference.Definition, reference.Location, cancellationToken))
+            allLocations.Add(reference);
+      }
+
       var count = allLocations.Count;
 
       if (verbosity == ToolResultVerbosity.Summary)

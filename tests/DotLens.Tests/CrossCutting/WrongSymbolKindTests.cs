@@ -1,5 +1,6 @@
 using DotLens.Infrastructure;
 using DotLens.Infrastructure.SymbolLookup;
+using DotLens.Tests.Integration;
 using DotLens.Tools.Analysis;
 using DotLens.Tools.Intelligence;
 using DotLens.Tools.Navigation;
@@ -17,16 +18,20 @@ namespace DotLens.Tests.CrossCutting;
 /// ConcreteEventSource at 28:14 and the interface IEventSource at 6:18.
 /// </remarks>
 [Collection("TestFixtures")]
-public class WrongSymbolKindTests : TestFixtureTestBase
+public class WrongSymbolKindTests : TestFixtureTestBase, IClassFixture<ReferenceSearchFixtureWorkspace>
 {
    private const string Event = "ConcreteEventSource.StateChanged";
    private const string Class = "ConcreteEventSource";
    private const string Interface = "IEventSource";
 
+   private readonly ReferenceSearchFixtureWorkspace _referenceSearch;
    private SymbolLookupService _lookup = null!;
    private string _file = null!;
 
-   public WrongSymbolKindTests(TestFixturesCollectionFixture fixture) : base(fixture) { }
+   public WrongSymbolKindTests(TestFixturesCollectionFixture fixture, ReferenceSearchFixtureWorkspace referenceSearch) : base(fixture)
+   {
+      _referenceSearch = referenceSearch;
+   }
 
    public override ValueTask InitializeAsync()
    {
@@ -73,6 +78,21 @@ public class WrongSymbolKindTests : TestFixtureTestBase
       var tool = new AnalyzeMethodTool(Workspace, _lookup);
 
       await AssertEventRejectedAsync(target => tool.AnalyzeMethodAsync(target, cancellationToken: CT), "a callable method");
+   }
+
+   /// <summary>
+   /// A delegate's Invoke is a method of the kind that <see cref="DotLens.Tools.Shared.LookupFilters.CallableMethod"/> leaves out.
+   /// </summary>
+   [Fact]
+   public async Task AnalyzeMethod_DelegateInvoke_ReportsWrongSymbolKind()
+   {
+      var tool = new AnalyzeMethodTool(_referenceSearch.Workspace, new SymbolLookupService(_referenceSearch.Workspace));
+
+      var ex = await Assert.ThrowsAsync<ToolException>(() => tool.AnalyzeMethodAsync(new LookupByName { Name = "InvokedCallback.Invoke" }, cancellationToken: CT));
+
+      Assert.Equal(
+         (ErrorCodes.WrongSymbolKind, "Expected a callable method, but the symbol named 'InvokedCallback.Invoke' is the method 'InvokedCallback.Invoke(int)'"),
+         (ex.Code, ex.Message));
    }
 
    [Fact]

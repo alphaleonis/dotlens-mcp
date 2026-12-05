@@ -3276,11 +3276,7 @@ internal static class ReferenceSearch
    /// <see cref="GetDirectForms"/>. A use that the compiler inserts and that find-references misses counts as a written
    /// call to the member it binds to, see <see cref="FindInsertedCallsInHierarchyAsync"/>. So does the Dispose call of a
    /// using, which find-references can report under another member, see <see cref="IsAtUsingAsync"/>.
-   /// Code that names a type counts only in a search for a delegate's constructor, and only as a creation written with
-   /// new, <c>new D(M)</c>. SymbolFinder.FindCallersAsync cascades from a delegate's Invoke and constructor to the
-   /// delegate type, and reports those creations with the code that only names the type, see
-   /// FindCallers_SourceDelegateInvoke_ListsOnlyTheInvocations and
-   /// FindCallers_DelegateConstructor_ListsTheCreationsThatNameTheTypeLikeAClassConstructor.
+   /// Code that names a type counts only as <see cref="CountsAsCallAsync"/> says.
    /// For an accessor, a reference counts only when it gets or sets the value with that accessor, or adds or removes a
    /// handler with it.
    /// A use in a file that several projects compile is listed once, under the calling symbol of the first project
@@ -3309,20 +3305,13 @@ internal static class ReferenceSearch
       var baseMembers = new Dictionary<ISymbol, List<ISymbol>>(SymbolEqualityComparer.Default);
       var rules = new CallRules(searchedMember, solution, baseMembers);
       var directForms = GetDirectForms(symbol);
-      var createdDelegate = symbol is IMethodSymbol { MethodKind: MethodKind.Constructor, ContainingType: { TypeKind: TypeKind.Delegate } delegateType }
-         ? delegateType
-         : null;
       var callers = new CallerList();
       var sites = new HashSet<Location>(SiteComparer.Instance);
       var models = new Dictionary<SyntaxTree, SemanticModel>();
       foreach (var callerInfo in callerInfos)
       {
-         var namesType = callerInfo.CalledSymbol is ITypeSymbol;
-         if (namesType && (createdDelegate is null || !IsSameSymbol(callerInfo.CalledSymbol.OriginalDefinition, createdDelegate.OriginalDefinition)))
-            continue;
-
          var isIndexer = GetIndexer(callerInfo.CalledSymbol) is not null;
-         var through = namesType ? null : GetThrough(symbol, directForms, callerInfo.CalledSymbol);
+         var through = callerInfo.CalledSymbol is ITypeSymbol ? null : GetThrough(symbol, directForms, callerInfo.CalledSymbol);
          var calls = new List<CallSite>();
          foreach (var location in callerInfo.Locations)
          {
@@ -3330,7 +3319,7 @@ internal static class ReferenceSearch
             if (!location.IsInSource
                || sites.Contains(location)
                || await IsAtUsingAsync(location, cancellationToken)
-               || (namesType && !await IsCreatedTypeNameAsync(location, cancellationToken))
+               || !await CountsAsCallAsync(symbol, callerInfo.CalledSymbol, location, cancellationToken)
                || (isIndexer && await IsAtBindingAsync(location, cancellationToken))
                || (eventAccessor is not null && !await RunsEventAccessorAsync(solution, callerInfo.CallingSymbol, location, eventAccessor, models, cancellationToken))
                || !await rules.CountsAsync(callerInfo.CalledSymbol, location, cancellationToken))
@@ -3819,6 +3808,26 @@ internal static class ReferenceSearch
          && token.Span == location.SourceSpan
          && token.Parent is UsingStatementSyntax or LocalDeclarationStatementSyntax;
    }
+
+   /// <summary>
+   /// Returns whether a reference to <paramref name="referenced"/> at <paramref name="location"/> counts as a call in
+   /// a search for <paramref name="searched"/>.
+   /// </summary>
+   /// <remarks>
+   /// A reference to a member always counts here. Code that names a type counts only in a search for a delegate's
+   /// constructor, and only as a creation written with new, <c>new D(M)</c>. SymbolFinder cascades from a delegate's
+   /// constructor, Invoke, BeginInvoke and EndInvoke to the delegate type, and reports those creations with the code
+   /// that only names the type, see FindCallers_SourceDelegateInvoke_ListsOnlyTheInvocations,
+   /// FindCallers_DelegateConstructor_ListsTheCreationsThatNameTheTypeLikeAClassConstructor,
+   /// AnalyzeMethod_DelegateConstructor_ListsTheCreationsThatNameTheTypeLikeAClassConstructor and
+   /// AnalyzeMethod_DelegateAsyncInvoke_ListsNoCodeThatNamesTheType.
+   /// </remarks>
+   internal static async Task<bool> CountsAsCallAsync(
+      ISymbol searched, ISymbol referenced, Location location, CancellationToken cancellationToken) =>
+      referenced is not ITypeSymbol
+      || (searched is IMethodSymbol { MethodKind: MethodKind.Constructor, ContainingType: { TypeKind: TypeKind.Delegate } createdDelegate }
+         && IsSameSymbol(referenced.OriginalDefinition, createdDelegate.OriginalDefinition)
+         && await IsCreatedTypeNameAsync(location, cancellationToken));
 
    /// <summary>
    /// Returns whether <paramref name="location"/> is the name of the type that a creation written with new creates.
