@@ -262,3 +262,8 @@
 - Deleting an analysis removes everything it covered, not just what the spec names: the record-equality analysis also kept plain struct fields used, which the spec never mentioned. Ask the implementer for a differential against main as well as against the release baseline, so a regression against main is visible before review.
 - A filter that re-admits references by syntax (nameof, cref) over a search that walks the hierarchy both ways also admits siblings; key such a filter to the member's own base members from the start.
 - Three `bugs` iterations converged with each round's findings narrower than the last; the review-group pattern (stash the trail, soft-reset to the group tag, then reset --soft to the last task commit) kept one commit per task plus one review-fix commit.
+
+## dotlens-lhi6 — mixed target frameworks (2026-12-05)
+- Deleting a search that "the identity rule makes redundant" lost sites the differential caught at once (17 cross-framework implementations): the rule covered symbol matching but not SymbolFinder's hierarchy searches. Run the differential after a pure deletion before writing the replacement, so the gap is measured, not guessed.
+- A scan that adds sites Roslyn also reports must place each site at Roslyn's exact span; a whole-element span against Roslyn's first token defeated the exact-span de-duplication only for multi-token elements, which single-token fixtures never exercise. Ask for multi-token fixtures whenever sites are merged by span.
+- Narrowing a lookup key to the new identity rule (GetPlatformId) silently dropped source polyfills in an unrelated consumer (dynamic uses); when a shared identity helper replaces local comparisons, check each consumer's old key for cases the new one excludes.

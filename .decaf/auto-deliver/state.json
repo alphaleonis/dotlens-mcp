@@ -2,11 +2,11 @@
   "plan": "dotlens-bomn",
   "tracker": "nibs",
   "integration_branch": "deliver/dotlens-bomn",
-  "current_phase": "dotlens-lhi6",
-  "step": "EXECUTE",
+  "current_phase": null,
+  "step": "SELECT",
   "review_spec": "bugs",
-  "note": "Phase 4 ruy9 done and closed (8e29ad7, 91a422b, b0d6b63; full suite 3167/0). Next: dotlens-lhi6 (phase 5), then ha84 (6). Open questions (not yet filed) in phases/dotlens-9atc, dotlens-m1g6, dotlens-nt9s, dotlens-tqra, dotlens-dswb and dotlens-ruy9 reflection.md.",
+  "note": "Phase 5 lhi6 done and closed (ffde39d, a4fc62c, 7646534; full suite 3214/0). Follow-ups dotlens-8g07, dotlens-hj96 (drafts under nh23). Next: dotlens-ha84 (phase 6, last). Open questions (not yet filed) in phases/dotlens-9atc, m1g6, nt9s, tqra, dswb, ruy9 and lhi6 reflection.md.",
   "exit": "",
   "started_at": "2026-11-25T09:09:27Z",
-  "updated_at": "2026-12-05T20:35:01Z"
+  "updated_at": "2026-12-05T22:25:40Z"
 }
