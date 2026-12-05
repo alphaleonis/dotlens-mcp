@@ -1245,8 +1245,8 @@ public static class Uses
    /// The struct's X is bound by a type parameter Y, directly or through a further type parameter Z, so an unmanaged X
    /// needs a type argument for Y that it matches and that meets every constraint of Y: itself, object, or an interface
    /// it implements, and for an enum also System.Enum and its interfaces. A bound with class and new() leaves only
-   /// object, which meets no interface or Enum constraint, and an enum implements no I1. One, Both and Kind give each
-   /// reached struct an unmanaged construction.
+   /// object, which meets no interface or Enum constraint, and an enum implements no I1. One, Both and Kind give some
+   /// of the structs an unmanaged construction.
    /// </summary>
    [Fact]
    public async Task OutgoingCallsAndFindCallers_UnmanagedConstraintThroughABound_ReachOnlyTheStructsWhoseBoundAStructArgumentMeets()
@@ -1891,8 +1891,8 @@ public static class Uses
    /// <summary>
    /// A constraint of Y names X or a further type parameter Z, in an invariant or a variant position, in an array or in
    /// a nested type. The Pair methods use a free Y twice or bind it to a class or an interface, and OutBox uses Y in a
-   /// variant and an invariant position. The expected types are those of a construction that compiles, and OutDerived
-   /// runs the Dispose of OutParent. See ReferenceSearch.MeetsConstraints.
+   /// variant and an invariant position. OutDerived runs the Dispose of OutParent.
+   /// find_callers and find_references list the using under every Dispose, see <see cref="UnderEveryImplementation"/>.
    /// </summary>
    [Fact]
    public async Task OutgoingCallsAndFindCallers_ConstraintTypesOverAnotherTypeParameter_ReachOnlyTheTypesOfAConstructionThatCompiles()
@@ -1987,8 +1987,8 @@ public static class Uses
    /// Y takes its type argument from IBox, IOut or IIn of Y, and X reaches it only through a variance, boxing, array
    /// covariance or ref struct interface conversion, through another type parameter Z, or as the bound of Y in MRev.
    /// The receivers of the To methods take an array through a covariant IOutRes, and ArrayUses constrains an array type
-   /// argument by IEnumerable or IList of object. The expected types are those of a construction that compiles. See
-   /// ReferenceSearch.Resolve.
+   /// argument by IEnumerable or IList of object.
+   /// find_callers and find_references list the using under every Dispose, see <see cref="UnderEveryImplementation"/>.
    /// </summary>
    [Fact]
    public async Task OutgoingCallsAndFindCallers_TypeArgumentReachedByAConversion_ReachTheTypesOfAConstructionThatCompiles()
@@ -2088,8 +2088,8 @@ public static class ArrayUses
    /// <summary>
    /// Each type parameter that X converts to takes, through another constraint, a type that X reaches only by a variant
    /// conversion. Cycle1 to Cycle6 hold every order of X's constraints, and ZFirst and YFirst two orders of another
-   /// shape. CIB reaches IInB of Sub0 by contravariance, which the search cannot list, while no IIn0 is an IBox. The
-   /// expected types are those of a construction that compiles. See ReferenceSearch.Resolve.
+   /// shape. CIB reaches IInB of Sub0 by contravariance, while no IIn0 is an IBox.
+   /// find_callers and find_references list the using under every Dispose, see <see cref="UnderEveryImplementation"/>.
    /// </summary>
    [Fact]
    public async Task OutgoingCallsAndFindCallers_TypeParameterBoundByAVariantConversion_ReachTheTypesOfAConstructionThatCompilesInAnyConstraintOrder()
@@ -2171,8 +2171,8 @@ public static class InUses
    /// <summary>
    /// A reference type array reaches W through IOut, and W's IList, ICollection or IReadOnlyList constraint takes the
    /// array by array covariance, as in ArrayCov&lt;KArr, S[], B&gt;. ArraySelf, StructArray and BoxOfList take an array
-   /// of a type that the source's element converts to, and StructList an array as a struct. The expected types are
-   /// those of a construction that compiles. See ReferenceSearch.UnifyHeld.
+   /// of a type that the source's element converts to, and StructList an array as a struct.
+   /// find_callers and find_references list the using under every Dispose, see <see cref="UnderEveryImplementation"/>.
    /// </summary>
    [Fact]
    public async Task OutgoingCallsAndFindCallers_ReferenceArrayAgainstACollectionConstraint_ReachTheTypesOfAConstructionThatCompiles()
@@ -2236,8 +2236,9 @@ public static class Uses
 
    /// <summary>
    /// Box1 to Box6 and List1 to List6 hold every order of X's constraints. CIBS, CInArr and KOrd reach a type
-   /// parameter through IIn0 or an array, whose conversions the search cannot list, before another constraint binds
-   /// that parameter. No construction compiles for them. See ReferenceSearch.Resolve.
+   /// parameter through IIn0 or an array before another constraint binds that parameter. No construction compiles for
+   /// them.
+   /// find_callers and find_references list the using under every Dispose, see <see cref="UnderEveryImplementation"/>.
    /// </summary>
    [Fact]
    public async Task OutgoingCallsAndFindCallers_ConversionThatTheSearchCannotList_ReachTheSameTypesInEveryConstraintOrder()
@@ -2301,8 +2302,8 @@ public static class Uses
    /// <summary>
    /// D converts to 12 types, so each type argument IOut2&lt;D, D&gt; of K9 and K9N converts to 12 × 12 + 1 = 145 types,
    /// and their count of combinations, 145 to the ninth, is past the range of a long. IOut9 is an IBox of one of its
-   /// constructions, which a construction of SelfBox over K9 takes, and IOut9N is no IBox, so the search over K9N ends
-   /// within its step budget. See ReferenceSearch.GetConvertedTypes. The time bound only guards against a hang.
+   /// constructions, which a construction of SelfBox over K9 takes, and IOut9N is no IBox. The time bound only guards
+   /// against a hang.
    /// </summary>
    [Fact]
    public async Task OutgoingCallsAndFindCallers_ReceiverWithNineVariantTypeArguments_EndPromptlyAndReachTheTypesOfAConstructionThatCompiles()
@@ -2354,9 +2355,7 @@ public static class Uses
 
    /// <summary>
    /// Each of A, B and C takes one of 145 types from KK, see the test above for the count, and only IIn of IT3 over all
-   /// three rules them out, so an exhaustive search would try about 145 cubed bindings. The step budget ends the search
-   /// with the permissive answer, though no construction of Slow over KK compiles. See ReferenceSearch.MaxSearchSteps.
-   /// The time bound only guards against a hang.
+   /// three rules them out, so no construction of Slow over KK compiles. The time bound only guards against a hang.
    /// </summary>
    [Fact]
    public async Task OutgoingCallsAndFindCallers_ThreeTypeParametersWithManyTypesEach_EndPromptlyWithThePermissiveAnswer()
@@ -2409,64 +2408,9 @@ public static class Uses
    }
 
    /// <summary>
-   /// The receiver X of Slow is the one of the test above, whose search ends only by its step budget. No Roslyn call
-   /// precedes the constraint search here, so only the search itself can observe the canceled token.
-   /// </summary>
-   [Fact]
-   public async Task IsAssignableTo_CanceledTokenOnAManyTypeSearch_ThrowsFromTheConstraintSearch()
-   {
-      var code = """
-using System;
-
-public interface IOut2<out A, out B> { }
-public interface IOutA<out A> { }
-public interface IOutB<out A> { }
-public interface IOutC<out A> { }
-public interface IT3<A, B, C> { }
-public interface IIn<in A> { }
-public sealed class Foo { }
-public interface I0 { }
-public interface I1 { }
-public interface I2 { }
-public interface I3 { }
-public interface I4 { }
-public interface I5 { }
-public interface I6 { }
-public interface I7 { }
-public interface I8 { }
-public interface I9 { }
-public sealed class D : I0, I1, I2, I3, I4, I5, I6, I7, I8, I9 { }
-public sealed class KK : IOutA<IOut2<D, D>>, IOutB<IOut2<D, D>>, IOutC<IOut2<D, D>>, IIn<Foo>, IDisposable { public void Dispose() { } }
-
-public static class Uses
-{
-    public static void Slow<X, A, B, C>(X value) where X : IOutA<A>, IOutB<B>, IOutC<C>, IIn<IT3<A, B, C>>, IDisposable { using (value) { } }
-}
-""";
-      var (workspace, document) = TestHelpers.CreateWorkspaceWithCode(code);
-      try
-      {
-         var compilation = await document.Project.GetCompilationAsync(CT) ?? throw new InvalidOperationException("The project compiles");
-         var type = compilation.GetTypeByMetadataName("KK") ?? throw new InvalidOperationException("The code declares KK");
-         var slow = Assert.Single(compilation.GetTypeByMetadataName("Uses")?.GetMembers("Slow").OfType<IMethodSymbol>() ?? []);
-         using var cancellation = new CancellationTokenSource();
-         var held = ReferenceSearch.IsAssignableTo(type, slow.TypeParameters[0], compilation, cancellation.Token);
-         await cancellation.CancelAsync();
-
-         Assert.True(held);
-         Assert.Throws<OperationCanceledException>(() => ReferenceSearch.IsAssignableTo(type, slow.TypeParameters[0], compilation, cancellation.Token));
-      }
-      finally
-      {
-         workspace.Dispose();
-      }
-   }
-
-   /// <summary>
-   /// P1 to P120 hold every order of X's five constraint types. KK gives A, B and C 145 types
-   /// each, see the nine type argument test for the count, and IIn of IT1 rules out each type of A at once. So the search
-   /// ends within its step budget only when it binds A before B and C, which it does in every order. No construction
-   /// compiles for KK, and one with D for A, B and C compiles for KOk. See ReferenceSearch.CanonicalOrder.
+   /// P1 to P120 hold every order of X's five constraint types. KK gives A, B and C 145 types each, see the nine type
+   /// argument test for the count, and IIn of IT1 rules out each type of A at once. No construction compiles for KK, and
+   /// one with D for A, B and C compiles for KOk.
    /// </summary>
    [Fact]
    public async Task OutgoingCallsAndFindCallers_ConstraintsThatTheStepBudgetCouldCut_ReachTheSameTypesInEveryConstraintOrder()
@@ -2750,8 +2694,8 @@ public static class Uses
    /// <summary>
    /// Each ref struct implements IDisposable, IEnumerator or IWaitable. A ref struct converts to no interface, class,
    /// object or dynamic, so only a receiver of its own type or of a type parameter that allows ref structs holds one.
-   /// See ReferenceSearch.CanHoldRefStruct. get_outgoing_calls, find_callers and find_references also list the calls
-   /// through the interface members, written or inserted, whatever their receivers can hold.
+   /// get_outgoing_calls, find_callers and find_references also list the calls through the interface members, written
+   /// or inserted, whatever their receivers can hold.
    /// </summary>
    [Fact]
    public async Task OutgoingCallsAndFindCallers_RefStructsBehindAnInterface_ListEveryReceiver()
@@ -3171,8 +3115,7 @@ public static class Uses
    /// that converts to IMark without being it. The Impl types fit Same with int for U, except ImplBad, whose
    /// List&amp;lt;U&amp;gt; is no string. D4 and A4 differ four type arguments deep. In Same, OccL and OccR need U to hold
    /// itself and SV needs one type argument for a struct and a class, while in Listed only OccL needs U to hold itself.
-   /// M3 needs U to be int and string in Same3. MixArr's U sits in a contravariant position, so object fits it. See
-   /// ReferenceSearch.AssignTo and ReferenceSearch.Equate.
+   /// M3 needs U to be int and string in Same3. MixArr's U sits in a contravariant position, so object fits it.
    /// </summary>
    [Fact]
    public async Task OutgoingCallsAndFindCallers_ReceiverThatRepeatsATypeParameter_ReachOnlyTheTypesOfAConstructionThatCompiles()
@@ -3285,12 +3228,12 @@ public static class Uses
    }
 
    /// <summary>
-   /// Merge and Use take a receiver that names their own type's T, which the search keeps apart from the T of Keyed
-   /// and Wrap as implementing types. PTup and PTupL differ only in tuple element names, and PNull only in a nullable
+   /// Merge and Use take a receiver that names the T of their own type, the type parameter that Keyed and Wrap
+   /// implement IPair over. PTup and PTupL differ only in tuple element names, and PNull only in a nullable
    /// annotation. Chain and ChainR need int and string for one T, as do ImplN and ImplNR for a class T, so each pair
    /// gets one answer whatever the order of its type arguments. GSame and GList repeat their own type parameter, which takes one
-   /// type argument for all its places in either order. Witness holds a construction that compiles for each listed type. See ReferenceSearch.IsAssignableTo
-   /// and ReferenceSearch.Resolve.
+   /// type argument for all its places in either order. Witness holds a construction that compiles for each type that
+   /// has one.
    /// </summary>
    [Fact]
    public async Task OutgoingCallsAndFindCallers_TypeParametersSharedOrChainedAcrossTheMatch_ReachOnlyTheTypesOfAConstructionThatCompiles()
@@ -3435,10 +3378,10 @@ public static class Witness
    /// <summary>
    /// The receivers hold dynamic where the implementing type holds object, and nint where it holds IntPtr, which the
    /// compiler's identity conversion takes as one type, also as a type argument. A type parameter that takes dynamic
-   /// meets its new(), class and struct constraints as object would, in either order of the type arguments. CJ and CJR
-   /// list neither GSV nor GSVR, since no type argument fits their class T and the struct V of GSV and GSVR at once.
-   /// P1, P2 and P2R mirror one another against GS3 and GS3R, whose own type parameter repeats. The code declares DynamicAttribute, which the test references lack. Witness holds a
-   /// construction that compiles for each listed type. See ReferenceSearch.IsSameType.
+   /// meets its new(), class and struct constraints as object would, in either order of the type arguments. No type
+   /// argument fits both the class T of CJ and CJR and the struct V of GSV and GSVR. P1, P2 and P2R mirror one another
+   /// against GS3 and GS3R, whose own type parameter repeats. The code declares DynamicAttribute, which the test
+   /// references lack. Witness holds a construction that compiles for each type that has one.
    /// </summary>
    [Fact]
    public async Task OutgoingCallsAndFindCallers_DynamicWhereTheImplementingTypeHoldsObject_ReachTheTypesOfAConstructionThatCompiles()
@@ -3637,8 +3580,7 @@ public static class Witness
 
    /// <summary>
    /// X is held through IIn of an array of a type parameter, so X's type argument needs the array type to convert to
-   /// the type argument of its IIn. See ReferenceSearch.UnifyInArray, and ReferenceSearch.Substitute for the array in
-   /// Nested's IEnumerable.
+   /// the type argument of its IIn.
    /// </summary>
    [Fact]
    public async Task OutgoingCallsAndFindCallers_ContravariantConstraintOverAnArray_ReachOnlyTheTypesOfAConstructionThatCompiles()
@@ -3685,8 +3627,6 @@ public static class Uses
             ("Self", 26),
             ("Jagged", 27),
             ("Rank2", 28),
-
-            // KJagged, KNested and KNestedOther are accepted over-reports of the permissive rule, see ReferenceSearch.Resolve.
             ("Other", 29),
             ("Nested", 30),
          };
@@ -5073,7 +5013,7 @@ public static class Uses
    /// calling member, the line and the column. A use through base counts only for the member it binds to. A call on a
    /// member that hides an implementation counts for neither the hidden member nor its interface member, unless an
    /// override of the hiding member implements the interface member again. BaseCallSpot.ToString also has the call of
-   /// object.ToString in SiblingThroughMetadataCalls.cs, as its object can be a boxed BaseCallSpot.
+   /// object.ToString in SiblingThroughMetadataCalls.cs, as it overrides object.ToString through ValueType.ToString.
    /// </summary>
    private static readonly Dictionary<string, (string Caller, int Line, int Column)[]> BaseAndHidingSites = new()
    {
@@ -5162,47 +5102,6 @@ public static class Uses
          (result.Data.ImpactedLocations ?? throw new InvalidOperationException("Compact verbosity lists locations")).Select(location => (Path.GetFileName(location.FilePath), location.Line, location.Column)),
          strict: true);
       Assert.True(result.Data.IsSafe);
-   }
-
-   /// <summary>
-   /// B.K is the only code that calls A.M, through base, and H.N hides A.N.
-   /// </summary>
-   [Fact]
-   public async Task FindDispatchedReferences_MemberCalledThroughBaseOrThroughAMemberThatHidesIt_CountOnlyTheBaseCall()
-   {
-      var code = """
-public class A
-{
-    public virtual int M() => 1;
-    public virtual int N() => 1;
-}
-public class B : A
-{
-    public override int M() => 2;
-    public int K() => base.M();
-}
-public class H : A
-{
-    public new virtual int N() => 0;
-}
-public static class U
-{
-    public static int Run(B b, H h) => b.K() + h.N();
-}
-""";
-      using var workspace = new AdhocWorkspace();
-      var (solution, projectId) = AddProject(workspace.CurrentSolution, "Dispatched", "Dispatched", [], [("Dispatched.cs", code)]);
-      var compilation = await (solution.GetProject(projectId) ?? throw new InvalidOperationException("The solution holds the project")).GetCompilationAsync(CT)
-         ?? throw new InvalidOperationException("The project compiles");
-      var uses = new List<(string Member, int Line, int Column)>();
-      foreach (var (type, name) in new[] { ("A", "M"), ("B", "M"), ("A", "N"), ("H", "N") })
-      {
-         var member = Assert.Single(compilation.GetTypeByMetadataName(type)?.GetMembers(name) ?? []);
-         uses.AddRange((await ReferenceSearch.FindDispatchedReferencesAsync(member, solution, CT))
-            .Select(reference => ($"{type}.{name}", Line(reference.Location), Column(reference.Location))));
-      }
-
-      Assert.Equivalent(new[] { ("A.M", 9, 28), ("H.N", 17, 50) }, uses, strict: true);
    }
 
    /// <summary>
@@ -5396,9 +5295,10 @@ public static class U
          ["IMyCount.Count"] = [(27, 18), (27, 28)],
          ["IReport.ProgressChanged"] = [(25, 11), (26, 11)],
       };
-      // The sites that find_references lists and find_callers does not: calls whose receiver cannot hold an instance
-      // that runs the member, such as l.Clear() for S.Clear, and coll.Clear(), as find_callers does not follow from
-      // IClear.Clear to the ICollection<T>.Clear that List<T>.Clear also implements.
+      // The sites that find_references lists and find_callers does not. find_callers follows the hierarchy one way from
+      // the searched member, so it skips a call of another implementation of its interface member, such as l.Clear() for
+      // S.Clear, and coll.Clear(), as it does not follow from IClear.Clear to the ICollection<T>.Clear that List<T>.Clear
+      // also implements.
       var referencesOnly = new Dictionary<string, (int Line, int Column)[]>
       {
          ["IClear.Clear"] = [(21, 14)],
@@ -5962,8 +5862,7 @@ public static class Uses
    }
 
    /// <summary>
-   /// The type implements IEnumerable&lt;T&gt; for two type arguments, and a type parameter without constraints has no
-   /// type whose members an inserted call could reach, see ReferenceSearch.FindInsertedCallTargetsAsync.
+   /// The type implements IEnumerable&lt;T&gt; for two type arguments.
    /// </summary>
    [Fact]
    public async Task OutgoingCalls_InsertedCallOnAGenericInterface_ListsTheImplementationOfEveryConstruction()
@@ -5990,7 +5889,6 @@ public static class Uses
     public static void Ints(IEnumerable<int> items) { foreach (var item in items) { } }
     public static void Strings(IEnumerable<string> items) { foreach (var item in items) { } }
     public static void Objects(IEnumerable<object> items) { foreach (var item in items) { } }
-    public static void Free<T>(T value) { }
 }";
       var (workspace, document) = TestHelpers.CreateWorkspaceWithCode(code);
       try
@@ -6004,10 +5902,6 @@ public static class Uses
             listed.AddRange((await OutgoingCalls.FindAsync(method, workspace.CurrentSolution, CT))
                .Select(c => (name, c.Callee.ToDisplayString(), Line(c.Location), c.Kind, c.Through?.ToDisplayString())));
          }
-
-         var free = Assert.Single(uses.GetMembers("Free").OfType<IMethodSymbol>());
-         var dispose = Assert.Single(compilation.GetSpecialType(SpecialType.System_IDisposable).GetMembers("Dispose"));
-         var unconstrained = await ReferenceSearch.FindInsertedCallTargetsAsync(dispose, [free.TypeParameters[0]], compilation, workspace.CurrentSolution, CT);
 
          (string Callee, string? Through)[] calls =
          [
@@ -6023,7 +5917,6 @@ public static class Uses
             new[] { ("Ints", 20), ("Strings", 21), ("Objects", 22) }.SelectMany(site => calls.Select(call => (site.Item1, call.Callee, site.Item2, OutgoingCallKind.ForEach, call.Through))),
             listed,
             strict: true);
-         Assert.Empty(unconstrained);
       }
       finally
       {

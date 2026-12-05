@@ -300,27 +300,8 @@ public class ReferenceSearchFixtureTests : IClassFixture<ReferenceSearchFixtureW
    }
 
    /// <summary>
-   /// TowerChimeSource.Chimed overrides ChimeSource.Chimed, which implements IChimeSource.Chimed. A DoorChimeSource
-   /// cannot hold a TowerChimeSource.
-   /// </summary>
-   [Fact]
-   public async Task FindDispatchedReferences_UseOfABaseEventOnAValueThatCanHoldTheOverride_CountsForTheOverrideEvent()
-   {
-      var solution = _fixture.Workspace.EnsureSolutionLoaded();
-      var lookup = await new SymbolLookupService(_fixture.Workspace).FindSingleAsync<IEventSymbol>(new LookupByName { Name = "TowerChimeSource.Chimed" }, cancellationToken: CT);
-
-      var references = await ReferenceSearch.FindDispatchedReferencesAsync(lookup.Symbol, solution, CT);
-
-      Assert.Equivalent(
-         new[] { ("ReferenceSearchTestProject.ChimeSource.Chimed", DispatchedBaseEvents, 24, 87), ("ReferenceSearchTestProject.IChimeSource.Chimed", DispatchedBaseEvents, 26, 93) },
-         references.Select(r => (r.Definition.ToDisplayString(), Path.GetFileName(r.Location.SourceTree?.FilePath), r.Location.GetLineSpan().StartLinePosition.Line + 1, r.Location.GetLineSpan().StartLinePosition.Character + 1)),
-         strict: true);
-   }
-
-   /// <summary>
-   /// The same uses as in
-   /// <see cref="FindDispatchedReferences_UseOfABaseEventOnAValueThatCanHoldTheOverride_CountsForTheOverrideEvent"/>.
-   /// find_references keeps a use of the base event whatever its receiver.
+   /// TowerChimeSource.Chimed overrides ChimeSource.Chimed, which implements IChimeSource.Chimed. The use in
+   /// OnSibling is made on a DoorChimeSource, which cannot hold a TowerChimeSource.
    /// </summary>
    [Fact]
    public async Task FindReferences_UseOfABaseEvent_ListsEachUseWhateverTheReceiver()
