@@ -2,11 +2,11 @@
   "plan": "dotlens-bomn",
   "tracker": "nibs",
   "integration_branch": "deliver/dotlens-bomn",
-  "current_phase": null,
-  "step": "SELECT",
+  "current_phase": "dotlens-dvjb",
+  "step": "EXECUTE",
   "review_spec": "bugs",
-  "note": "Operator asked to pause before phase 4 (dotlens-ruy9). Done in this run: phases 9atc, nt9s, tqra and bugs m1g6, dswb, jmmq (latest bb54ff9; full suite 3550/0). Next ready: dotlens-ruy9 (phase 4), then lhi6 (5), ha84 (6); drafts dvjb and the target-typed delegate bug wait for refinement. Open questions (not yet filed) in phases/dotlens-9atc, dotlens-m1g6, dotlens-nt9s, dotlens-tqra and dotlens-dswb reflection.md. Prior nh23 batch run state (paused, scope 0p9a/6xpu/s1cd): Operator paused after 3au2, then asked to complete the in-progress nibs: h1xt, akot, 9ga7, 6ks6, 3au2 reviewed together (bugs, 3 iterations, final APPROVED), review fixes in 907455e, full suite 3352/3352, all five closed. Remaining in the batch scope: 0p9a, 6xpu, s1cd (multi-target group, one implementer resumed across them, then one review pass over their commits). y4tc excluded by the operator. Open questions in phases/dotlens-nh23-batch/reflection.md, not yet filed.",
-  "exit": "paused",
+  "note": "Resumed 2026-12-05 by the operator (bomn --review bugs). dvjb (bug, refined to todo) is first ready, ahead of phase 4 ruy9; handled as a leaf like dswb/jmmq (no breakdown). Then ruy9 (4), lhi6 (5), ha84 (6). Open questions (not yet filed) in phases/dotlens-9atc, dotlens-m1g6, dotlens-nt9s, dotlens-tqra and dotlens-dswb reflection.md.",
+  "exit": "",
   "started_at": "2026-11-25T09:09:27Z",
-  "updated_at": "2026-11-25T15:22:31Z"
+  "updated_at": "2026-12-05T17:07:56Z"
 }
