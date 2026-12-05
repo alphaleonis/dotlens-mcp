@@ -256,3 +256,9 @@
 ## dotlens-dvjb — analyze_method on a delegate's constructor (2026-12-05)
 - Briefing the implementer to run a before/after differential over every callable member in all fixture solutions (6060 methods) turned up a second affected kind (a delegate's BeginInvoke/EndInvoke) the spec did not name, and let a one-round `bugs` review approve with no findings. Keep asking for the all-targets differential whenever a rule moves into a shared helper.
 - `nibs body --replace-old` needs a unique match; to tick several identical acceptance prefixes, rewrite the `## Acceptance` section with `--section --set @file`.
+
+## dotlens-ruy9 — find_unused_code on find_callers' callers and record reads (2026-12-05)
+- Briefing implementers with an explicit stop rule ("if a test change would report as unused a member v1.1.0 did not, stop and report") turned a silent behavior change into a one-question operator decision; the implementer stopped at exactly six rows with a v1.1.0 differential behind each.
+- Deleting an analysis removes everything it covered, not just what the spec names: the record-equality analysis also kept plain struct fields used, which the spec never mentioned. Ask the implementer for a differential against main as well as against the release baseline, so a regression against main is visible before review.
+- A filter that re-admits references by syntax (nameof, cref) over a search that walks the hierarchy both ways also admits siblings; key such a filter to the member's own base members from the start.
+- Three `bugs` iterations converged with each round's findings narrower than the last; the review-group pattern (stash the trail, soft-reset to the group tag, then reset --soft to the last task commit) kept one commit per task plus one review-fix commit.
