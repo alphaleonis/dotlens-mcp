@@ -213,6 +213,90 @@ public class UsageAnalysisDispatchTests
       Assert.Equal(["Circle", "Circle.Sides", "Circle.Size", "Circle.CircleArea", "Circle.CircleSides", "Circle.CircleSize"], unused);
    }
 
+   // Nothing creates DeadI or DeadB. LiveI and LiveB implement and override the same members as their siblings.
+   private const string NamedBaseMembers = """
+      using System;
+
+      public interface IFi { void M(); }
+      public abstract class BaseB { public abstract void M(); }
+
+      internal sealed class DeadI : IFi { public void M() => Util.Only(); }
+      internal sealed class DeadB : BaseB { public override void M() => Util.Only(); }
+      public sealed class LiveI : IFi { public void M() { } }
+      public sealed class LiveB : BaseB { public override void M() { } }
+      internal static class Util { public static void Only() { } }
+
+      {{use}}
+      """;
+
+   /// <summary>
+   /// Live code names a member in a nameof or a cref. A name counts for an implementation or override only when it names
+   /// a member that the implementation or override implements or overrides.
+   /// </summary>
+   [Theory]
+   [InlineData("public static class Live { public static string Run() => nameof(IFi.M); }", "DeadI", true)]
+   [InlineData("[Obsolete(nameof(IFi.M))] public static class Live { }", "DeadI", true)]
+   [InlineData("public static class Live { /// <see cref=\"IFi.M\"/>\n public static void Run() { } }", "DeadI", true)]
+   [InlineData("public static class Live { public static string Run() => nameof(BaseB.M); }", "DeadB", true)]
+   [InlineData("[Obsolete(nameof(BaseB.M))] public static class Live { }", "DeadB", true)]
+   [InlineData("public static class Live { /// <see cref=\"BaseB.M\"/>\n public static void Run() { } }", "DeadB", true)]
+   [InlineData("public static class Live { public static void Run() { } }", "DeadI", false)]
+   [InlineData("public static class Live { public static void Run() { } }", "DeadB", false)]
+   [InlineData("public static class Live { public static string Run() => nameof(LiveI.M); }", "DeadI", false)]
+   [InlineData("public static class Live { /// <see cref=\"LiveI.M\"/>\n public static void Run() { } }", "DeadI", false)]
+   [InlineData("public static class Live { public static string Run() => nameof(LiveB.M); }", "DeadB", false)]
+   [InlineData("public static class Live { /// <see cref=\"LiveB.M\"/>\n public static void Run() { } }", "DeadB", false)]
+   public async Task IsUsed_ImplementationWhoseBaseMemberIsNamed_CountsANameofOrCref(string use, string typeName, bool expected)
+   {
+      var used = await UsageAnalysisSource.IsUsedAsync(NamedBaseMembers.Replace("{{use}}", use), typeName, "M");
+
+      Assert.Equal(expected, used);
+   }
+
+   /// <summary>
+   /// Live code names only LiveI.M and LiveB.M, so nothing that runs calls Util.Only.
+   /// </summary>
+   [Fact]
+   public async Task IsUsed_MethodCalledOnlyByImplementationsWhoseSiblingIsNamed_IsNotCounted()
+   {
+      var used = await UsageAnalysisSource.IsUsedAsync(
+         NamedBaseMembers.Replace("{{use}}", "public static class Live { public static string Run() => nameof(LiveI.M) + nameof(LiveB.M); }"),
+         "Util",
+         "Only");
+
+      Assert.False(used);
+   }
+
+   // Nothing creates DeadDisposable, so only code that names a member it overrides or implements can mention it.
+   private const string NamedMetadataMembers = """
+      using System;
+
+      internal sealed class DeadDisposable : IDisposable
+      {
+         public void Dispose() { }
+         public override string ToString() => "";
+      }
+
+      public static class Live
+      {
+         {{run}}
+      }
+      """;
+
+   /// <summary>
+   /// Live code names IDisposable.Dispose or object.ToString, which DeadDisposable implements and overrides.
+   /// </summary>
+   [Theory]
+   [InlineData("public static string Run() => nameof(IDisposable.Dispose);", "Dispose")]
+   [InlineData("public static string Run() => nameof(object.ToString);", "ToString")]
+   [InlineData("/// <see cref=\"object.ToString\"/>\n public static void Run() { }", "ToString")]
+   public async Task IsUsed_ImplementationWhoseMetadataBaseMemberIsNamed_CountsANameofOrCref(string run, string memberName)
+   {
+      var used = await UsageAnalysisSource.IsUsedAsync(NamedMetadataMembers.Replace("{{run}}", run), "DeadDisposable", memberName);
+
+      Assert.True(used);
+   }
+
    // Nothing creates Bell, so only a subscription through a base or interface event can run its add accessor.
    private const string OverrideEvents = """
       using System;

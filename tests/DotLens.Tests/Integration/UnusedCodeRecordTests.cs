@@ -262,11 +262,10 @@ public class UnusedCodeRecordTests : IClassFixture<UnusedCodeFixtureWorkspace>
 
    /// <summary>
    /// Reflection creates the record and the struct from a typeof, and code keys a dictionary and a set of object with
-   /// them. Only a record's generated equality counts, so the struct's field, which only ValueType.Equals reads, is
-   /// reported.
+   /// them. The record's generated equality reads its members, and ValueType.Equals reads the struct's field.
    /// </summary>
    [Fact]
-   public async Task FindUnused_ReflectedRecordAndStructKeyedAsObject_ReportsOnlyTheStructField()
+   public async Task FindUnused_ReflectedRecordAndStructKeyedAsObject_ReportsNoEquatedMember()
    {
       var unused = await UsageAnalysisSource.FindUnusedAsync(
          """
@@ -297,6 +296,6 @@ public class UnusedCodeRecordTests : IClassFixture<UnusedCodeFixtureWorkspace>
          "ReflectedKey",
          "ReflectedStruct");
 
-      Assert.Equal(["ReflectedStruct._code"], unused);
+      Assert.Empty(unused);
    }
 }

@@ -1,5 +1,6 @@
 using DotLens.Infrastructure;
 using Microsoft.CodeAnalysis.FindSymbols;
+using Microsoft.CodeAnalysis.Operations;
 
 namespace DotLens.Tools.Analysis;
 
@@ -256,17 +257,19 @@ internal sealed partial class UsageAnalysis
    /// <see cref="ReferenceSearch.FindReferencesAsync"/>. A type's are those of references from outside the type, and for
    /// a static class also those of references to its members. A static constructor runs when its type is used, so it
    /// has its type's referrers.
-   /// An override or an interface implementation keeps only the references to itself, and also has the callers that
-   /// find-callers lists, see <see cref="ReferenceSearch.FindCallersAsync"/>, so a call through the base or interface
-   /// member counts on any value. It also has its type as a referrer, because code outside the source can call it
-   /// through the base or interface member once the type is used.
+   /// An override or an interface implementation keeps only the references that
+   /// <see cref="IsKeptForDispatchedAsync"/> keeps, and also has the callers that find-callers lists, see
+   /// <see cref="ReferenceSearch.FindCallersAsync"/>, so a call through the base or interface member counts on any
+   /// value. It also has its type as a referrer, because code outside the source can call it through the base or
+   /// interface member once the type is used.
    /// A member that a framework calls once code hands it the type, see
    /// <see cref="FrameworkEntryPoints.IsCalledThroughType"/>, also has the referrers of the type's uses in
    /// <c>typeof</c> and as a type argument.
    /// A member that a data source attribute names in a string also has the attribute's owner.
    /// A property also has the generated record Deconstruct methods that read it, see
    /// <see cref="GetGeneratedDeconstructReadersAsync"/>. A member that a record's generated ToString, Equals or
-   /// GetHashCode reads also has its record, see <see cref="IsReadByGeneratedRecordCode"/>. A member also has the code
+   /// GetHashCode reads also has its record, see <see cref="IsReadByGeneratedRecordCode"/>, and one that ValueType.Equals
+   /// reads has its struct, see <see cref="IsReadByValueTypeEquality"/>. A member also has the code
    /// that uses a member of its name on a dynamic value, see <see cref="GetDynamicReferrersAsync"/>.
    /// </remarks>
    private async Task<IReadOnlyList<ISymbol?>> GetReferrersAsync(ISymbol symbol, CancellationToken cancellationToken)
@@ -286,13 +289,16 @@ internal sealed partial class UsageAnalysis
       var hasRootReferrer = false;
       var isDispatched = symbol is { ContainingType: not null }
          && (symbol.IsOverride || await ImplementsInterfaceMemberAsync(symbol, cancellationToken));
+      IReadOnlyList<ISymbol> baseMembers = isDispatched ? await GetBaseMembersAsync(symbol, cancellationToken) : [];
       foreach (var target in targets)
       {
          foreach (var reference in await ReferenceSearch.FindReferencesAsync(target, _solution, cancellationToken))
          {
-            // Find-callers decides which uses through the hierarchy count.
-            if (IsWithin(symbol, reference.Location, cancellationToken) || (isDispatched && !IsDirectReference(reference, symbol)))
+            if (IsWithin(symbol, reference.Location, cancellationToken)
+               || (isDispatched && !await IsKeptForDispatchedAsync(reference, symbol, baseMembers, cancellationToken)))
+            {
                continue;
+            }
 
             foreach (var referrer in await GetReferrersAtAsync(reference, cancellationToken))
                Add(referrer);
@@ -301,7 +307,7 @@ internal sealed partial class UsageAnalysis
 
       if (symbol is { ContainingType: { } containingType })
       {
-         if (isDispatched || IsReadByGeneratedRecordCode(symbol))
+         if (isDispatched || IsReadByGeneratedRecordCode(symbol) || IsReadByValueTypeEquality(symbol))
             Add(containingType);
 
          if (isDispatched)
@@ -388,11 +394,29 @@ internal sealed partial class UsageAnalysis
       if (member is not { IsStatic: false, ContainingType: { IsRecord: true } record })
          return false;
 
-      return (HasGeneratedEquality(record) && IsEquatedMember(member, record))
+      return (HasGeneratedEquality(record) && (IsEquatedMember(member, record) || IsEqualityContract(member)))
          || (IsPrintedMember(member) && !HasHandWrittenPrintMembers(record))
          || (IsHandWrittenPrintMembers(member) && HasGeneratedToString(record))
          || IsHandWrittenEqualsOfOwnType(member, record);
    }
+
+   /// <summary>
+   /// Returns whether the ValueType.Equals that the member's struct inherits reads the member when code compares a value
+   /// of the struct. Such a member counts as used whenever its struct is used.
+   /// </summary>
+   /// <remarks>
+   /// ValueType.Equals reads each instance field of a struct that does not override Equals of object, as
+   /// UsageAnalysisStructEqualityTests pins. A ref struct cannot be boxed, so it never runs on one. A record struct
+   /// has generated equality instead, see <see cref="IsReadByGeneratedRecordCode"/>.
+   /// </remarks>
+   private static bool IsReadByValueTypeEquality(ISymbol member) =>
+      member is { IsStatic: false, ContainingType: { TypeKind: TypeKind.Struct, IsRecord: false, IsRefLikeType: false } type }
+      && !OverridesObjectEquals(type)
+      && IsEquatedMember(member, type);
+
+   private static bool OverridesObjectEquals(INamedTypeSymbol type) =>
+      type.GetMembers(WellKnownMemberNames.ObjectEquals).OfType<IMethodSymbol>()
+         .Any(method => method is { IsOverride: true, Parameters: [{ Type.SpecialType: SpecialType.System_Object }] });
 
    /// <summary>
    /// Returns whether the compiler generates the record's Equals of its own type or its GetHashCode.
@@ -405,19 +429,21 @@ internal sealed partial class UsageAnalysis
                && SymbolEqualityComparer.Default.Equals(other.Type.OriginalDefinition, record.OriginalDefinition))));
 
    /// <summary>
-   /// Returns whether a generated Equals or GetHashCode of the record reads the member: an instance field, the property
-   /// or field-like event that owns a backing field, or EqualityContract.
+   /// Returns whether the instance member is a field of the type, or the property or field-like event that owns one of
+   /// its backing fields.
    /// </summary>
-   private static bool IsEquatedMember(ISymbol member, INamedTypeSymbol record) =>
+   private static bool IsEquatedMember(ISymbol member, INamedTypeSymbol type) =>
       member switch
       {
          IFieldSymbol { IsConst: false } => true,
-         IPropertySymbol { Name: "EqualityContract", Parameters.IsEmpty: true } => true,
          // The members of a type do not include the backing field of a field-like event.
          IEventSymbol { IsAbstract: false, AddMethod.IsImplicitlyDeclared: true } => true,
-         _ => record.GetMembers().OfType<IFieldSymbol>().Any(field =>
+         _ => type.GetMembers().OfType<IFieldSymbol>().Any(field =>
             field is { IsStatic: false, AssociatedSymbol: { } owner } && IsSameDefinition(Normalize(owner), Normalize(member))),
       };
+
+   private static bool IsEqualityContract(ISymbol member) =>
+      member is IPropertySymbol { Name: "EqualityContract", Parameters.IsEmpty: true };
 
    /// <summary>
    /// Returns whether a generated PrintMembers prints the member: a public instance field, or a public instance property
@@ -640,15 +666,66 @@ internal sealed partial class UsageAnalysis
          .Where(RoslynHelpers.IsExplicitSourceSymbol);
 
    /// <summary>
-   /// Returns whether the reference binds to the symbol itself or to one of its accessors.
+   /// Returns whether an override or interface implementation keeps the reference: one to the member itself, or a nameof
+   /// or cref of a member it overrides or implements.
    /// </summary>
-   private static bool IsDirectReference(SourceReference reference, ISymbol symbol)
+   /// <remarks>
+   /// Find-callers decides which calls through the hierarchy count, and it lists no nameof or cref. Find-references also
+   /// reaches sibling implementations through the base member, and a name of a sibling does not count.
+   /// </remarks>
+   private static async Task<bool> IsKeptForDispatchedAsync(
+      SourceReference reference, ISymbol symbol, IReadOnlyList<ISymbol> baseMembers, CancellationToken cancellationToken)
    {
       var definition = reference.Definition.OriginalDefinition;
       if (definition is IMethodSymbol { AssociatedSymbol: (IPropertySymbol or IEventSymbol) and var owner })
          definition = owner;
 
-      return IsSameDefinition(Normalize(definition), symbol);
+      definition = Normalize(definition);
+      return IsSameDefinition(definition, symbol)
+         || (baseMembers.Any(member => IsSameDefinition(definition, member)) && await IsNameOnlyAsync(reference, cancellationToken));
+   }
+
+   /// <summary>
+   /// Returns the members that the member overrides at any depth, and the interface members that it or one of those
+   /// implements.
+   /// </summary>
+   private async Task<IReadOnlyList<ISymbol>> GetBaseMembersAsync(ISymbol symbol, CancellationToken cancellationToken)
+   {
+      var members = new List<ISymbol>();
+      for (var current = symbol; current is not null; current = OverriddenMember(current))
+      {
+         if (!ReferenceEquals(current, symbol))
+            members.Add(current.OriginalDefinition);
+
+         var implemented = await SymbolFinder.FindImplementedInterfaceMembersAsync(current, _solution, cancellationToken: cancellationToken);
+         members.AddRange(implemented.Select(member => member.OriginalDefinition));
+      }
+
+      return members;
+
+      static ISymbol? OverriddenMember(ISymbol member) => member switch
+      {
+         IMethodSymbol method => method.OverriddenMethod,
+         IPropertySymbol property => property.OverriddenProperty,
+         IEventSymbol @event => @event.OverriddenEvent,
+         _ => null,
+      };
+   }
+
+   /// <summary>
+   /// Returns whether the reference is in a cref or in the operand of a nameof, which name a member without a call.
+   /// </summary>
+   private static async Task<bool> IsNameOnlyAsync(SourceReference reference, CancellationToken cancellationToken)
+   {
+      if (await reference.Document.GetSemanticModelAsync(cancellationToken) is not { } model)
+         return false;
+
+      var node = (await model.SyntaxTree.GetRootAsync(cancellationToken))
+         .FindNode(reference.Location.SourceSpan, findInsideTrivia: true, getInnermostNodeForTie: true);
+      return node.AncestorsAndSelf(ascendOutOfTrivia: false).Any(ancestor =>
+         ancestor is CrefSyntax
+         || (ancestor is InvocationExpressionSyntax invocation
+            && model.GetOperation(invocation, cancellationToken) is INameOfOperation));
    }
 
    /// <inheritdoc cref="GetReferrersAt"/>

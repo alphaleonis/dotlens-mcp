@@ -33,19 +33,18 @@ public class RecordEqualityFixtureTests : IClassFixture<RecordEqualityFixtureWor
    }
 
    /// <summary>
-   /// Live code reads the members of each record only through the record's generated equality or printing, so every
-   /// record that live code uses keeps its members. Only code that never runs creates UnreachedKey. StructHolder is no
-   /// record, so ValueType.Equals, which compares its Item when a set hashes it, gives Item no reader.
+   /// Live code reads the members of each record and struct only through the generated equality of the record or the
+   /// ValueType.Equals of the struct, so every record and struct that live code uses keeps its members. Only code that
+   /// never runs creates UnreachedKey.
    /// </summary>
    [Fact]
-   public async Task FindUnusedCode_MembersReadThroughGeneratedEquality_ReportsOnlyThoseOfUnusedRecordsAndStructs()
+   public async Task FindUnusedCode_MembersReadThroughGeneratedEquality_ReportsOnlyThoseOfUnusedRecords()
    {
       var result = await FindUnusedCodeAsync();
 
       Assert.Equivalent(
          new[]
          {
-            (typeof(PropertySymbolResponse), "Item", "RecordEquality.cs", 109),
             (typeof(ClassSymbolResponse), "UnreachedKey", "RecordEquality.cs", 275),
             (typeof(ConstructorSymbolResponse), ".ctor", "RecordEquality.cs", 275),
             (typeof(PropertySymbolResponse), "Text", "RecordEquality.cs", 275),
