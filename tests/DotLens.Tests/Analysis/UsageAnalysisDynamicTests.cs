@@ -114,6 +114,106 @@ public class UsageAnalysisDynamicTests
    }
 
    /// <summary>
+   /// A source copy of System.IAsyncDisposable, as a polyfill declares it, is the interface that the compilation's
+   /// await using converts to, and Polyfilled implements it. Deferred implements an interface of another name.
+   /// </summary>
+   [Theory]
+   [InlineData("await using (d) { }", "Polyfilled", true)]
+   [InlineData("await using (d) { }", "Deferred", false)]
+   [InlineData("await Task.Yield();", "Polyfilled", false)]
+   public async Task IsUsed_DisposeAsyncOfASourceAsyncDisposable_CountsForADynamicAwaitUsing(string run, string typeName, bool expected)
+   {
+      const string Source = """
+         using System.Threading.Tasks;
+
+         namespace System
+         {
+            public interface IAsyncDisposable
+            {
+               ValueTask DisposeAsync();
+            }
+         }
+
+         public interface IDeferredDisposable
+         {
+            ValueTask DisposeAsync();
+         }
+
+         internal sealed class Polyfilled : System.IAsyncDisposable
+         {
+            public ValueTask DisposeAsync() => Freed();
+            private ValueTask Freed() => default;
+         }
+
+         internal sealed class Deferred : IDeferredDisposable
+         {
+            public ValueTask DisposeAsync() => Freed();
+            private ValueTask Freed() => default;
+         }
+
+         public static class Live
+         {
+            public static async Task Run(dynamic d) { {{run}} }
+         }
+         """;
+
+      var used = await UsageAnalysisSource.IsUsedAsync(Source.Replace("{{run}}", run), typeName, "Freed");
+
+      Assert.Equal(expected, used);
+   }
+
+   /// <summary>
+   /// A source copy of INotifyCompletion, as a polyfill declares it, is the interface that the compilation's await
+   /// calls OnCompleted through, and PolyfilledAwaiter implements it. OtherAwaiter implements an interface of another
+   /// name.
+   /// </summary>
+   [Theory]
+   [InlineData("async Task Run(dynamic d) => await d;", "PolyfilledAwaiter", true)]
+   [InlineData("async Task Run(dynamic d) => await d;", "OtherAwaiter", false)]
+   [InlineData("object Run(dynamic d) => d;", "PolyfilledAwaiter", false)]
+   public async Task IsUsed_OnCompletedOfASourceNotifyCompletion_CountsForADynamicAwait(string run, string typeName, bool expected)
+   {
+      const string Source = """
+         using System;
+         using System.Threading.Tasks;
+
+         namespace System.Runtime.CompilerServices
+         {
+            public interface INotifyCompletion
+            {
+               void OnCompleted(Action continuation);
+            }
+         }
+
+         public interface IOtherCompletion
+         {
+            void OnCompleted(Action continuation);
+         }
+
+         internal sealed class PolyfilledAwaiter : System.Runtime.CompilerServices.INotifyCompletion
+         {
+            public void OnCompleted(Action continuation) => Scheduled();
+            private void Scheduled() { }
+         }
+
+         internal sealed class OtherAwaiter : IOtherCompletion
+         {
+            public void OnCompleted(Action continuation) => Scheduled();
+            private void Scheduled() { }
+         }
+
+         public static class Live
+         {
+            public static {{run}}
+         }
+         """;
+
+      var used = await UsageAnalysisSource.IsUsedAsync(Source.Replace("{{run}}", run), typeName, "Scheduled");
+
+      Assert.Equal(expected, used);
+   }
+
+   /// <summary>
    /// Live calls Area and reads Sides on a dynamic value, and nothing names the internal types.
    /// </summary>
    [Fact]

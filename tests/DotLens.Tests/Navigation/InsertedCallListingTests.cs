@@ -425,6 +425,105 @@ public class InsertedCallListingTests : TestFixtureTestBase
          strict: true);
    }
 
+   private const string MultiTokenFixture = "Calls/MultiTokenInsertedCalls.cs";
+
+   /// <summary>
+   /// The declaration of each member of <see cref="MultiTokenFixture"/> that its methods call, and the sites of those
+   /// calls, each as the calling member, the line and the column. Each inserted site sits at the first token of an
+   /// element, a target, a keyword or a spread of more than one token. Only the fixture's sites are compared, because
+   /// MultiTokenBag.GetEnumerator implements IEnumerable&lt;int&gt;.GetEnumerator, which every loop of the project can call,
+   /// as its own call on Enumerable.Empty can.
+   /// </summary>
+   private static readonly Dictionary<string, (int Line, int Column, ReferenceKind Kind, (string Caller, int Line, int Column)[] Sites)> MultiTokenMembers = new()
+   {
+      ["MultiTokenBag.Add(int)"] = (
+         11,
+         16,
+         ReferenceKind.Call,
+         [
+            ("MultiTokenInsertedCalls.Fill", 56, 62),
+            ("MultiTokenInsertedCalls.Fill", 56, 84),
+            ("MultiTokenInsertedCalls.Fill", 56, 89),
+            ("MultiTokenInsertedCalls.FillNested", 58, 84),
+            ("MultiTokenInsertedCalls.Collect", 60, 65),
+            ("MultiTokenInsertedCalls.Collect", 60, 77),
+            ("MultiTokenInsertedCalls.FillCreated", 83, 69),
+            ("MultiTokenInsertedCalls.FillTargetTyped", 85, 61),
+         ]),
+      ["MultiTokenBag.Add(int, int)"] = (
+         13,
+         16,
+         ReferenceKind.Call,
+         [("MultiTokenInsertedCalls.Fill", 56, 74), ("MultiTokenInsertedCalls.FillNested", 58, 96), ("MultiTokenInsertedCalls.FillCreated", 83, 80)]),
+      ["MultiTokenBag.GetEnumerator"] = (
+         15,
+         28,
+         ReferenceKind.Call,
+         [
+            ("MultiTokenBag.GetEnumerator", 15, 71),
+            ("MultiTokenBag.System.Collections.IEnumerable.GetEnumerator", 17, 47),
+            ("MultiTokenInsertedCalls.Collect", 60, 77),
+            ("MultiTokenInsertedCalls.Loop", 65, 7),
+         ]),
+      ["MultiTokenCursor.Current"] = (27, 15, ReferenceKind.Read, [("MultiTokenInsertedCalls.Loop", 67, 7)]),
+      ["MultiTokenCursor.MoveNext"] = (29, 16, ReferenceKind.Call, [("MultiTokenInsertedCalls.Loop", 67, 7)]),
+      ["MultiTokenPair.Deconstruct"] = (
+         39,
+         16,
+         ReferenceKind.Call,
+         [("MultiTokenInsertedCalls.Split", 74, 7), ("MultiTokenInsertedCalls.Split", 75, 7), ("MultiTokenInsertedCalls.Split", 76, 16)]),
+      ["MultiTokenNest.Deconstruct"] = (44, 16, ReferenceKind.Call, [("MultiTokenInsertedCalls.Split", 74, 7)]),
+      ["MultiTokenWaitable.GetAwaiter"] = (
+         49,
+         28,
+         ReferenceKind.Call,
+         [("MultiTokenInsertedCalls.WaitFor", 81, 77), ("MultiTokenInsertedCalls.WaitFor", 81, 98)]),
+   };
+
+   public static TheoryData<string> MultiTokenMemberNames => [.. MultiTokenMembers.Keys];
+
+   [Theory]
+   [MemberData(nameof(MultiTokenMemberNames))]
+   public async Task InsertedCallsAtSitesOfSeveralTokens_AreEachListedOnce(string member)
+   {
+      var (line, column, kind, expected) = MultiTokenMembers[member];
+      var fixturePath = GetCoreTestProjectPath(MultiTokenFixture);
+      var lookup = new LookupByPosition { FilePath = fixturePath, Line = line, Column = column };
+
+      var callers = await _tool.FindCallersAsync(lookup, maxResults: 1000, cancellationToken: CT);
+      var references = await _references.FindReferencesAsync(lookup, maxResults: 1000, cancellationToken: CT);
+      var impact = await _impact.AnalyzeChangeImpactAsync(lookup, ChangeType.Rename, "Renamed", maxLocations: 1000, cancellationToken: CT);
+
+      var callerList = callers.Data.Callers ?? throw new InvalidOperationException("Compact verbosity lists callers");
+      var referenceList = references.Data.References ?? throw new InvalidOperationException("Compact verbosity lists references");
+      var impactList = impact.Data.ImpactedLocations ?? throw new InvalidOperationException("Compact verbosity lists locations");
+      var callerSites = callerList
+         .Where(caller => GetAbsolutePath(caller.Location.FilePath) == fixturePath)
+         .Select(caller => (Describe(caller.CallingSymbol), caller.Location.Line, caller.Location.Column))
+         .ToList();
+      var referenceSites = referenceList
+         .Where(reference => GetAbsolutePath(reference.FilePath) == fixturePath)
+         .Select(reference => (reference.Line, reference.Column, reference.Kind))
+         .ToList();
+      var impactSites = impactList
+         .Where(location => GetAbsolutePath(location.FilePath) == fixturePath)
+         .Select(location => (location.Line, location.Column, location.IsDefinition))
+         .ToList();
+
+      Assert.Equal(callerList.Count, callers.Data.TotalCallers);
+      Assert.Equal(referenceList.Count, references.Data.TotalReferences);
+      Assert.Equal(impactList.Count, impact.Data.ReferenceCount);
+      Assert.Equivalent(expected, callerSites, strict: true);
+      Assert.Equivalent(expected.Select(site => (site.Line, site.Column, kind)), referenceSites, strict: true);
+      Assert.Equivalent(expected.Select(site => (site.Line, site.Column, false)), impactSites, strict: true);
+      Assert.All(expected, site =>
+      {
+         Assert.Single(callerSites, caller => (caller.Line, caller.Column) == (site.Line, site.Column));
+         Assert.Single(referenceSites, reference => (reference.Line, reference.Column) == (site.Line, site.Column));
+         Assert.Single(impactSites, location => (location.Line, location.Column) == (site.Line, site.Column));
+      });
+   }
+
    public static TheoryData<string> SiblingMembers => ["ListingResource.Dispose", "ListingLoopCursor.Dispose"];
 
    /// <summary>

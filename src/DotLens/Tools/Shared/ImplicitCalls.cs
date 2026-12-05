@@ -1428,9 +1428,12 @@ internal static class ImplicitCalls
 
    /// <summary>
    /// Adds the Add call of each element of a collection initializer and the params collections of those calls, at the
-   /// element, and the params collections of the indexers of an object initializer, at the bracket, see
+   /// element's first token, and the params collections of the indexers of an object initializer, at the bracket, see
    /// <see cref="AddParamsCollectionCalls"/>.
    /// </summary>
+   /// <remarks>
+   /// Find-references reports an initializer's Add at the element's first token too, so a search lists it once.
+   /// </remarks>
    private static void AddInitializerCalls(
       SemanticModel model, InitializerExpressionSyntax initializer, CallSites add, CancellationToken cancellationToken)
    {
@@ -1440,7 +1443,7 @@ internal static class ImplicitCalls
       foreach (var element in initialized.Initializers)
       {
          if (element is IInvocationOperation { IsImplicit: true } elementAdd)
-            add.Add(ImplicitCallShapes.CollectionInitializer, elementAdd.Syntax, elementAdd.TargetMethod, initialized.Type);
+            add.Add(ImplicitCallShapes.CollectionInitializer, elementAdd.Syntax.GetFirstToken(), elementAdd.TargetMethod, initialized.Type);
 
          IOperation? call = element switch
          {

@@ -26,9 +26,11 @@ internal sealed partial class UsageAnalysis
       Index,
 
       /// <summary>
-      /// A call through an interface member of the .NET platform, by its identity of
-      /// <see cref="ReferenceSearch.GetPlatformId"/>, as a using of a dynamic value makes.
+      /// A call through an interface member, by its documentation ID, as a using of a dynamic value makes.
       /// </summary>
+      /// <remarks>
+      /// The ID matches every interface of that full name, a source polyfill included.
+      /// </remarks>
       InterfaceCall,
    }
 
@@ -83,7 +85,7 @@ internal sealed partial class UsageAnalysis
       {
          foreach (var implemented in await SymbolFinder.FindImplementedInterfaceMembersAsync(symbol, _solution, cancellationToken: cancellationToken))
          {
-            if (ReferenceSearch.GetPlatformId(implemented) is { } id)
+            if (implemented.OriginalDefinition.GetDocumentationCommentId() is { } id)
                Add(DynamicUseKind.InterfaceCall, id, _ => true);
          }
       }
