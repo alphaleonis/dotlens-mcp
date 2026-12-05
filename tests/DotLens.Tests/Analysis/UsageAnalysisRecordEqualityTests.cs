@@ -311,7 +311,8 @@ public class UsageAnalysisRecordEqualityTests
 
    /// <summary>
    /// Acceptance checks of find_unused_code for the fields of a ref struct. A ref struct cannot be boxed, so
-   /// ValueType.Equals never reads its fields, and only its own Equals reads Compared.
+   /// ValueType.Equals never reads its fields, and only its own Equals reads Compared. A call of IEquatable.Equals
+   /// counts for that Equals whatever its receiver, as find_callers lists it.
    /// </summary>
    [Theory]
    [InlineData("public static bool Run(object a, object b) => a.Equals(b);", "Hidden", false)]
@@ -321,7 +322,7 @@ public class UsageAnalysisRecordEqualityTests
    [InlineData("public static bool Run(List<object> values, object o) => values.Contains(o);", "Hidden", false)]
    [InlineData("public static bool Run<T>(T a, T b) where T : IEquatable<T>, allows ref struct => a.Equals(b);", "Compared", true)]
    [InlineData("public static bool Run<T>(T a, T b) where T : IEquatable<T>, allows ref struct => a.Equals(b);", "Hidden", false)]
-   [InlineData("public static bool Run<T>(T a, T b) where T : IEquatable<T> => a.Equals(b);", "Compared", false)]
+   [InlineData("public static bool Run<T>(T a, T b) where T : IEquatable<T> => a.Equals(b);", "Compared", true)]
    [InlineData("public static bool Run() => Make().Equals(Make()); private static DeadRef Make() => default;", "Compared", true)]
    [InlineData("public static bool Run() => Make().Equals(Make()); private static DeadRef Make() => default;", "Hidden", false)]
    public async Task IsUsed_FieldOfRefStruct_CountsOnlyWhereItsOwnCodeReadsIt(string run, string memberName, bool expected)

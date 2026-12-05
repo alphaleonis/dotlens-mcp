@@ -5111,8 +5111,7 @@ public static class Uses
    }
 
    /// <summary>
-   /// B.K is the only code that calls A.M, through base, and H.N hides A.N. find_unused_code counts these uses, see
-   /// ReferenceSearch.FindDispatchedReferencesAsync.
+   /// B.K is the only code that calls A.M, through base, and H.N hides A.N.
    /// </summary>
    [Fact]
    public async Task FindDispatchedReferences_MemberCalledThroughBaseOrThroughAMemberThatHidesIt_CountOnlyTheBaseCall()

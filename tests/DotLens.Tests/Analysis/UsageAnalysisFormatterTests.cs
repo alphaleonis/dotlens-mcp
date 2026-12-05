@@ -458,13 +458,14 @@ public class UsageAnalysisFormatterTests
 
    /// <summary>
    /// Acceptance checks of find_unused_code for the ref struct formatters. The rows that call MakeRef count through the
-   /// use of DeadRef as well as through the formats.
+   /// use of DeadRef as well as through the formats. A written ToString call through object, IHandle or IFormattable
+   /// counts on any receiver, as find_callers lists it for the formatter.
    /// </summary>
    [Theory]
    [InlineData("public static string Run(object o) => $\"{o}\";", "DeadRef", "RefPrinted", false)]
-   [InlineData("public static string? Run(object o) => o.ToString();", "DeadRef", "RefPrinted", false)]
+   [InlineData("public static string? Run(object o) => o.ToString();", "DeadRef", "RefPrinted", true)]
    [InlineData("public static string Run(IHandle h) => $\"{h}\";", "DeadRef", "RefPrinted", false)]
-   [InlineData("public static string? Run(IHandle h) => h.ToString();", "DeadRef", "RefPrinted", false)]
+   [InlineData("public static string? Run(IHandle h) => h.ToString();", "DeadRef", "RefPrinted", true)]
    [InlineData("public static string Run(ValueType v) => $\"{v}\";", "DeadRef", "RefPrinted", false)]
    [InlineData("public static string Run(dynamic d) => $\"{d}\";", "DeadRef", "RefPrinted", false)]
    [InlineData("public static void Run(object o) => Console.WriteLine(o);", "DeadRef", "RefPrinted", false)]
@@ -482,11 +483,11 @@ public class UsageAnalysisFormatterTests
    [InlineData("public static string Run() => string.Create(1, MakeRef(), static (span, state) => { });", "DeadRef", "RefPrinted", true)]
    [InlineData("public static string Run(object o) => $\"{o}\";", "DeadRefFormattable", "RefFormatted", false)]
    [InlineData("public static string Run(IFormattable f) => $\"{f}\";", "DeadRefFormattable", "RefFormatted", false)]
-   [InlineData("public static string Run(IFormattable f) => f.ToString(null, null);", "DeadRefFormattable", "RefFormatted", false)]
-   [InlineData("public static string Run<T>(T value) where T : IFormattable => value.ToString(null, null);", "DeadRefFormattable", "RefFormatted", false)]
+   [InlineData("public static string Run(IFormattable f) => f.ToString(null, null);", "DeadRefFormattable", "RefFormatted", true)]
+   [InlineData("public static string Run<T>(T value) where T : IFormattable => value.ToString(null, null);", "DeadRefFormattable", "RefFormatted", true)]
    [InlineData("public static string Run<T>(T value) where T : IFormattable, allows ref struct => value.ToString(null, null);", "DeadRefFormattable", "RefFormatted", true)]
    [InlineData("public static string Run<T>(T value) where T : IFormattable, allows ref struct => string.Create(1, value, static (span, state) => { });", "DeadRefFormattable", "RefFormatted", true)]
-   public async Task IsUsed_FormatterOfRefStruct_CountsOnlyThroughATypeThatCanHoldARefStruct(
+   public async Task IsUsed_FormatterOfRefStruct_CountsFormatsOnlyThroughATypeThatCanHoldARefStruct(
       string run, string typeName, string memberName, bool expected)
    {
       var used = await UsageAnalysisSource.IsUsedAsync(RefStructFormatters.Replace("{{run}}", run), typeName, memberName);

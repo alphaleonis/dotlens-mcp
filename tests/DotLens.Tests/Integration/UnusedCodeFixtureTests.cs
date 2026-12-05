@@ -173,9 +173,9 @@ public class UnusedCodeFixtureTests : IClassFixture<UnusedCodeFixtureWorkspace>
    }
 
    /// <summary>
-   /// Nothing names DeadHandle. The top-level statements dispose a Handle with using, which can only run Handle's Dispose,
-   /// so DeadHandle's Dispose and the Release it calls are unused. They format a Handle, which calls ToString without a
-   /// reference to object.ToString, so DeadHandle.ToString runs only through its type.
+   /// Nothing names DeadHandle. GenericLoopUses.Count disposes its enumerator through IDisposable.Dispose, and
+   /// UnrelatedToStringUses.Run calls object.ToString on an UnrelatedLabel, so find_callers lists both calls for
+   /// DeadHandle's Dispose and ToString, which then run, and so do the Release and Describe they call.
    /// </summary>
    [Fact]
    public async Task FindUnusedCode_InterfaceImplementationsAndOverrides_RunWhenTheirTypeIsUsedOrTheirBaseIsCalled()
@@ -189,9 +189,6 @@ public class UnusedCodeFixtureTests : IClassFixture<UnusedCodeFixtureWorkspace>
          new[]
          {
             (typeof(ClassSymbolResponse), "DeadHandle", 16),
-            (typeof(MethodSymbolResponse), "Dispose", 18),
-            (typeof(MethodSymbolResponse), "Release", 20),
-            (typeof(MethodSymbolResponse), "Describe", 26),
          },
          UnusedSymbolsIn(result.Data, "DispatchRoots.cs"),
          strict: true);

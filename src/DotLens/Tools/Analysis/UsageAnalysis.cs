@@ -252,12 +252,14 @@ internal sealed partial class UsageAnalysis
    /// belongs to no symbol, such as top-level statements and assembly attributes.
    /// </summary>
    /// <remarks>
-   /// A type's referrers are those of references from outside the type, and for a static class also those of
-   /// references to its members. A static constructor runs when its type is used, so it has its type's referrers.
-   /// An override or an interface implementation also has its type as a referrer, because code outside the source can
-   /// call it through the base or interface member once the type is used. Calls in source through that member stay
-   /// referrers, because a type created by reflection may have no other use. Such a call counts only on a value that can
-   /// hold an instance of the type, see <see cref="ReferenceSearch.FindDispatchedReferencesAsync"/>.
+   /// The referrers are those of the references that find-references lists, see
+   /// <see cref="ReferenceSearch.FindReferencesAsync"/>. A type's are those of references from outside the type, and for
+   /// a static class also those of references to its members. A static constructor runs when its type is used, so it
+   /// has its type's referrers.
+   /// An override or an interface implementation keeps only the references to itself, and also has the callers that
+   /// find-callers lists, see <see cref="ReferenceSearch.FindCallersAsync"/>, so a call through the base or interface
+   /// member counts on any value. It also has its type as a referrer, because code outside the source can call it
+   /// through the base or interface member once the type is used.
    /// A member that a framework calls once code hands it the type, see
    /// <see cref="FrameworkEntryPoints.IsCalledThroughType"/>, also has the referrers of the type's uses in
    /// <c>typeof</c> and as a type argument.
@@ -289,9 +291,10 @@ internal sealed partial class UsageAnalysis
          && (symbol.IsOverride || await ImplementsInterfaceMemberAsync(symbol, cancellationToken));
       foreach (var target in targets)
       {
-         foreach (var reference in await ReferenceSearch.FindDispatchedReferencesAsync(target, _solution, cancellationToken))
+         foreach (var reference in await ReferenceSearch.FindReferencesAsync(target, _solution, cancellationToken))
          {
-            if (IsWithin(symbol, reference.Location, cancellationToken))
+            // Find-callers decides which uses through the hierarchy count.
+            if (IsWithin(symbol, reference.Location, cancellationToken) || (isDispatched && !IsDirectReference(reference, symbol)))
                continue;
 
             foreach (var referrer in await GetReferrersAtAsync(reference, cancellationToken))
@@ -302,7 +305,17 @@ internal sealed partial class UsageAnalysis
       if (symbol is { ContainingType: { } containingType })
       {
          if (isDispatched)
+         {
             Add(containingType);
+            foreach (var caller in await ReferenceSearch.FindCallersAsync(symbol, _solution, cancellationToken))
+            {
+               foreach (var site in caller.Sites.Where(site => !IsWithin(symbol, site.Location, cancellationToken)))
+               {
+                  foreach (var referrer in await GetReferrersAtAsync(site.Location, cancellationToken))
+                     Add(referrer);
+               }
+            }
+         }
 
          if (FrameworkEntryPoints.IsCalledThroughType(symbol))
          {
@@ -558,13 +571,52 @@ internal sealed partial class UsageAnalysis
          .Concat(type.GetTypeMembers().Where(nested => nested.IsExtension).SelectMany(block => block.GetMembers()))
          .Where(RoslynHelpers.IsExplicitSourceSymbol);
 
-   /// <inheritdoc cref="GetReferrersAt"/>
-   private static async Task<IEnumerable<ISymbol?>> GetReferrersAtAsync(SourceReference reference, CancellationToken cancellationToken)
+   /// <summary>
+   /// Returns whether the reference binds to the symbol itself or to one of its accessors.
+   /// </summary>
+   private static bool IsDirectReference(SourceReference reference, ISymbol symbol)
    {
-      if (await reference.Document.GetSemanticModelAsync(cancellationToken) is not { } model)
+      var definition = reference.Definition.OriginalDefinition;
+      if (definition is IMethodSymbol { AssociatedSymbol: (IPropertySymbol or IEventSymbol) and var owner })
+         definition = owner;
+
+      return IsSameDefinition(Normalize(definition), symbol);
+   }
+
+   /// <inheritdoc cref="GetReferrersAt"/>
+   private static Task<IEnumerable<ISymbol?>> GetReferrersAtAsync(SourceReference reference, CancellationToken cancellationToken) =>
+      GetReferrersAtAsync(reference.Document, reference.Location, cancellationToken);
+
+   /// <inheritdoc cref="GetReferrersAt"/>
+   private async Task<IEnumerable<ISymbol?>> GetReferrersAtAsync(Location location, CancellationToken cancellationToken) =>
+      await GetReferrersAtAsync(await FindDocumentAsync(location.SourceTree, cancellationToken), location, cancellationToken);
+
+   private static async Task<IEnumerable<ISymbol?>> GetReferrersAtAsync(Document? document, Location location, CancellationToken cancellationToken)
+   {
+      if (document is null || await document.GetSemanticModelAsync(cancellationToken) is not { } model)
          return [null];
 
-      return GetReferrersAt(model, await model.SyntaxTree.GetRootAsync(cancellationToken), reference.Location.SourceSpan, cancellationToken);
+      return GetReferrersAt(model, await model.SyntaxTree.GetRootAsync(cancellationToken), location.SourceSpan, cancellationToken);
+   }
+
+   private async Task<Document?> FindDocumentAsync(SyntaxTree? tree, CancellationToken cancellationToken)
+   {
+      if (tree is null)
+         return null;
+
+      if (_solution.GetDocument(tree) is { } document)
+         return document;
+
+      foreach (var project in _solution.Projects)
+      {
+         foreach (var generated in await project.GetSourceGeneratedDocumentsAsync(cancellationToken))
+         {
+            if (await generated.GetSyntaxTreeAsync(cancellationToken) == tree)
+               return generated;
+         }
+      }
+
+      return null;
    }
 
    /// <summary>

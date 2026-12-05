@@ -1,4 +1,5 @@
 using DotLens.Infrastructure.SymbolLookup;
+using DotLens.Tools.Analysis;
 using DotLens.Tools.Intelligence;
 using DotLens.Tools.Navigation;
 using DotLens.Tools.Shared;
@@ -265,6 +266,45 @@ public class InsertedCallListingTests : TestFixtureTestBase
       Assert.Contains((member, through), writtenCalls);
       Assert.Equivalent(writtenCalls, At(inserted, InsertedKinds[kind]), strict: true);
       Assert.Equal(calls.Count, result.Data.OutgoingCallCount);
+   }
+
+   /// <summary>
+   /// Nothing calls the methods of InsertedCallListing, and nothing names ListingPair, ListingItems or ListingResource,
+   /// so these are the only unused symbols of the fixture. Every member that the methods' calls bind to or reach through
+   /// an interface is used.
+   /// </summary>
+   [Fact]
+   public async Task FindUnusedCode_MembersThatTheInsertedCallsCall_AreNotReported()
+   {
+      var tool = new FindUnusedCodeTool(Workspace);
+      var called = Kinds.Values.Select(kind => kind.Member).Concat(ReferenceKinds.Values.SelectMany(kind => kind.Members)).ToHashSet();
+      var fixturePath = GetCoreTestProjectPath(Fixture);
+
+      var result = await tool.FindUnusedCodeAsync(projectName: "CoreTestProject", includeInternal: true, maxResults: 100_000, cancellationToken: CT);
+      var unused = result.Data.UnusedSymbols
+         .Where(symbol => GetAbsolutePath(symbol.Location?.FilePath ?? "") == fixturePath)
+         .Select(symbol => symbol.ContainingType is null ? symbol.Name : Describe(symbol))
+         .ToList();
+
+      Assert.True(result.Data.UnusedSymbols.Count < 100_000);
+      Assert.Equal(11, called.Count);
+      Assert.Empty(unused.Intersect(called));
+      Assert.Equivalent(
+         new[]
+         {
+            "ListingPair",
+            "ListingItems",
+            "ListingResource",
+            "InsertedCallListing",
+            "InsertedCallListing.PairMatches",
+            "InsertedCallListing.PairLabel",
+            "InsertedCallListing.FillBag",
+            "InsertedCallListing.SpreadItems",
+            "InsertedCallListing.WaitForListing",
+            "InsertedCallListing.ReleaseMarked",
+         },
+         unused,
+         strict: true);
    }
 
    public static TheoryData<string> SiblingMembers => ["ListingResource.Dispose", "ListingLoopCursor.Dispose"];

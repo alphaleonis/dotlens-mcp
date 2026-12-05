@@ -301,7 +301,7 @@ public class ReferenceSearchFixtureTests : IClassFixture<ReferenceSearchFixtureW
 
    /// <summary>
    /// TowerChimeSource.Chimed overrides ChimeSource.Chimed, which implements IChimeSource.Chimed. A DoorChimeSource
-   /// cannot hold a TowerChimeSource. find_unused_code counts these uses, see ReferenceSearch.FindDispatchedReferencesAsync.
+   /// cannot hold a TowerChimeSource.
    /// </summary>
    [Fact]
    public async Task FindDispatchedReferences_UseOfABaseEventOnAValueThatCanHoldTheOverride_CountsForTheOverrideEvent()

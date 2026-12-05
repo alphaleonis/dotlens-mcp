@@ -4,7 +4,8 @@ namespace DotLens.Tests.Analysis;
 
 /// <summary>
 /// Covers which calls through a base or interface member make find_unused_code count an override or an interface
-/// implementation as called, by the static type of the value that each call is made on.
+/// implementation as called: each call that find_callers lists for it, whatever value the call is made on. See
+/// ReferenceSearch.FindCallersAsync.
 /// </summary>
 public class UsageAnalysisDispatchTests
 {
@@ -60,7 +61,8 @@ public class UsageAnalysisDispatchTests
       """;
 
    /// <summary>
-   /// Live.Run makes one call. See ReferenceSearch.FindDispatchedReferencesAsync.
+   /// Live.Run makes one call. SealedOther and OpenOther override the members that Dead overrides, so their calls bind
+   /// to no member of Dead's hierarchy.
    /// </summary>
    [Theory]
    [InlineData("public static string Run(SealedOther other) => other.ToString();", "Dead", "Printed", false)]
@@ -69,41 +71,41 @@ public class UsageAnalysisDispatchTests
    [InlineData("public static string Run(OpenOther other) => other.ToString();", "Dead", "Printed", false)]
    [InlineData("public static bool Run(OpenOther other) => other.Equals(null);", "Dead", "Compared", false)]
    [InlineData("public static int Run(OpenOther other) => other.GetHashCode();", "Dead", "Hashed", false)]
-   [InlineData("public static string? Run(PlainOther other) => other.ToString();", "Dead", "Printed", false)]
-   [InlineData("public static string? Run(int[] values) => values.ToString();", "Dead", "Printed", false)]
+   [InlineData("public static string? Run(PlainOther other) => other.ToString();", "Dead", "Printed", true)]
+   [InlineData("public static string? Run(int[] values) => values.ToString();", "Dead", "Printed", true)]
    [InlineData("public static string? Run(object value) => value.ToString();", "Dead", "Printed", true)]
    [InlineData("public static bool Run(object value) => value.Equals(null);", "Dead", "Compared", true)]
    [InlineData("public static int Run(object value) => value.GetHashCode();", "Dead", "Hashed", true)]
    [InlineData("public static string? Run(IHandle handle) => handle.ToString();", "Dead", "Printed", true)]
    [InlineData("public static bool Run(IHandle handle) => handle.Equals(null);", "Dead", "Compared", true)]
-   [InlineData("public static string? Run(IUnrelated value) => value.ToString();", "Dead", "Printed", false)]
-   [InlineData("public static int Run(IUnrelated value) => value.GetHashCode();", "Dead", "Hashed", false)]
+   [InlineData("public static string? Run(IUnrelated value) => value.ToString();", "Dead", "Printed", true)]
+   [InlineData("public static int Run(IUnrelated value) => value.GetHashCode();", "Dead", "Hashed", true)]
    [InlineData("public static string? Run(HandleBase handle) => handle.ToString();", "Dead", "Printed", true)]
    [InlineData("public static bool Run(HandleBase handle) => handle.Equals(null);", "Dead", "Compared", true)]
    [InlineData("public static int Run(HandleBase handle) => handle.GetHashCode();", "Dead", "Hashed", true)]
    [InlineData("public static string? Run(HandleBase? handle) => handle?.ToString();", "Dead", "Printed", true)]
    [InlineData("public static Func<string?> Run(HandleBase handle) => handle.ToString;", "Dead", "Printed", true)]
-   [InlineData("public static Func<string?> Run(PlainOther other) => other.ToString;", "Dead", "Printed", false)]
+   [InlineData("public static Func<string?> Run(PlainOther other) => other.ToString;", "Dead", "Printed", true)]
    [InlineData("public static string? Run<T>(T value) => value?.ToString();", "Dead", "Printed", true)]
    [InlineData("public static int Run<T>(T value) where T : notnull => value.GetHashCode();", "Dead", "Hashed", true)]
    [InlineData("public static string? Run<T>(T value) where T : IHandle => value.ToString();", "Dead", "Printed", true)]
    [InlineData("public static string? Run<T>(T value) where T : HandleBase => value.ToString();", "Dead", "Printed", true)]
-   [InlineData("public static string? Run<T>(T value) where T : IUnrelated => value.ToString();", "Dead", "Printed", false)]
+   [InlineData("public static string? Run<T>(T value) where T : IUnrelated => value.ToString();", "Dead", "Printed", true)]
    [InlineData("public static string? Run<T>(T value) where T : OpenOther => value.ToString();", "Dead", "Printed", false)]
    [InlineData("public static string? Run<T>(T value) where T : struct => value.ToString();", "Dead", "Printed", true)]
    [InlineData("public static string? Run<T>(T value) where T : struct => value.ToString();", "DeadValue", "PrintedValue", true)]
    [InlineData("public static string? Run(object value) => value.ToString();", "DeadValue", "PrintedValue", true)]
    [InlineData("public static string? Run(ValueType value) => value.ToString();", "DeadValue", "PrintedValue", true)]
    [InlineData("public static string? Run(IHandle handle) => handle.ToString();", "DeadValue", "PrintedValue", true)]
-   [InlineData("public static string? Run(IUnrelated value) => value.ToString();", "DeadValue", "PrintedValue", false)]
-   [InlineData("public static string? Run(OtherValue value) => value.ToString();", "DeadValue", "PrintedValue", false)]
-   [InlineData("public static string? Run(HandleBase handle) => handle.ToString();", "DeadValue", "PrintedValue", false)]
+   [InlineData("public static string? Run(IUnrelated value) => value.ToString();", "DeadValue", "PrintedValue", true)]
+   [InlineData("public static string? Run(OtherValue value) => value.ToString();", "DeadValue", "PrintedValue", true)]
+   [InlineData("public static string? Run(HandleBase handle) => handle.ToString();", "DeadValue", "PrintedValue", true)]
    [InlineData("public static string Run(object value) => $\"{(Dead)value}\";", "Dead", "Printed", true)]
    [InlineData("public static string Run(object value) => \"handle \" + (Dead)value;", "Dead", "Printed", true)]
    [InlineData("public static void Run(IDisposable value) { using (value) { } }", "Dead", "Released", true)]
    [InlineData("public static void Run(dynamic value) { using (value) { } }", "Dead", "Released", true)]
    [InlineData("public static string Run(dynamic value) => value.ToString();", "Dead", "Printed", true)]
-   public async Task IsUsed_ObjectOverrideCalledThroughBaseMember_CountsWhenReceiverCanHoldItsType(
+   public async Task IsUsed_ObjectOverrideCalledThroughBaseMember_CountsWhenFindCallersListsTheCall(
       string run, string typeName, string memberName, bool expected)
    {
       var used = await UsageAnalysisSource.IsUsedAsync(ObjectOverrides.Replace("{{run}}", run), typeName, memberName);
@@ -167,13 +169,14 @@ public class UsageAnalysisDispatchTests
       """;
 
    /// <summary>
-   /// Live.Run makes one call. See ReferenceSearch.FindDispatchedReferencesAsync.
+   /// Live.Run makes one call. The members that Square, Triangle and Ellipse declare, and IOtherMeasured.Size, are no
+   /// members of Circle's hierarchy, so only a call that binds to a member of Shape or IMeasured counts.
    /// </summary>
    [Theory]
    [InlineData("public static string Run(Square square) => square.Area();", "CircleArea", false)]
    [InlineData("public static string Run(Shape shape) => shape.Area();", "CircleArea", true)]
    [InlineData("public static string Run(Square square) => square.Name();", "CircleName", false)]
-   [InlineData("public static string Run(Triangle triangle) => triangle.Name();", "CircleName", false)]
+   [InlineData("public static string Run(Triangle triangle) => triangle.Name();", "CircleName", true)]
    [InlineData("public static string Run(Shape shape) => shape.Name();", "CircleName", true)]
    [InlineData("public static string Run() => new Ellipse().Name();", "CircleName", false)]
    [InlineData("public static string Run(Shape shape) => shape.Describe();", "CircleName", true)]
@@ -188,12 +191,26 @@ public class UsageAnalysisDispatchTests
    [InlineData("public static string Run<T>(T measured) where T : IMeasured => measured.Size();", "CircleSize", true)]
    [InlineData("public static string Run<T>(T measured) where T : IOtherMeasured => measured.Size();", "CircleSize", false)]
    [InlineData("public static string Run(dynamic shape) => shape.Area();", "CircleArea", true)]
-   public async Task IsUsed_DeclaredMemberCalledThroughBaseMember_CountsWhenReceiverCanHoldItsType(
+   public async Task IsUsed_DeclaredMemberCalledThroughBaseMember_CountsWhenFindCallersListsTheCall(
       string run, string memberName, bool expected)
    {
       var used = await UsageAnalysisSource.IsUsedAsync(DeclaredMembers.Replace("{{run}}", run), "Circle", memberName);
 
       Assert.Equal(expected, used);
+   }
+
+   /// <summary>
+   /// Triangle does not override Name, so its call binds to Shape.Name, which find_callers lists for Circle.Name though
+   /// no Triangle is a Circle. Nothing calls Area, Sides or Size.
+   /// </summary>
+   [Fact]
+   public async Task FindUnused_OverrideCalledOnlyThroughBaseMemberOnValueOfAnotherType_IsNotReported()
+   {
+      var source = DeclaredMembers.Replace("{{run}}", "public static string Run(Triangle triangle) => triangle.Name();");
+
+      var unused = await UsageAnalysisSource.FindUnusedAsync(source, "Circle");
+
+      Assert.Equal(["Circle", "Circle.Sides", "Circle.Size", "Circle.CircleArea", "Circle.CircleSides", "Circle.CircleSize"], unused);
    }
 
    // Nothing creates Bell, so only a subscription through a base or interface event can run its add accessor.
@@ -222,14 +239,14 @@ public class UsageAnalysisDispatchTests
       """;
 
    /// <summary>
-   /// Live.Run makes one subscription. See ReferenceSearch.FindDispatchedReferencesAsync.
+   /// Live.Run makes one subscription. Horn does not override Raised, so its subscription binds to Signal.Raised.
    /// </summary>
    [Theory]
    [InlineData("public static void Run(Signal signal, EventHandler handler) => signal.Raised += handler;", true)]
    [InlineData("public static void Run<T>(T signal, EventHandler handler) where T : Signal => signal.Raised += handler;", true)]
    [InlineData("public static void Run(ISignal signal, EventHandler handler) => signal.Raised += handler;", true)]
-   [InlineData("public static void Run(Horn horn, EventHandler handler) => horn.Raised += handler;", false)]
-   public async Task IsUsed_OverrideEventSubscribedThroughBaseEvent_CountsWhenReceiverCanHoldItsType(string run, bool expected)
+   [InlineData("public static void Run(Horn horn, EventHandler handler) => horn.Raised += handler;", true)]
+   public async Task IsUsed_OverrideEventSubscribedThroughBaseEvent_CountsWhenFindCallersListsTheSubscription(string run, bool expected)
    {
       var used = await UsageAnalysisSource.IsUsedAsync(OverrideEvents.Replace("{{run}}", run), "Bell", "Rung");
 
@@ -254,7 +271,7 @@ public class UsageAnalysisDispatchTests
 
    /// <summary>
    /// Live.Run makes at most one using. A using that can run Pool.Dispose counts for PoolBase.Dispose, as a call bound to
-   /// Pool.Dispose does. See ReferenceSearch.FindDispatchedReferencesAsync.
+   /// Pool.Dispose does. Handle.Dispose is no member of the hierarchy of PoolBase.Dispose.
    /// </summary>
    [Theory]
    [InlineData("public static void Run(IDisposable resource) { using (resource) { } }", true)]
@@ -294,15 +311,15 @@ public class UsageAnalysisDispatchTests
       """;
 
    /// <summary>
-   /// Live.Run makes the calls of one using or foreach. A ref struct converts to no interface, so only a type parameter
-   /// that allows ref structs holds DeadRef. See ReferenceSearch.CanHoldRefStruct.
+   /// Live.Run makes the calls of one using or foreach. A ref struct converts to no interface, but each call binds to an
+   /// interface member that DeadRef implements.
    /// </summary>
    [Theory]
-   [InlineData("public static void Run(IDisposable value) { using (value) { } }", "Released", false)]
-   [InlineData("public static void Run(IEnumerable values) { foreach (var value in values) { } }", "Stepped", false)]
-   [InlineData("public static void Run<T>(T value) where T : IDisposable { using (value) { } }", "Released", false)]
+   [InlineData("public static void Run(IDisposable value) { using (value) { } }", "Released", true)]
+   [InlineData("public static void Run(IEnumerable values) { foreach (var value in values) { } }", "Stepped", true)]
+   [InlineData("public static void Run<T>(T value) where T : IDisposable { using (value) { } }", "Released", true)]
    [InlineData("public static void Run<T>(T value) where T : IDisposable, allows ref struct { using (value) { } }", "Released", true)]
-   public async Task IsUsed_RefStructMemberCalledByAnInsertedCall_CountsOnlyOnAReceiverThatCanHoldARefStruct(
+   public async Task IsUsed_RefStructMemberCalledByAnInsertedCall_CountsThroughTheInterfaceMember(
       string run, string memberName, bool expected)
    {
       var used = await UsageAnalysisSource.IsUsedAsync(RefStructMembers.Replace("{{run}}", run), "DeadRef", memberName);
@@ -311,19 +328,19 @@ public class UsageAnalysisDispatchTests
    }
 
    /// <summary>
-   /// Live.Run names the member it calls. A ref struct converts to no interface, so only a type parameter that allows
-   /// ref structs holds DeadRef. See ReferenceSearch.CanHoldRefStruct.
+   /// Live.Run names the member it calls. A ref struct converts to no interface, but each call binds to an interface
+   /// member that DeadRef implements.
    /// </summary>
    [Theory]
-   [InlineData("public static void Run(IDisposable value) => value.Dispose();", "Released", false)]
-   [InlineData("public static void Run(IDisposable? value) => value?.Dispose();", "Released", false)]
-   [InlineData("public static bool Run(IEnumerator value) => value.MoveNext();", "Stepped", false)]
-   [InlineData("public static void Run<T>(T value) where T : IDisposable => value.Dispose();", "Released", false)]
+   [InlineData("public static void Run(IDisposable value) => value.Dispose();", "Released", true)]
+   [InlineData("public static void Run(IDisposable? value) => value?.Dispose();", "Released", true)]
+   [InlineData("public static bool Run(IEnumerator value) => value.MoveNext();", "Stepped", true)]
+   [InlineData("public static void Run<T>(T value) where T : IDisposable => value.Dispose();", "Released", true)]
    [InlineData("public static void Run<T>(T value) where T : IDisposable, allows ref struct => value.Dispose();", "Released", true)]
    [InlineData("public static bool Run<T>(T value) where T : IEnumerator, allows ref struct => value.MoveNext();", "Stepped", true)]
-   [InlineData("public static void Run(IHasEvent value, Action handler) => value.E += handler;", "Subscribed", false)]
+   [InlineData("public static void Run(IHasEvent value, Action handler) => value.E += handler;", "Subscribed", true)]
    [InlineData("public static void Run<T>(T value, Action handler) where T : IHasEvent, allows ref struct => value.E += handler;", "Subscribed", true)]
-   public async Task IsUsed_RefStructMemberCalledExplicitly_CountsOnlyOnAReceiverThatCanHoldARefStruct(
+   public async Task IsUsed_RefStructMemberCalledExplicitly_CountsThroughTheInterfaceMember(
       string run, string memberName, bool expected)
    {
       var used = await UsageAnalysisSource.IsUsedAsync(RefStructMembers.Replace("{{run}}", run), "DeadRef", memberName);
@@ -364,17 +381,17 @@ public class UsageAnalysisDispatchTests
 
    /// <summary>
    /// Live.Run reads an element through IReadOnlyList, or after a <c>?</c>, which find-references reports apart from
-   /// other accesses. IOtherList holds neither type. See ReferenceSearch.FindDispatchedReferencesAsync.
+   /// other accesses. IOtherList holds neither type, but its indexer is the one of IReadOnlyList.
    /// </summary>
    [Theory]
-   [InlineData("public static int Run(IReadOnlyList<int> values) => values[0];", "DeadRefList", "RefRead", false)]
-   [InlineData("public static int? Run(IReadOnlyList<int>? values) => values?[0];", "DeadRefList", "RefRead", false)]
+   [InlineData("public static int Run(IReadOnlyList<int> values) => values[0];", "DeadRefList", "RefRead", true)]
+   [InlineData("public static int? Run(IReadOnlyList<int>? values) => values?[0];", "DeadRefList", "RefRead", true)]
    [InlineData("public static int Run<T>(T values) where T : IReadOnlyList<int>, allows ref struct => values[0];", "DeadRefList", "RefRead", true)]
    [InlineData("public static int Run(IReadOnlyList<int> values) => values[0];", "DeadList", "Read", true)]
    [InlineData("public static int? Run(IReadOnlyList<int>? values) => values?[0];", "DeadList", "Read", true)]
-   [InlineData("public static int Run(IOtherList values) => values[0];", "DeadList", "Read", false)]
-   [InlineData("public static int? Run(IOtherList? values) => values?[0];", "DeadList", "Read", false)]
-   public async Task IsUsed_IndexerReadThroughAnInterface_CountsOnlyOnAReceiverThatCanHoldItsType(
+   [InlineData("public static int Run(IOtherList values) => values[0];", "DeadList", "Read", true)]
+   [InlineData("public static int? Run(IOtherList? values) => values?[0];", "DeadList", "Read", true)]
+   public async Task IsUsed_IndexerReadThroughAnInterface_CountsWhateverTheReceiver(
       string run, string typeName, string memberName, bool expected)
    {
       var used = await UsageAnalysisSource.IsUsedAsync(IndexerMembers.Replace("{{run}}", run), typeName, memberName);
@@ -420,7 +437,7 @@ public class UsageAnalysisDispatchTests
 
    /// <summary>
    /// Live.Run deconstructs a Pair or an IPairLike that a tuple holds, so the nested Deconstruct is made on the
-   /// tuple element. See ImplicitCalls.GetReceiverTypes.
+   /// tuple element. OtherPair does not override Deconstruct, so its deconstruction binds to Pair.Deconstruct.
    /// </summary>
    [Theory]
    [InlineData("public static int Run(Pair pair) { var ((a, b), c) = (pair, 1); return a; }", "DeadPair", "Split", true)]
@@ -428,9 +445,9 @@ public class UsageAnalysisDispatchTests
    [InlineData("public static int Run(Func<(Pair, int)> make) { var ((a, b), c) = make(); return a; }", "DeadPair", "Split", true)]
    [InlineData("public static int Run(List<(Pair, int)> pairs) { foreach (var ((a, b), c) in pairs) return a; return 0; }", "DeadPair", "Split", true)]
    [InlineData("public static int Run(ValueTuple<int, (Pair Left, int Right)> t) { var (c, ((a, b), d)) = t; return a; }", "DeadPair", "Split", true)]
-   [InlineData("public static int Run(OtherPair pair) { var ((a, b), c) = (pair, 1); return a; }", "DeadPair", "Split", false)]
+   [InlineData("public static int Run(OtherPair pair) { var ((a, b), c) = (pair, 1); return a; }", "DeadPair", "Split", true)]
    [InlineData("public static int Run(IPairLike pair) { var ((a, b), c) = (pair, 1); return a; }", "DeadPairLike", "Joined", true)]
-   public async Task IsUsed_DeconstructOfTupleElement_CountsWhenElementCanHoldItsType(
+   public async Task IsUsed_DeconstructOfTupleElement_CountsThroughTheBaseMember(
       string run, string typeName, string memberName, bool expected)
    {
       var used = await UsageAnalysisSource.IsUsedAsync(Deconstructions.Replace("{{run}}", run), typeName, memberName);
