@@ -7,7 +7,8 @@ using Xunit;
 namespace DotLens.Tests.Integration;
 
 /// <summary>
-/// Covers how find_unused_code counts the members that a record's generated Equals and GetHashCode read.
+/// Covers how find_unused_code counts the members that a record's generated Equals and GetHashCode read: as used
+/// whenever the record is used.
 /// </summary>
 public class RecordEqualityFixtureTests : IClassFixture<RecordEqualityFixtureWorkspace>
 {
@@ -32,26 +33,19 @@ public class RecordEqualityFixtureTests : IClassFixture<RecordEqualityFixtureWor
    }
 
    /// <summary>
-   /// Live code reads the members of each record only through the record's generated equality, one record for each
-   /// kind of site that can run it: an operator, an Equals or GetHashCode call, a conversion, a generic method or
-   /// collection from outside the source, a generic class that compares its type parameter, a record, generic base
-   /// record, tuple or struct that compares it, and a method group. Where the site also formats its record, a private
-   /// Hidden property, which the generated printing skips, carries the case. OwnTypeOnlyKey, ListStoredKey and SourceBoxedKey travel only as their own
-   /// types, through the storage members of a list or through a generic class that only stores them. HandEquatedKey's
-   /// hand-written Equals skips Skipped, and only code that never runs compares UnreachedKey.
+   /// Live code reads the members of each record only through the record's generated equality or printing, so every
+   /// record that live code uses keeps its members. Only code that never runs creates UnreachedKey. StructHolder is no
+   /// record, so ValueType.Equals, which compares its Item when a set hashes it, gives Item no reader.
    /// </summary>
    [Fact]
-   public async Task FindUnusedCode_MembersReadThroughGeneratedEquality_ReportsOnlyWhatNothingCompares()
+   public async Task FindUnusedCode_MembersReadThroughGeneratedEquality_ReportsOnlyThoseOfUnusedRecordsAndStructs()
    {
       var result = await FindUnusedCodeAsync();
 
       Assert.Equivalent(
          new[]
          {
-            (typeof(PropertySymbolResponse), "Text", "RecordEquality.cs", 121),
-            (typeof(PropertySymbolResponse), "Text", "RecordEquality.cs", 123),
-            (typeof(PropertySymbolResponse), "Text", "RecordEquality.cs", 125),
-            (typeof(PropertySymbolResponse), "Skipped", "RecordEquality.cs", 127),
+            (typeof(PropertySymbolResponse), "Item", "RecordEquality.cs", 109),
             (typeof(ClassSymbolResponse), "UnreachedKey", "RecordEquality.cs", 275),
             (typeof(ConstructorSymbolResponse), ".ctor", "RecordEquality.cs", 275),
             (typeof(PropertySymbolResponse), "Text", "RecordEquality.cs", 275),
@@ -63,17 +57,14 @@ public class RecordEqualityFixtureTests : IClassFixture<RecordEqualityFixtureWor
    }
 
    /// <summary>
-   /// Live code compares HandEquatedKey with ==, which runs its hand-written Equals.
+   /// HandEquatedKey's hand-written Equals and GetHashCode skip Skipped, but its generated PrintMembers prints it.
    /// </summary>
    [Fact]
-   public async Task FindUnusedCode_HandWrittenEqualsSkipsProperty_ReportsSkippedProperty()
+   public async Task FindUnusedCode_HandWrittenEqualsSkipsPrintedProperty_DoesNotReportIt()
    {
       var result = await FindUnusedCodeAsync();
 
-      Assert.Equivalent(
-         new[] { (typeof(PropertySymbolResponse), "Skipped", "RecordEquality.cs", 127) },
-         Unused(result).Where(symbol => symbol.Line == 127).ToList(),
-         strict: true);
+      Assert.DoesNotContain(Unused(result), symbol => symbol.Line == 127);
    }
 
    private async Task<ToolResult<FindUnusedCodeResponse>> FindUnusedCodeAsync() =>

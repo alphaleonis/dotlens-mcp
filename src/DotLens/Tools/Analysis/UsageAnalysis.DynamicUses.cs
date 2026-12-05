@@ -7,6 +7,8 @@ internal sealed partial class UsageAnalysis
 {
    private const string IndexerName = "this[]";
 
+   private Dictionary<(DynamicUseKind Kind, string Name), List<DynamicSite>>? _dynamicUses;
+
    /// <summary>
    /// A way that code uses a member on a dynamic value, which the runtime binds by name.
    /// </summary>
@@ -55,8 +57,8 @@ internal sealed partial class UsageAnalysis
       if (symbol is not (IMethodSymbol or IPropertySymbol or IFieldSymbol or IEventSymbol))
          return [];
 
-      var index = await GetSiteIndexAsync(cancellationToken);
-      if (index.DynamicUses.Count == 0)
+      var uses = await GetDynamicUseIndexAsync(cancellationToken);
+      if (uses.Count == 0)
          return [];
 
       var referrers = new List<ISymbol?>();
@@ -76,7 +78,7 @@ internal sealed partial class UsageAnalysis
             break;
       }
 
-      if (symbol is IMethodSymbol or IPropertySymbol && index.DynamicUses.Keys.Any(use => use.Kind == DynamicUseKind.InterfaceCall))
+      if (symbol is IMethodSymbol or IPropertySymbol && uses.Keys.Any(use => use.Kind == DynamicUseKind.InterfaceCall))
       {
          foreach (var implemented in await SymbolFinder.FindImplementedInterfaceMembersAsync(symbol, _solution, cancellationToken: cancellationToken))
          {
@@ -89,8 +91,83 @@ internal sealed partial class UsageAnalysis
 
       void Add(DynamicUseKind kind, string name, Func<DynamicSite, bool> binds)
       {
-         if (index.DynamicUses.TryGetValue((kind, name), out var sites))
+         if (uses.TryGetValue((kind, name), out var sites))
             referrers.AddRange(sites.Where(binds).SelectMany(site => site.Referrers));
+      }
+   }
+
+   /// <summary>
+   /// Returns the sites of the solution that use a member on a dynamic value, keyed by the kind of use and the name it
+   /// matches, see <see cref="GetDynamicUses"/>, found in one scan of the solution's code.
+   /// </summary>
+   private async Task<Dictionary<(DynamicUseKind Kind, string Name), List<DynamicSite>>> GetDynamicUseIndexAsync(CancellationToken cancellationToken)
+   {
+      if (_dynamicUses is { } known)
+         return known;
+
+      var uses = new Dictionary<(DynamicUseKind Kind, string Name), List<DynamicSite>>();
+      foreach (var project in _solution.Projects)
+      {
+         if (!project.SupportsCompilation)
+            continue;
+
+         IEnumerable<Document> documents = [.. project.Documents, .. await project.GetSourceGeneratedDocumentsAsync(cancellationToken)];
+         foreach (var document in documents)
+         {
+            if (await document.GetSemanticModelAsync(cancellationToken) is not { } model)
+               continue;
+
+            var root = await model.SyntaxTree.GetRootAsync(cancellationToken);
+            var referrersAt = new Dictionary<TextSpan, List<ISymbol?>>();
+            foreach (var operation in FindOperations(model, root, cancellationToken))
+            {
+               foreach (var use in GetDynamicUses(operation))
+               {
+                  var span = operation.Syntax.Span;
+                  if (!referrersAt.TryGetValue(span, out var referrers))
+                     referrersAt[span] = referrers = GetReferrersAt(model, root, span, cancellationToken);
+
+                  if (!uses.TryGetValue((use.Kind, use.Name), out var sites))
+                     uses[(use.Kind, use.Name)] = sites = [];
+                  sites.Add(new DynamicSite(use.Arguments, use.TypeArguments, referrers));
+               }
+            }
+         }
+      }
+
+      _dynamicUses = uses;
+      return uses;
+   }
+
+   /// <summary>
+   /// Returns each operation in the syntax tree once.
+   /// </summary>
+   private static IEnumerable<IOperation> FindOperations(
+      SemanticModel model, SyntaxNode root, CancellationToken cancellationToken)
+   {
+      var visited = new HashSet<IOperation>();
+      var pending = new Stack<SyntaxNode>([root]);
+      while (pending.TryPop(out var node))
+      {
+         if (model.GetOperation(node, cancellationToken) is { } operation)
+         {
+            var top = operation;
+            while (top.Parent is { } parent)
+               top = parent;
+
+            if (visited.Add(top))
+            {
+               foreach (var descendant in top.DescendantsAndSelf())
+                  yield return descendant;
+            }
+
+            // The operation of a type covers only its primary constructor, so its members need their own visit.
+            if (node is not (CompilationUnitSyntax or BaseNamespaceDeclarationSyntax or BaseTypeDeclarationSyntax))
+               continue;
+         }
+
+         foreach (var child in node.ChildNodes())
+            pending.Push(child);
       }
    }
 

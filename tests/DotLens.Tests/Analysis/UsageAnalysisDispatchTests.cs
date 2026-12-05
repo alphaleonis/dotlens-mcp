@@ -62,7 +62,7 @@ public class UsageAnalysisDispatchTests
 
    /// <summary>
    /// Live.Run makes one call. SealedOther and OpenOther override the members that Dead overrides, so their calls bind
-   /// to no member of Dead's hierarchy.
+   /// to no member of Dead's hierarchy. A type parameter constrained to struct can never be the class Dead.
    /// </summary>
    [Theory]
    [InlineData("public static string Run(SealedOther other) => other.ToString();", "Dead", "Printed", false)]
@@ -92,7 +92,7 @@ public class UsageAnalysisDispatchTests
    [InlineData("public static string? Run<T>(T value) where T : HandleBase => value.ToString();", "Dead", "Printed", true)]
    [InlineData("public static string? Run<T>(T value) where T : IUnrelated => value.ToString();", "Dead", "Printed", true)]
    [InlineData("public static string? Run<T>(T value) where T : OpenOther => value.ToString();", "Dead", "Printed", false)]
-   [InlineData("public static string? Run<T>(T value) where T : struct => value.ToString();", "Dead", "Printed", true)]
+   [InlineData("public static string? Run<T>(T value) where T : struct => value.ToString();", "Dead", "Printed", false)]
    [InlineData("public static string? Run<T>(T value) where T : struct => value.ToString();", "DeadValue", "PrintedValue", true)]
    [InlineData("public static string? Run(object value) => value.ToString();", "DeadValue", "PrintedValue", true)]
    [InlineData("public static string? Run(ValueType value) => value.ToString();", "DeadValue", "PrintedValue", true)]
@@ -344,6 +344,120 @@ public class UsageAnalysisDispatchTests
       string run, string memberName, bool expected)
    {
       var used = await UsageAnalysisSource.IsUsedAsync(RefStructMembers.Replace("{{run}}", run), "DeadRef", memberName);
+
+      Assert.Equal(expected, used);
+   }
+
+   // Only a live MakeRef call uses DeadRef, which counts its ToString override as used.
+   private const string RefStructFormatters = """
+      using System;
+
+      public interface IHandle { }
+
+      internal ref struct DeadRef : IHandle
+      {
+         public override string ToString() => RefPrinted();
+         private string RefPrinted() => "dead";
+      }
+
+      internal ref struct DeadRefFormattable : IFormattable
+      {
+         public string ToString(string? format, IFormatProvider? provider) => RefFormatted();
+         private string RefFormatted() => "dead";
+      }
+
+      public static class Live
+      {
+         {{run}}
+         private static DeadRef MakeRef() => default;
+      }
+      """;
+
+   /// <summary>
+   /// Live.Run formats a value, calls a ToString or uses DeadRef. A format makes no call that find_callers lists.
+   /// </summary>
+   [Theory]
+   [InlineData("public static string Run(object o) => $\"{o}\";", "DeadRef", "RefPrinted", false)]
+   [InlineData("public static string? Run(object o) => o.ToString();", "DeadRef", "RefPrinted", true)]
+   [InlineData("public static string Run(IHandle h) => $\"{h}\";", "DeadRef", "RefPrinted", false)]
+   [InlineData("public static string? Run(IHandle h) => h.ToString();", "DeadRef", "RefPrinted", true)]
+   [InlineData("public static string Run() => MakeRef().ToString();", "DeadRef", "RefPrinted", true)]
+   [InlineData("public static string Run() => Hand(MakeRef()); private static string Hand<T>(T value) where T : allows ref struct => string.Create(1, value, static (span, state) => { });", "DeadRef", "RefPrinted", true)]
+   [InlineData("public static string Run() => string.Create(1, MakeRef(), static (span, state) => { });", "DeadRef", "RefPrinted", true)]
+   [InlineData("public static string Run(IFormattable f) => $\"{f}\";", "DeadRefFormattable", "RefFormatted", false)]
+   [InlineData("public static string Run(IFormattable f) => f.ToString(null, null);", "DeadRefFormattable", "RefFormatted", true)]
+   [InlineData("public static string Run<T>(T value) where T : IFormattable => value.ToString(null, null);", "DeadRefFormattable", "RefFormatted", true)]
+   [InlineData("public static string Run<T>(T value) where T : IFormattable, allows ref struct => value.ToString(null, null);", "DeadRefFormattable", "RefFormatted", true)]
+   public async Task IsUsed_FormatterOfRefStruct_CountsWrittenCallsAndUsesOfTheType(
+      string run, string typeName, string memberName, bool expected)
+   {
+      var used = await UsageAnalysisSource.IsUsedAsync(RefStructFormatters.Replace("{{run}}", run), typeName, memberName);
+
+      Assert.Equal(expected, used);
+   }
+
+   /// <summary>
+   /// Live formats only object values, which never hold a ref struct.
+   /// </summary>
+   [Fact]
+   public async Task FindUnused_FormatThroughObject_ReportsRefStructFormatters()
+   {
+      var unused = await UsageAnalysisSource.FindUnusedAsync(
+         RefStructFormatters.Replace("{{run}}", "public static string Run(object o) => $\"{o}\";"),
+         "DeadRef",
+         "DeadRefFormattable");
+
+      Assert.Equivalent(
+         new[]
+         {
+            "DeadRef",
+            "DeadRef.RefPrinted",
+            "DeadRefFormattable",
+            "DeadRefFormattable.ToString",
+            "DeadRefFormattable.RefFormatted",
+         },
+         unused,
+         strict: true);
+   }
+
+   // Nothing creates the internal types. Only DeadRef's own Equals reads Compared, and no code reads Hidden.
+   private const string RefStructCompared = """
+      using System;
+      using System.Collections.Generic;
+
+      public interface IFoo { }
+
+      internal ref struct DeadRef : IFoo, IEquatable<DeadRef>
+      {
+         public int Compared;
+         public int Hidden;
+         public bool Equals(DeadRef other) => Compared == other.Compared;
+      }
+
+      public static class Live
+      {
+         {{run}}
+      }
+      """;
+
+   /// <summary>
+   /// Live.Run compares or hashes a value. A call of IEquatable.Equals counts for DeadRef's Equals whatever its
+   /// receiver, as find_callers lists it.
+   /// </summary>
+   [Theory]
+   [InlineData("public static bool Run(object a, object b) => a.Equals(b);", "Hidden", false)]
+   [InlineData("public static bool Run(IFoo a, IFoo b) => a.Equals(b);", "Hidden", false)]
+   [InlineData("public static int Run(ValueType v) => v.GetHashCode();", "Hidden", false)]
+   [InlineData("public static int Run<T>(T a) where T : IFoo => a.GetHashCode();", "Hidden", false)]
+   [InlineData("public static bool Run(List<object> values, object o) => values.Contains(o);", "Hidden", false)]
+   [InlineData("public static bool Run<T>(T a, T b) where T : IEquatable<T>, allows ref struct => a.Equals(b);", "Compared", true)]
+   [InlineData("public static bool Run<T>(T a, T b) where T : IEquatable<T>, allows ref struct => a.Equals(b);", "Hidden", false)]
+   [InlineData("public static bool Run<T>(T a, T b) where T : IEquatable<T> => a.Equals(b);", "Compared", true)]
+   [InlineData("public static bool Run() => Make().Equals(Make()); private static DeadRef Make() => default;", "Compared", true)]
+   [InlineData("public static bool Run() => Make().Equals(Make()); private static DeadRef Make() => default;", "Hidden", false)]
+   public async Task IsUsed_FieldOfRefStruct_CountsOnlyWhereItsOwnCodeReadsIt(string run, string memberName, bool expected)
+   {
+      var used = await UsageAnalysisSource.IsUsedAsync(RefStructCompared.Replace("{{run}}", run), "DeadRef", memberName);
 
       Assert.Equal(expected, used);
    }

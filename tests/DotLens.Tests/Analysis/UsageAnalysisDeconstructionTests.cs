@@ -9,17 +9,32 @@ public class UsageAnalysisDeconstructionTests
 {
    /// <summary>
    /// Live.Run deconstructs DeconstructedName, and CustomDeconstructedName through its hand-written Deconstruct, which
-   /// reads no At. It reads UndeconstructedName.Text without a deconstruction. Nothing compares or formats a value, so
-   /// no generated Equals or ToString reads At. See UsageAnalysis.GetGeneratedDeconstructReadersAsync.
+   /// reads no At. It reads UndeconstructedName.Text without a deconstruction. Each record writes its Equals,
+   /// GetHashCode and PrintMembers, so no generated Equals or ToString reads At. See
+   /// UsageAnalysis.GetGeneratedDeconstructReadersAsync.
    /// </summary>
    [Fact]
    public async Task FindUnused_RecordsThatNothingDeconstructs_ReportsTheirUnreadPositionalProperties()
    {
       var unused = await UsageAnalysisSource.FindUnusedAsync(
          """
-         internal sealed record DeconstructedName(string Text, int At);
+         internal sealed record DeconstructedName(string Text, int At)
+         {
+            public bool Equals(DeconstructedName? other) => ReferenceEquals(this, other);
 
-         internal sealed record UndeconstructedName(string Text, int At);
+            public override int GetHashCode() => 0;
+
+            private bool PrintMembers(System.Text.StringBuilder builder) => false;
+         }
+
+         internal sealed record UndeconstructedName(string Text, int At)
+         {
+            public bool Equals(UndeconstructedName? other) => ReferenceEquals(this, other);
+
+            public override int GetHashCode() => 0;
+
+            private bool PrintMembers(System.Text.StringBuilder builder) => false;
+         }
 
          internal sealed record CustomDeconstructedName(string Text, int At)
          {
@@ -28,6 +43,12 @@ public class UsageAnalysisDeconstructionTests
                Text = this.Text;
                At = 0;
             }
+
+            public bool Equals(CustomDeconstructedName? other) => ReferenceEquals(this, other);
+
+            public override int GetHashCode() => 0;
+
+            private bool PrintMembers(System.Text.StringBuilder builder) => false;
          }
 
          public static class Live

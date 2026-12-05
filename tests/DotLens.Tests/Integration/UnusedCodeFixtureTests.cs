@@ -312,8 +312,8 @@ public class UnusedCodeFixtureTests : IClassFixture<UnusedCodeFixtureWorkspace>
    /// methods. DerivedName's generated Deconstruct reads the Text that BaseName declares, and a nested var pattern
    /// deconstructs NestedName. Nothing deconstructs UndeconstructedManualName. CustomDeconstructedName declares the
    /// Deconstruct that the compiler would generate, which reads no At, and nothing deconstructs UndeconstructedName.
-   /// Live code uses HttpContext.Items, a dictionary keyed by object, so the generated equality of these records still
-   /// reads their At, and UsageAnalysisDeconstructionTests keeps both cases.
+   /// Each of these records is used, so its generated equality reads its At, and UsageAnalysisDeconstructionTests keeps
+   /// both cases.
    /// </summary>
    [Fact]
    public async Task FindUnusedCode_MembersReadThroughDeconstruction_ReportsOnlyWhatNothingDeconstructs()

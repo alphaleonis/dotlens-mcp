@@ -265,12 +265,9 @@ internal sealed partial class UsageAnalysis
    /// <c>typeof</c> and as a type argument.
    /// A member that a data source attribute names in a string also has the attribute's owner.
    /// A property also has the generated record Deconstruct methods that read it, see
-   /// <see cref="GetGeneratedDeconstructReadersAsync"/>. A member that a record's generated printing reads also has the
-   /// code that formats such a record, see <see cref="GetFormattingReferrersAsync"/>, and a member that its generated
-   /// equality reads has the code that compares or hashes such a record, see <see cref="GetEqualityReferrersAsync"/>.
-   /// A hand-written ToString has the code that formats a value that can hold an instance of its type, see
-   /// <see cref="GetFormatterReferrersAsync"/>. A member also has the code that uses a member of its name on a dynamic
-   /// value, see <see cref="GetDynamicReferrersAsync"/>.
+   /// <see cref="GetGeneratedDeconstructReadersAsync"/>. A member that a record's generated ToString, Equals or
+   /// GetHashCode reads also has its record, see <see cref="IsReadByGeneratedRecordCode"/>. A member also has the code
+   /// that uses a member of its name on a dynamic value, see <see cref="GetDynamicReferrersAsync"/>.
    /// </remarks>
    private async Task<IReadOnlyList<ISymbol?>> GetReferrersAsync(ISymbol symbol, CancellationToken cancellationToken)
    {
@@ -304,9 +301,11 @@ internal sealed partial class UsageAnalysis
 
       if (symbol is { ContainingType: { } containingType })
       {
+         if (isDispatched || IsReadByGeneratedRecordCode(symbol))
+            Add(containingType);
+
          if (isDispatched)
          {
-            Add(containingType);
             foreach (var caller in await ReferenceSearch.FindCallersAsync(symbol, _solution, cancellationToken))
             {
                foreach (var site in caller.Sites.Where(site => !IsWithin(symbol, site.Location, cancellationToken)))
@@ -333,17 +332,8 @@ internal sealed partial class UsageAnalysis
             Add(deconstruct);
       }
 
-      foreach (var formatter in await GetFormattingReferrersAsync(symbol, cancellationToken))
-         Add(formatter);
-
-      foreach (var formatter in await GetFormatterReferrersAsync(symbol, cancellationToken))
-         Add(formatter);
-
       foreach (var caller in await GetDynamicReferrersAsync(symbol, cancellationToken))
          Add(caller);
-
-      foreach (var comparer in await GetEqualityReferrersAsync(symbol, cancellationToken))
-         Add(comparer);
 
       _referrers[symbol] = referrers;
       return referrers;
@@ -378,6 +368,84 @@ internal sealed partial class UsageAnalysis
                   AnalysisHelpers.FindProperty(candidate, parameter.Name) is { } read && IsSameDefinition(read, property))))
          .ToList();
    }
+
+   /// <summary>
+   /// Returns whether code that the compiler generates for the member's record reads the member, so the member runs
+   /// whenever its record is used.
+   /// </summary>
+   /// <remarks>
+   /// A generated Equals of the record's own type and a generated GetHashCode read each instance field that the record
+   /// declares, the backing fields of its properties and field-like events included, and its EqualityContract. The
+   /// generated Equals of object calls a hand-written Equals of the record's own type.
+   /// A generated PrintMembers reads the public instance fields and the public properties with a getter, other than
+   /// indexers and overrides, whatever the accessibility of the getter. It counts even when the record's ToString is
+   /// hand-written, because any ToString of the record or of a derived record can call it. A generated ToString calls a
+   /// hand-written PrintMembers.
+   /// Each record reads only members it declares. GeneratedRecordReadsTests pins these sets to the compiler's IL.
+   /// </remarks>
+   internal static bool IsReadByGeneratedRecordCode(ISymbol member)
+   {
+      if (member is not { IsStatic: false, ContainingType: { IsRecord: true } record })
+         return false;
+
+      return (HasGeneratedEquality(record) && IsEquatedMember(member, record))
+         || (IsPrintedMember(member) && !HasHandWrittenPrintMembers(record))
+         || (IsHandWrittenPrintMembers(member) && HasGeneratedToString(record))
+         || IsHandWrittenEqualsOfOwnType(member, record);
+   }
+
+   /// <summary>
+   /// Returns whether the compiler generates the record's Equals of its own type or its GetHashCode.
+   /// </summary>
+   private static bool HasGeneratedEquality(INamedTypeSymbol record) =>
+      record.GetMembers().OfType<IMethodSymbol>().Any(method =>
+         method is { IsStatic: false, IsImplicitlyDeclared: true }
+         && (method is { Name: WellKnownMemberNames.ObjectGetHashCode, Parameters.IsEmpty: true }
+            || (method is { Name: WellKnownMemberNames.ObjectEquals, Parameters: [var other] }
+               && SymbolEqualityComparer.Default.Equals(other.Type.OriginalDefinition, record.OriginalDefinition))));
+
+   /// <summary>
+   /// Returns whether a generated Equals or GetHashCode of the record reads the member: an instance field, the property
+   /// or field-like event that owns a backing field, or EqualityContract.
+   /// </summary>
+   private static bool IsEquatedMember(ISymbol member, INamedTypeSymbol record) =>
+      member switch
+      {
+         IFieldSymbol { IsConst: false } => true,
+         IPropertySymbol { Name: "EqualityContract", Parameters.IsEmpty: true } => true,
+         // The members of a type do not include the backing field of a field-like event.
+         IEventSymbol { IsAbstract: false, AddMethod.IsImplicitlyDeclared: true } => true,
+         _ => record.GetMembers().OfType<IFieldSymbol>().Any(field =>
+            field is { IsStatic: false, AssociatedSymbol: { } owner } && IsSameDefinition(Normalize(owner), Normalize(member))),
+      };
+
+   /// <summary>
+   /// Returns whether a generated PrintMembers prints the member: a public instance field, or a public instance property
+   /// with a getter that is neither an indexer nor an override.
+   /// </summary>
+   private static bool IsPrintedMember(ISymbol member) =>
+      member is { IsStatic: false, DeclaredAccessibility: Accessibility.Public }
+      && member switch
+      {
+         IFieldSymbol => true,
+         IPropertySymbol property => property is { IsIndexer: false, IsOverride: false, GetMethod: not null },
+         _ => false,
+      };
+
+   private static bool IsHandWrittenEqualsOfOwnType(ISymbol member, INamedTypeSymbol record) =>
+      member is IMethodSymbol { IsImplicitlyDeclared: false, Name: WellKnownMemberNames.ObjectEquals, Parameters: [var other] }
+      && SymbolEqualityComparer.Default.Equals(other.Type.OriginalDefinition, record.OriginalDefinition);
+
+   private static bool HasHandWrittenPrintMembers(INamedTypeSymbol record) =>
+      record.GetMembers(WellKnownMemberNames.PrintMembersMethodName).Any(IsHandWrittenPrintMembers);
+
+   private static bool IsHandWrittenPrintMembers(ISymbol symbol) =>
+      symbol is IMethodSymbol { IsImplicitlyDeclared: false, IsStatic: false, Name: WellKnownMemberNames.PrintMembersMethodName, Parameters: [var builder] }
+      && builder.Type.ToDisplayString() == "System.Text.StringBuilder";
+
+   private static bool HasGeneratedToString(INamedTypeSymbol record) =>
+      record.GetMembers(WellKnownMemberNames.ObjectToString).OfType<IMethodSymbol>()
+         .Any(method => method is { IsStatic: false, IsImplicitlyDeclared: true, Parameters.IsEmpty: true });
 
    private async Task<IReadOnlyList<INamedTypeSymbol>> GetSelfAndDerivedRecordsAsync(INamedTypeSymbol record, CancellationToken cancellationToken)
    {

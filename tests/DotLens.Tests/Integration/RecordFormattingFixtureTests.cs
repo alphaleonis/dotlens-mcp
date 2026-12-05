@@ -6,7 +6,8 @@ using Xunit;
 namespace DotLens.Tests.Integration;
 
 /// <summary>
-/// Covers how find_unused_code counts the members that a record's generated ToString reads.
+/// Covers how find_unused_code counts the members that a record's generated ToString reads: as used whenever the
+/// record is used.
 /// </summary>
 public class RecordFormattingFixtureTests : IClassFixture<RecordFormattingFixtureWorkspace>
 {
@@ -31,22 +32,12 @@ public class RecordFormattingFixtureTests : IClassFixture<RecordFormattingFixtur
    }
 
    /// <summary>
-   /// Live code reads the members of each record only through the record's generated ToString, which formats it in an
-   /// interpolation, a concatenation, a ToString call, an object, generic or interface argument, a dynamic or boxed
-   /// value, a covariant list, a record that prints it, or an inherited method that formats this. Method groups and
-   /// delegate variance hand records to object parameters, generic classes format their type parameter, also behind a
-   /// generic interface or abstract base that reflection fills, and code formats base-typed or interface-typed values
-   /// of DerivedOnlyNote and of records that reflection creates. ChainedNote prints a value of its own type. Live code
-   /// also formats values typed as object, which can hold any record, so the printing of every record with a generated
-   /// ToString runs, that of UnreachedNote included. The generated printing skips static and non-public members, and a
-   /// hand-written ToString or PrintMembers decides what its record prints. Live code hashes values typed as object, so
-   /// the generated equality of every record reads the properties behind its fields, HandFormattedNote's and
-   /// HandPrintedNote's included. Nothing names the types of HandFormattedThroughBase.cs and
-   /// ReflectedObjectFormatting.cs, which reflection creates and code formats as a base record, an interface or object,
-   /// so their ToString runs while the types are unused.
+   /// Live code uses each record of RecordFormatting.cs except UnreachedNote, which only code that never runs creates.
+   /// The generated printing of UnprintedMembersNote skips its static Shared and its internal Hidden. Only reflection
+   /// creates the types of HandFormattedThroughBase.cs and ReflectedObjectFormatting.cs, from a name.
    /// </summary>
    [Fact]
-   public async Task FindUnusedCode_MembersReadThroughGeneratedToString_ReportsOnlyWhatNothingFormats()
+   public async Task FindUnusedCode_MembersReadThroughGeneratedToString_ReportsUnprintedMembersAndThoseOfUnusedTypes()
    {
       var tool = new FindUnusedCodeTool(_fixture.Workspace);
 
@@ -60,14 +51,20 @@ public class RecordFormattingFixtureTests : IClassFixture<RecordFormattingFixtur
             (typeof(PropertySymbolResponse), "Hidden", "RecordFormatting.cs", 59),
             (typeof(ClassSymbolResponse), "UnreachedNote", "RecordFormatting.cs", 129),
             (typeof(ConstructorSymbolResponse), ".ctor", "RecordFormatting.cs", 129),
+            (typeof(PropertySymbolResponse), "Text", "RecordFormatting.cs", 129),
             (typeof(ClassSymbolResponse), "UnreachedFormatting", "RecordFormatting.cs", 131),
             (typeof(MethodSymbolResponse), "Format", "RecordFormatting.cs", 133),
             (typeof(ClassSymbolResponse), "ReflectedDerivedNote", "HandFormattedThroughBase.cs", 5),
             (typeof(ConstructorSymbolResponse), ".ctor", "HandFormattedThroughBase.cs", 5),
+            (typeof(PropertySymbolResponse), "Text", "HandFormattedThroughBase.cs", 5),
+            (typeof(MethodSymbolResponse), "DescribeDerived", "HandFormattedThroughBase.cs", 9),
             (typeof(ClassSymbolResponse), "ReflectedShape", "HandFormattedThroughBase.cs", 14),
+            (typeof(MethodSymbolResponse), "DescribeShape", "HandFormattedThroughBase.cs", 18),
             (typeof(ClassSymbolResponse), "ReflectedValue", "HandFormattedThroughBase.cs", 21),
+            (typeof(MethodSymbolResponse), "DescribeValue", "HandFormattedThroughBase.cs", 25),
             (typeof(ClassSymbolResponse), "ReflectedObjectNote", "ReflectedObjectFormatting.cs", 3),
             (typeof(ConstructorSymbolResponse), ".ctor", "ReflectedObjectFormatting.cs", 3),
+            (typeof(PropertySymbolResponse), "Text", "ReflectedObjectFormatting.cs", 3),
          },
          result.Data.UnusedSymbols.Select(s => (s.GetType(), s.Name, Path.GetFileName(s.Location?.FilePath), s.Location?.Line ?? 0)).ToList(),
          strict: true);
