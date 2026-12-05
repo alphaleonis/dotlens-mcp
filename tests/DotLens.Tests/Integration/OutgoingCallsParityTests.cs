@@ -4579,6 +4579,48 @@ public record D : R
    }
 
    /// <summary>
+   /// The compiler declares Key's Equals(Key?), which implements IEquatable&lt;Key&gt;.Equals. SymbolFinder's search for
+   /// the implementations of IEquatable&lt;T&gt;.Equals misses it, see <c>ReferenceSearch.FindPlatformSubtypesAsync</c>.
+   /// </summary>
+   [Fact]
+   public async Task GetOutgoingCallsAndFindCallers_CallThroughAPlatformInterfaceThatARecordImplements_ListTheGeneratedMember()
+   {
+      var code = @"
+public record Key(int Value);
+
+public sealed class Matcher<T> where T : System.IEquatable<T>
+{
+    public bool Same(T first, T second) => first.Equals(second);
+}";
+      using var workspace = new AdhocWorkspace();
+      var (solution, projectId) = AddProject(workspace.CurrentSolution, "Records", "Records", [], [("Matcher.cs", code)]);
+      var project = solution.GetProject(projectId) ?? throw new InvalidOperationException("The solution holds the project");
+      var document = project.Documents.Single();
+      var view = FakeWorkspace(solution, document);
+      var compilation = await project.GetCompilationAsync(CT) ?? throw new InvalidOperationException("The project compiles");
+      var keyEquals = Assert.Single(
+         (compilation.GetTypeByMetadataName("Key") ?? throw new InvalidOperationException("The project declares Key")).GetMembers("Equals"),
+         member => member is IMethodSymbol { Parameters: [{ Type.Name: "Key" }] });
+
+      var callees = await new GetOutgoingCallsTool(view, new SymbolLookupService(view))
+         .GetOutgoingCallsAsync(new LookupByPosition { FilePath = document.FilePath ?? "", Line = 6, Column = 17 }, cancellationToken: CT);
+      var callers = await ReferenceSearch.FindCallersAsync(keyEquals, solution, CT);
+
+      Assert.Equal(
+         [("bool IEquatable<T>.Equals(T? other)", null), ("bool Key.Equals(Key? other)", "System.IEquatable<T>.Equals")],
+         (callees.Data.OutgoingCalls ?? throw new InvalidOperationException("Compact verbosity lists outgoing calls"))
+            .Select(c => (Signature(c.Symbol), c.Through is { } through ? $"{through.ContainingType}.{through.Name}" : null)));
+      Assert.Equal(2, callees.Data.OutgoingCallCount);
+      Assert.Equal(
+         [("Same", 6, 50, "M:System.IEquatable`1.Equals(`0)")],
+         callers.SelectMany(caller => caller.Sites.Select(site => (
+            caller.CallingSymbol?.Name,
+            site.Location.GetLineSpan().StartLinePosition.Line + 1,
+            site.Location.GetLineSpan().StartLinePosition.Character + 1,
+            site.Through?.GetDocumentationCommentId()))));
+   }
+
+   /// <summary>
    /// Two projects compile one file whose #if puts the same code in namespace N1 in the first project and in N2 in the
    /// second, so the two Res types share a location but not a documentation ID.
    /// </summary>

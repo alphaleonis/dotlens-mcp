@@ -631,8 +631,9 @@ public class CrossFrameworkFixtureTests : IClassFixture<CrossFrameworkFixtureWor
 
    /// <remarks>
    /// The two tools can name a framework member's copies of different target frameworks as through, such as
-   /// object.Equals(object?) and object.Equals(object), so through compares by documentation ID. A callee's copies
-   /// compare as one callee too, as find_callers on one copy of IDisposable.Dispose also lists the uses of the other.
+   /// object.Equals(object?) and object.Equals(object), so through compares by documentation ID. find_callers on each
+   /// callee, each target framework's copy of a framework member alone, lists the calls that get_outgoing_calls lists
+   /// under any copy of it.
    /// </remarks>
    private static async Task AssertOutgoingCallsMatchFindCallersAsync(
       Solution solution,
@@ -647,29 +648,36 @@ public class CrossFrameworkFixtureTests : IClassFixture<CrossFrameworkFixtureWor
       var callees = calls.Select(entry => entry.Call.Callee).Distinct(ReferenceSearch.DeclarationComparer.Instance).ToList();
       Assert.Equal(expectedCallees, callees.Count);
       var differences = new List<string>();
-      foreach (var copies in callees.GroupBy(callee => callee.Locations.Any(location => location.IsInSource) ? callee : (object?)callee.GetDocumentationCommentId()))
+      foreach (var callee in callees)
       {
          var listed = calls
-            .Where(entry => copies.Any(copy => ReferenceSearch.DeclarationComparer.Instance.Equals(entry.Call.Callee, copy)))
+            .Where(entry => IsSameCallee(entry.Call.Callee, callee))
             .Select(entry => (entry.Method.Name, Line(entry.Call.Location), Column(entry.Call.Location), entry.Call.Through?.GetDocumentationCommentId()))
             .Distinct()
             .Order()
             .ToList();
-         var reported = new List<(string, int, int, string?)>();
-         foreach (var copy in copies)
-         {
-            reported.AddRange((await ReferenceSearch.FindCallersAsync(copy, solution, CT))
-               .Where(caller => methods.Any(method => ReferenceSearch.DeclarationComparer.Instance.Equals(caller.CallingSymbol, method)))
-               .SelectMany(caller => caller.Sites.Select(site => (caller.CallingSymbol?.Name ?? "", Line(site.Location), Column(site.Location), site.Through?.GetDocumentationCommentId()))));
-         }
-
-         reported = [.. reported.Distinct().Order()];
+         var reported = (await ReferenceSearch.FindCallersAsync(callee, solution, CT))
+            .Where(caller => methods.Any(method => ReferenceSearch.DeclarationComparer.Instance.Equals(caller.CallingSymbol, method)))
+            .SelectMany(caller => caller.Sites.Select(site => (caller.CallingSymbol?.Name ?? "", Line(site.Location), Column(site.Location), site.Through?.GetDocumentationCommentId())))
+            .Distinct()
+            .Order()
+            .ToList();
          if (!listed.SequenceEqual(reported))
-            differences.Add($"{copies.First().ToDisplayString()}: get_outgoing_calls lists [{string.Join(", ", listed)}], find_callers lists [{string.Join(", ", reported)}]");
+            differences.Add($"{callee.ToDisplayString()} of {callee.ContainingAssembly?.Name}: get_outgoing_calls lists [{string.Join(", ", listed)}], find_callers lists [{string.Join(", ", reported)}]");
       }
 
       Assert.True(differences.Count == 0, string.Join("\n", differences));
    }
+
+   /// <summary>
+   /// Returns whether two callees are one member: one declaration in source, or members from metadata with one
+   /// documentation ID, which the fixture takes only from the framework.
+   /// </summary>
+   private static bool IsSameCallee(ISymbol first, ISymbol second) =>
+      ReferenceSearch.DeclarationComparer.Instance.Equals(first, second)
+      || (!first.Locations.Any(location => location.IsInSource)
+         && !second.Locations.Any(location => location.IsInSource)
+         && first.GetDocumentationCommentId() == second.GetDocumentationCommentId());
 
    /// <summary>
    /// Nothing in source creates the internal types of ReflectedNote.cs, LocalNote.cs, ReflectedInterfaces.cs and
