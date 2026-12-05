@@ -92,10 +92,9 @@ internal sealed record OutgoingCall(ISymbol Callee, Location Location, OutgoingC
 /// Finds the calls that a method makes, each at the site where find_callers reports a call.
 /// </summary>
 /// <remarks>
-/// The operation tree gives the calls that find-references reports itself, and <see cref="ImplicitCalls"/> the calls
-/// that the compiler inserts and find-references misses. Each call is listed under the member it binds to, whatever
-/// declares it, and under each member in source whose find_callers search lists it, see
-/// <see cref="ReferenceSearch.CallTargets"/>.
+/// <see cref="ImplicitCalls"/> gives the calls that the compiler inserts, and the operation tree the other calls that
+/// find-references reports. Each call is listed under the member it binds to, whatever declares it, and under each
+/// member in source whose find_callers search lists it, see <see cref="ReferenceSearch.CallTargets"/>.
 /// </remarks>
 internal static class OutgoingCalls
 {
@@ -171,7 +170,9 @@ internal static class OutgoingCalls
    {
       ImplicitCallShapes.PositionalPattern => OutgoingCallKind.PositionalPattern,
       ImplicitCallShapes.Await => OutgoingCallKind.Await,
-      ImplicitCallShapes.AsyncForEach or ImplicitCallShapes.ForEachDispose => OutgoingCallKind.ForEach,
+      ImplicitCallShapes.AsyncForEach or ImplicitCallShapes.ForEachDispose or ImplicitCallShapes.ForEach => OutgoingCallKind.ForEach,
+      ImplicitCallShapes.Deconstruction => OutgoingCallKind.Deconstruction,
+      ImplicitCallShapes.CollectionInitializer => OutgoingCallKind.CollectionInitializer,
       ImplicitCallShapes.AsyncUsing or ImplicitCallShapes.Using => OutgoingCallKind.Using,
       ImplicitCallShapes.Query => OutgoingCallKind.Query,
       ImplicitCallShapes.InterpolatedStringHandler => OutgoingCallKind.InterpolatedStringHandler,
@@ -219,15 +220,13 @@ internal static class OutgoingCalls
    }
 
    /// <summary>
-   /// Adds the calls that one operation makes and that find-references reports, without those of its children.
+   /// Adds the calls that one operation makes and that find-references reports, without those of its children and
+   /// those that <see cref="ImplicitCalls"/> lists.
    /// </summary>
    private static void AddCallsOf(SemanticModel model, IOperation operation, CallList calls)
    {
       switch (operation)
       {
-         case IInvocationOperation { IsImplicit: true, Parent: IObjectOrCollectionInitializerOperation } add:
-            calls.Add(model, add.TargetMethod, add.Syntax.GetLocation(), OutgoingCallKind.CollectionInitializer);
-            break;
          case IInvocationOperation { IsImplicit: false } invocation when !IsUnnamedInvoke(model, invocation):
             calls.Add(model, invocation.TargetMethod, GetNameLocation(invocation.Syntax), OutgoingCallKind.Explicit);
             break;
@@ -268,15 +267,6 @@ internal static class OutgoingCalls
          case IConversionOperation { OperatorMethod: { } method } conversion when GetCast(conversion) is { } cast:
             calls.Add(model, method, cast.Syntax.GetLocation(), OutgoingCallKind.Conversion);
             break;
-         case IForEachLoopOperation { Syntax: CommonForEachStatementSyntax loop }:
-            AddForEachCalls(model, loop, calls);
-            break;
-         case IAwaitOperation { Syntax: AwaitExpressionSyntax await } when model.GetAwaitExpressionInfo(await) is { IsDynamic: false } info:
-            calls.Add(model, info.GetAwaiterMethod, await.AwaitKeyword.GetLocation(), OutgoingCallKind.Await);
-            break;
-         case IDeconstructionAssignmentOperation { Syntax: AssignmentExpressionSyntax assignment }:
-            AddDeconstructCalls(model, model.GetDeconstructionInfo(assignment), assignment.Left.GetLocation(), calls);
-            break;
          case ICollectionExpressionOperation { Syntax: CollectionExpressionSyntax syntax, ConstructMethod: { } construct }:
             calls.Add(model, construct, syntax.GetLocation(), OutgoingCallKind.CollectionExpression);
             break;
@@ -290,42 +280,6 @@ internal static class OutgoingCalls
       invocation.TargetMethod.MethodKind == MethodKind.DelegateInvoke
       && invocation.Syntax is InvocationExpressionSyntax syntax
       && model.GetSymbolInfo(syntax.Expression).Symbol is not IMethodSymbol { MethodKind: MethodKind.DelegateInvoke };
-
-   /// <summary>
-   /// Adds the GetEnumerator, MoveNext and Current of a foreach at its keyword, the Current of an await foreach at its
-   /// await keyword, and the Deconstruct calls of a deconstructing foreach at its variable.
-   /// </summary>
-   /// <remarks>
-   /// ImplicitCalls lists the other calls of await foreach and the Dispose of a foreach.
-   /// </remarks>
-   private static void AddForEachCalls(SemanticModel model, CommonForEachStatementSyntax loop, CallList calls)
-   {
-      var info = model.GetForEachStatementInfo(loop);
-      if (loop.AwaitKeyword.IsKind(SyntaxKind.AwaitKeyword))
-      {
-         calls.Add(model, info.CurrentProperty, loop.AwaitKeyword.GetLocation(), OutgoingCallKind.ForEach);
-      }
-      else
-      {
-         var site = loop.ForEachKeyword.GetLocation();
-         calls.Add(model, info.GetEnumeratorMethod, site, OutgoingCallKind.ForEach);
-         calls.Add(model, info.MoveNextMethod, site, OutgoingCallKind.ForEach);
-         calls.Add(model, info.CurrentProperty, site, OutgoingCallKind.ForEach);
-      }
-
-      if (loop is ForEachVariableStatementSyntax deconstruction)
-         AddDeconstructCalls(model, model.GetDeconstructionInfo(deconstruction), deconstruction.Variable.GetLocation(), calls);
-   }
-
-   /// <summary>
-   /// Adds the Deconstruct calls of a deconstruction and of each nested one, all at the outermost target.
-   /// </summary>
-   private static void AddDeconstructCalls(SemanticModel model, DeconstructionInfo info, Location site, CallList calls)
-   {
-      calls.Add(model, info.Method, site, OutgoingCallKind.Deconstruction);
-      foreach (var nested in info.Nested)
-         AddDeconstructCalls(model, nested, site, calls);
-   }
 
    /// <summary>
    /// Returns the explicit conversion that <paramref name="conversion"/> is or is chained under, or null when no cast

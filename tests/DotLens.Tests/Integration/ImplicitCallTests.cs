@@ -585,6 +585,15 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
                (CompilerInsertedSpreadInitializers, 41, 61),
                (CompilerInsertedTuples, 89, 7),
                (CompilerInsertedTuples, 93, 7),
+               (DeconstructionCalls, 82, 7),
+               (DeconstructionCalls, 90, 7),
+               (DeconstructionCalls, 149, 7),
+               (DeconstructionCalls, 157, 7),
+               (DeconstructionCalls, 230, 7),
+               (DeconstructionCalls, 238, 7),
+               (DeconstructionCalls, 314, 7),
+               (DeconstructionCalls, 322, 7),
+               (GenericBlockDeconstruction, 33, 7),
                (OutgoingCallsParity, 537, 7),
                (OutgoingCallsParity, 544, 7),
                (OutgoingCallsParity, 551, 7),
@@ -901,13 +910,13 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
    [Theory]
    [InlineData("ReferenceSearchTestProject.PlainAdder", "Add", "None")]
    [InlineData("ReferenceSearchTestProject.PlainAdderExtensions", "Add", "None")]
-   [InlineData("ReferenceSearchTestProject.ICollectedItems", "Add", "CollectionExpression")]
-   [InlineData("ReferenceSearchTestProject.ExtendedItemsExtensions", "Add", "CollectionExpression")]
-   [InlineData("ReferenceSearchTestProject.BlockItemsExtensions", "Add", "CollectionExpression")]
-   [InlineData("ReferenceSearchTestProject.GenericAdderExtensions", "Add", "CollectionExpression")]
-   [InlineData("ReferenceSearchTestProject.InheritedAdd.ObjectAddExtensions", "Add", "CollectionExpression")]
-   [InlineData("ReferenceSearchTestProject.InheritedAdd.IInheritedAdd", "Add", "CollectionExpression")]
-   [InlineData("ReferenceSearchTestProject.InheritedAdd.MetadataBaseAddExtensions", "Add", "CollectionExpression")]
+   [InlineData("ReferenceSearchTestProject.ICollectedItems", "Add", "CollectionExpression, CollectionInitializer")]
+   [InlineData("ReferenceSearchTestProject.ExtendedItemsExtensions", "Add", "CollectionExpression, CollectionInitializer")]
+   [InlineData("ReferenceSearchTestProject.BlockItemsExtensions", "Add", "CollectionExpression, CollectionInitializer")]
+   [InlineData("ReferenceSearchTestProject.GenericAdderExtensions", "Add", "CollectionExpression, CollectionInitializer")]
+   [InlineData("ReferenceSearchTestProject.InheritedAdd.ObjectAddExtensions", "Add", "CollectionExpression, CollectionInitializer")]
+   [InlineData("ReferenceSearchTestProject.InheritedAdd.IInheritedAdd", "Add", "CollectionExpression, CollectionInitializer")]
+   [InlineData("ReferenceSearchTestProject.InheritedAdd.MetadataBaseAddExtensions", "Add", "CollectionExpression, CollectionInitializer")]
    [InlineData("ReferenceSearchTestProject.InheritedAdd.OpenAdder", "Add", "None")]
    [InlineData("ReferenceSearchTestProject.PlainAdder", ".ctor", "None")]
    [InlineData("ReferenceSearchTestProject.ImplicitParamsItems", ".ctor", "CollectionExpression")]
@@ -921,8 +930,8 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
    [InlineData("ReferenceSearchTestProject.InsertedOperators.OperatorTally", "op_AdditionAssignment", "CompoundAssignment")]
    [InlineData("ReferenceSearchTestProject.InsertedOperators.OperatorValueExtensions", "op_DecrementAssignment", "CompoundAssignment")]
    [InlineData("ReferenceSearchTestProject.InsertedSpreads.SpreadCounted", "Count", "IndexOrRange, ListPattern, Spread")]
-   [InlineData("ReferenceSearchTestProject.InsertedSpreads.SpreadCounted", "GetEnumerator", "Spread")]
-   [InlineData("ReferenceSearchTestProject.InsertedSpreads.SpreadCountedEnumerator", "Current", "Spread")]
+   [InlineData("ReferenceSearchTestProject.InsertedSpreads.SpreadCounted", "GetEnumerator", "Spread, ForEach")]
+   [InlineData("ReferenceSearchTestProject.InsertedSpreads.SpreadCountedEnumerator", "Current", "Spread, ForEach")]
    [InlineData("ReferenceSearchTestProject.InsertedSpreads.SpreadCountedEnumerator", "Dispose", "ForEachDispose, Using, Spread")]
    public async Task GetShapes_PatternNamedMember_GetsTheShapeOnlyForATypeThatCanPlayTheRole(string type, string name, string expected)
    {

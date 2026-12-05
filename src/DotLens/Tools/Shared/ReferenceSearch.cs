@@ -49,8 +49,8 @@ internal sealed record SymbolCallers(ISymbol? CallingSymbol, List<CallSite> Site
 
 /// <summary>
 /// Finds references and callers with <see cref="SymbolFinder"/>, with its indexer references in null-conditional
-/// accesses replaced by a scan of the element bindings. Both searches also add the calls that the compiler inserts and
-/// that <see cref="SymbolFinder"/> misses, see <see cref="ImplicitCalls"/>.
+/// accesses replaced by a scan of the element bindings. Both searches also add the calls that the compiler inserts, see
+/// <see cref="ImplicitCalls"/>, and list a site that both report once.
 /// </summary>
 /// <remarks>
 /// <see cref="SymbolFinder"/> reports a use in a file that several projects compile once for each project and each
@@ -192,7 +192,7 @@ internal static class ReferenceSearch
       var shapes = ImplicitCalls.GetShapes(filter.Target);
       if (ImplicitCalls.GetAddBaseClass(filter.Target) is { } owner
          && (await SymbolFinder.FindDerivedClassesAsync(owner, solution, transitive: true, cancellationToken: cancellationToken)).Any(ImplicitCalls.IsEnumerable))
-         shapes |= ImplicitCallShapes.CollectionExpression;
+         shapes |= ImplicitCalls.CollectionAddShapes;
 
       if (shapes == ImplicitCallShapes.None)
          return [];
@@ -253,7 +253,7 @@ internal static class ReferenceSearch
          shapes |= ImplicitCalls.GetShapes(member);
          if (ImplicitCalls.GetAddBaseClass(member) is { } owner
             && (await SymbolFinder.FindDerivedClassesAsync(owner, solution, transitive: true, cancellationToken: cancellationToken)).Any(ImplicitCalls.IsEnumerable))
-            shapes |= ImplicitCallShapes.CollectionExpression;
+            shapes |= ImplicitCalls.CollectionAddShapes;
       }
 
       return shapes;
@@ -3273,8 +3273,8 @@ internal static class ReferenceSearch
    /// The search follows the inheritance hierarchy one way from <paramref name="symbol"/>, to the members it overrides
    /// or implements and to the members that override or implement it. A use of one of those members counts as
    /// <see cref="CallRules"/> says, and carries that member as <see cref="CallSite.Through"/>, see
-   /// <see cref="GetDirectForms"/>. A use that the compiler inserts and that find-references misses counts as a written
-   /// call to the member it binds to, see <see cref="FindInsertedCallsInHierarchyAsync"/>. So does the Dispose call of a
+   /// <see cref="GetDirectForms"/>. A use that the compiler inserts counts as a written call to the member it binds to,
+   /// see <see cref="FindInsertedCallsInHierarchyAsync"/>. So does the Dispose call of a
    /// using, which find-references can report under another member, see <see cref="IsAtUsingAsync"/>.
    /// Code that names a type counts only as <see cref="CountsAsCallAsync"/> says.
    /// For an accessor, a reference counts only when it gets or sets the value with that accessor, or adds or removes a
@@ -3870,21 +3870,32 @@ internal static class ReferenceSearch
    /// <remarks>
    /// Two compilations can each hold their own instance of one symbol, so the documentation IDs decide, within one
    /// assembly, within one declaration in a file that several projects compile, or between two symbols of the .NET
-   /// platform, see <see cref="IsPlatformSymbol"/>. Two reference assemblies can declare one framework symbol, as
-   /// netstandard and System.Runtime both declare IDisposable, and a project of each target framework sees the symbol
-   /// through its own.
+   /// platform, see <see cref="GetPlatformId"/>. Symbols of other assemblies with one ID stay apart.
    /// </remarks>
-   private static bool IsSameSymbol(ISymbol first, ISymbol second)
+   internal static bool IsSameSymbol(ISymbol first, ISymbol second)
    {
       var firstDefinition = first.OriginalDefinition;
       var secondDefinition = second.OriginalDefinition;
       return SymbolEqualityComparer.Default.Equals(firstDefinition, secondDefinition)
+         || (GetPlatformId(firstDefinition) is { } platformId && platformId == GetPlatformId(secondDefinition))
          || (firstDefinition.GetDocumentationCommentId() is { } id
             && id == secondDefinition.GetDocumentationCommentId()
             && (firstDefinition.ContainingAssembly?.Identity.Name == secondDefinition.ContainingAssembly?.Identity.Name
-               || HaveSameDeclaration(firstDefinition, secondDefinition)
-               || (IsPlatformSymbol(firstDefinition) && IsPlatformSymbol(secondDefinition))));
+               || HaveSameDeclaration(firstDefinition, secondDefinition)));
    }
+
+   /// <summary>
+   /// Returns the identity that every target framework's copy of a .NET platform symbol shares: its documentation ID.
+   /// </summary>
+   /// <returns>The ID of the symbol's original definition, or null when the symbol is not a platform symbol, see
+   /// <see cref="IsPlatformSymbol"/>.</returns>
+   /// <remarks>
+   /// Two reference assemblies can declare one framework symbol, as netstandard and System.Runtime both declare
+   /// IDisposable, and a project of each target framework sees the symbol through its own. Both are one symbol at run
+   /// time.
+   /// </remarks>
+   internal static string? GetPlatformId(ISymbol symbol) =>
+      symbol.OriginalDefinition is var definition && IsPlatformSymbol(definition) ? definition.GetDocumentationCommentId() : null;
 
    /// <summary>
    /// The public key tokens that sign the assemblies of the .NET platform: ECMA for mscorlib, Microsoft for the

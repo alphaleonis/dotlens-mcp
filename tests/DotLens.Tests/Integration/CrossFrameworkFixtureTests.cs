@@ -218,6 +218,7 @@ public class CrossFrameworkFixtureTests : IClassFixture<CrossFrameworkFixtureWor
    [InlineData("CrossFrameworkLibrary", "CrossFrameworkLibrary.ReflectedExplicitResource", "System.IDisposable.Dispose", new[] { "CrossInterfaceUses.cs:21:7", "CrossInterfaceUses.cs:7:7", "LibraryInterfaceCalls.cs:9:7" })]
    [InlineData("CrossFrameworkLibrary", "CrossFrameworkLibrary.ReflectedAsyncResource", "DisposeAsync", new[] { "CrossInterfaceUses.cs:14:7" })]
    [InlineData("CrossFrameworkLibrary", "CrossFrameworkLibrary.ReflectedCursor", "Dispose", new[] { "CrossInterfaceUses.cs:21:7", "CrossInterfaceUses.cs:7:7", "LibraryInterfaceCalls.cs:9:7" })]
+   [InlineData("CrossFrameworkLibrary", "CrossFrameworkLibrary.ReflectedCursor", "MoveNext", new[] { "CrossInterfaceUses.cs:21:7", "LibraryInterfaceCalls.cs:9:7" })]
    [InlineData("CrossFrameworkLibrary", "CrossFrameworkLibrary.ReflectedCursor", "Current", new[] { "CrossInterfaceUses.cs:21:7", "LibraryInterfaceCalls.cs:9:7", "ReflectedInterfaces.cs:47:34" })]
    [InlineData("CrossFrameworkLibrary", "CrossFrameworkLibrary.ReflectedSequence", "GetEnumerator", new[] { "CrossInterfaceUses.cs:21:7", "LibraryInterfaceCalls.cs:9:7", "ReflectedInterfaces.cs:38:47" })]
    [InlineData("CrossFrameworkTestProject", "CrossFrameworkTestProject.LocalWords", "GetEnumerator", new[] { "CrossInterfaceUses.cs:21:7", "LibraryInterfaceCalls.cs:9:7", "LocalWords.cs:10:47" })]
@@ -232,6 +233,83 @@ public class CrossFrameworkFixtureTests : IClassFixture<CrossFrameworkFixtureWor
       var references = await ReferenceSearch.FindReferencesAsync(Assert.Single(type.GetMembers(memberName)), solution, CT);
 
       Assert.Equal(expected, references.Select(reference => $"{Path.GetFileName(reference.Location.SourceTree?.FilePath)}:{Line(reference.Location)}:{Column(reference.Location)}").Order(StringComparer.Ordinal));
+   }
+
+   /// <summary>
+   /// The callers of each library member that the using of Use and the loops of Loop and Read reach: the site, the
+   /// calling member and the member each goes through. The net10.0 project's using and loop bind to the System.Runtime
+   /// copies of the framework members, which the library implements through netstandard.
+   /// </summary>
+   private static readonly Dictionary<string, (string Caller, string File, int Line, int Column, string? Through)[]> LibraryImplementationCallers = new()
+   {
+      ["ReflectedCursor.MoveNext"] =
+      [
+         ("Loop", "CrossInterfaceUses.cs", 21, 7, "System.Collections.IEnumerator.MoveNext()"),
+         ("Read", "LibraryInterfaceCalls.cs", 9, 7, "System.Collections.IEnumerator.MoveNext()"),
+      ],
+      ["ReflectedResource.Dispose"] =
+      [
+         ("Use", "CrossInterfaceUses.cs", 7, 7, "System.IDisposable.Dispose()"),
+         ("Loop", "CrossInterfaceUses.cs", 21, 7, "System.IDisposable.Dispose()"),
+         ("Read", "LibraryInterfaceCalls.cs", 9, 7, "System.IDisposable.Dispose()"),
+      ],
+      ["ReflectedCursor.get_Current"] =
+      [
+         ("Loop", "CrossInterfaceUses.cs", 21, 7, "System.Collections.Generic.IEnumerator<T>.Current.get"),
+         ("Read", "LibraryInterfaceCalls.cs", 9, 7, "System.Collections.Generic.IEnumerator<T>.Current.get"),
+         ("System.Collections.IEnumerator.Current", "ReflectedInterfaces.cs", 47, 34, null),
+      ],
+   };
+
+   public static TheoryData<string> LibraryImplementations => [.. LibraryImplementationCallers.Keys];
+
+   [Theory]
+   [MemberData(nameof(LibraryImplementations))]
+   public async Task FindCallers_LibraryImplementationOfAFrameworkInterface_ListsTheUsingsAndLoopsOfBothTargetFrameworks(string member)
+   {
+      var tool = new FindCallersTool(_fixture.Workspace, new SymbolLookupService(_fixture.Workspace));
+
+      var result = await tool.FindCallersAsync(new LookupByName { Name = member }, verbosity: ToolResultVerbosity.Full, cancellationToken: CT);
+
+      var callers = result.Data.Callers ?? throw new InvalidOperationException("Full verbosity lists callers");
+      Assert.Equivalent(
+         LibraryImplementationCallers[member],
+         callers.Select(call => (call.CallingSymbol?.Name, Path.GetFileName(call.Location.FilePath), call.Location.Line, call.Location.Column, call.Through?.FullyQualifiedName)),
+         strict: true);
+      Assert.Equal(LibraryImplementationCallers[member].Length, result.Data.TotalCallers);
+   }
+
+   /// <summary>
+   /// The library sees each framework interface member through netstandard and the net10.0 project through
+   /// System.Runtime. Each copy's search lists the using and the loops of both projects, each as a direct call.
+   /// </summary>
+   [Theory]
+   [InlineData("M:System.Collections.IEnumerator.MoveNext", new[] { "Loop:CrossInterfaceUses.cs:21:7", "Read:LibraryInterfaceCalls.cs:9:7" })]
+   [InlineData("M:System.IDisposable.Dispose", new[] { "Loop:CrossInterfaceUses.cs:21:7", "Read:LibraryInterfaceCalls.cs:9:7", "Use:CrossInterfaceUses.cs:7:7" })]
+   public async Task FindCallers_EachTargetFrameworkCopyOfAFrameworkInterfaceMember_ListsTheInsertedCallsOfBoth(string id, string[] expected)
+   {
+      var solution = _fixture.Workspace.EnsureSolutionLoaded();
+      var copies = new List<ISymbol>();
+      foreach (var projectName in new[] { "CrossFrameworkLibrary", "CrossFrameworkTestProject" })
+      {
+         var compilation = await solution.Projects.Single(project => project.Name == projectName).GetCompilationAsync(CT)
+            ?? throw new InvalidOperationException("The fixture project compiles");
+         copies.Add(DocumentationCommentId.GetFirstSymbolForDeclarationId(id, compilation) ?? throw new InvalidOperationException($"{projectName} sees {id}"));
+      }
+
+      Assert.Equal(["netstandard", "System.Runtime"], copies.Select(copy => copy.ContainingAssembly.Name));
+      foreach (var copy in copies)
+      {
+         var callers = await ReferenceSearch.FindCallersAsync(copy, solution, CT);
+
+         Assert.Equal(
+            expected,
+            callers
+               .SelectMany(caller => caller.Sites.Select(site => (caller.CallingSymbol?.Name, site)))
+               .Select(entry => $"{entry.Name}:{Path.GetFileName(entry.site.Location.SourceTree?.FilePath)}:{Line(entry.site.Location)}:{Column(entry.site.Location)}")
+               .Order(StringComparer.Ordinal));
+         Assert.All(callers.SelectMany(caller => caller.Sites), site => Assert.Null(site.Through));
+      }
    }
 
    /// <summary>
@@ -367,46 +445,167 @@ public class CrossFrameworkFixtureTests : IClassFixture<CrossFrameworkFixtureWor
    }
 
    /// <summary>
+   /// Two unsigned assemblies with different names each declare SideBySide.IRows, IRowCursor and IPair, one for the
+   /// library and one for the net10.0 project. The project's loop and deconstruction bind to its own copies, so they
+   /// reach the project's implementations only.
+   /// </summary>
+   [Fact]
+   public async Task InsertedCalls_SameTypeNameInTwoUnrelatedAssemblies_StayApart()
+   {
+      var (solution, library, app) = await AddSideBySideRowsAsync(_fixture.Workspace.EnsureSolutionLoaded());
+      var split = (IMethodSymbol)GetMember(app, "CrossFrameworkTestProject.RowCalls", "Split");
+      var usage = new UsageAnalysis(solution, new FrameworkEntryPoints(null));
+
+      foreach (var (type, member) in new[] { ("LibraryCursor", "MoveNext"), ("LibraryCursor", "get_Current"), ("LibraryPair", "Deconstruct") })
+      {
+         var symbol = GetMember(library, $"CrossFrameworkLibrary.{type}", member);
+         Assert.Empty(await ReferenceSearch.FindCallersAsync(symbol, solution, CT));
+         Assert.Empty(await ReferenceSearch.FindReferencesAsync(symbol, solution, CT));
+      }
+
+      Assert.Equal(["Loop"], (await ReferenceSearch.FindCallersAsync(GetMember(app, "CrossFrameworkTestProject.AppCursor", "MoveNext"), solution, CT)).Select(caller => caller.CallingSymbol?.Name));
+      Assert.Equal(["Loop"], (await ReferenceSearch.FindCallersAsync(GetMember(app, "CrossFrameworkTestProject.AppCursor", "get_Current"), solution, CT)).Select(caller => caller.CallingSymbol?.Name));
+      Assert.Equal(["Split"], (await ReferenceSearch.FindCallersAsync(GetMember(app, "CrossFrameworkTestProject.AppPair", "Deconstruct"), solution, CT)).Select(caller => caller.CallingSymbol?.Name));
+      Assert.Equal(
+         [
+            ("SideBySide.IPair.Deconstruct(out int, out int)", OutgoingCallKind.Deconstruction, (string?)null),
+            ("CrossFrameworkTestProject.AppPair.Deconstruct(out int, out int)", OutgoingCallKind.Deconstruction, "SideBySide.IPair.Deconstruct(out int, out int)"),
+         ],
+         (await OutgoingCalls.FindAsync(split, solution, CT)).Select(call => (call.Callee.ToDisplayString(), call.Kind, call.Through?.ToDisplayString())));
+      Assert.False(await usage.IsUsedAsync(GetMember(library, "CrossFrameworkLibrary.LibraryCursor", "StepLibrary"), CT));
+      Assert.False(await usage.IsUsedAsync(GetMember(library, "CrossFrameworkLibrary.LibraryPair", "SplitLibrary"), CT));
+      Assert.True(await usage.IsUsedAsync(GetMember(app, "CrossFrameworkTestProject.AppCursor", "StepApp"), CT));
+      Assert.True(await usage.IsUsedAsync(GetMember(app, "CrossFrameworkTestProject.AppPair", "SplitApp"), CT));
+   }
+
+   /// <summary>
+   /// Returns the fixture solution with SideBySide.IRows, IRowCursor and IPair from an assembly of their own in each
+   /// project, and classes that implement IRowCursor and IPair in each, nothing in source creating them.
+   /// </summary>
+   private static Task<(Solution Solution, Compilation Library, Compilation App)> AddSideBySideRowsAsync(Solution solution) =>
+      AddSideBySideAsync(
+         solution,
+         "Rows",
+         """
+         namespace SideBySide
+         {
+            public interface IRowCursor { int Current { get; } bool MoveNext(); }
+            public interface IRows { IRowCursor GetEnumerator(); }
+            public interface IPair { void Deconstruct(out int first, out int second); }
+         }
+         """,
+         """
+         namespace CrossFrameworkLibrary;
+
+         internal sealed class LibraryCursor : SideBySide.IRowCursor
+         {
+            public int Current => 0;
+
+            public bool MoveNext() => StepLibrary();
+
+            private static bool StepLibrary() => false;
+         }
+
+         internal sealed class LibraryPair : SideBySide.IPair
+         {
+            public void Deconstruct(out int first, out int second) => (first, second) = SplitLibrary();
+
+            private static (int, int) SplitLibrary() => (1, 2);
+         }
+         """,
+         """
+         namespace CrossFrameworkTestProject;
+
+         internal sealed class AppCursor : SideBySide.IRowCursor
+         {
+            public int Current => 0;
+
+            public bool MoveNext() => StepApp();
+
+            private static bool StepApp() => false;
+         }
+
+         internal sealed class AppPair : SideBySide.IPair
+         {
+            public void Deconstruct(out int first, out int second) => (first, second) = SplitApp();
+
+            private static (int, int) SplitApp() => (1, 2);
+         }
+
+         public static class RowCalls
+         {
+            public static int Loop(SideBySide.IRows rows)
+            {
+               var total = 0;
+               foreach (var row in rows)
+               {
+                  total += row;
+               }
+
+               return total;
+            }
+
+            public static int Split(SideBySide.IPair pair)
+            {
+               var (first, second) = pair;
+               return first + second;
+            }
+         }
+         """);
+
+   /// <summary>
    /// Returns the fixture solution with SideBySide.IThing from an assembly of its own in each project, and a class that
    /// implements it in each, nothing in source creating either class.
    /// </summary>
-   private static async Task<(Solution Solution, Compilation Library, Compilation App)> AddSideBySideContractsAsync(Solution solution)
+   private static Task<(Solution Solution, Compilation Library, Compilation App)> AddSideBySideContractsAsync(Solution solution) =>
+      AddSideBySideAsync(
+         solution,
+         "Contracts",
+         "namespace SideBySide { public interface IThing { void Run(); } }",
+         """
+         namespace CrossFrameworkLibrary;
+
+         internal sealed class LibraryThing : SideBySide.IThing
+         {
+            public void Run() => RunLibrary();
+
+            private static void RunLibrary()
+            {
+            }
+         }
+         """,
+         """
+         namespace CrossFrameworkTestProject;
+
+         internal sealed class AppThing : SideBySide.IThing
+         {
+            public void Run() => RunApp();
+
+            private static void RunApp()
+            {
+            }
+         }
+
+         public static class ThingCalls
+         {
+            public static void Call(SideBySide.IThing thing) => thing.Run();
+         }
+         """);
+
+   /// <summary>
+   /// Returns the fixture solution with the contract compiled into an assembly of its own for each project, named
+   /// SideBySideLibrary{name} and SideBySideApp{name}, and the code added to each project.
+   /// </summary>
+   private static async Task<(Solution Solution, Compilation Library, Compilation App)> AddSideBySideAsync(
+      Solution solution, string name, string contract, string libraryCode, string appCode)
    {
-      const string Contract = "namespace SideBySide { public interface IThing { void Run(); } }";
       var libraryProject = solution.Projects.Single(project => project.Name == "CrossFrameworkLibrary");
       var appProject = solution.Projects.Single(project => project.Name == "CrossFrameworkTestProject");
       solution = solution
-         .AddMetadataReference(libraryProject.Id, await EmitAsync("SideBySideLibraryContracts", Contract, libraryProject))
-         .AddMetadataReference(appProject.Id, await EmitAsync("SideBySideAppContracts", Contract, appProject))
-         .AddDocument(DocumentId.CreateNewId(libraryProject.Id), "LibraryThing.cs", """
-            namespace CrossFrameworkLibrary;
-
-            internal sealed class LibraryThing : SideBySide.IThing
-            {
-               public void Run() => RunLibrary();
-
-               private static void RunLibrary()
-               {
-               }
-            }
-            """, filePath: Path.Combine(Path.GetTempPath(), "SideBySide", "LibraryThing.cs"))
-         .AddDocument(DocumentId.CreateNewId(appProject.Id), "AppThing.cs", """
-            namespace CrossFrameworkTestProject;
-
-            internal sealed class AppThing : SideBySide.IThing
-            {
-               public void Run() => RunApp();
-
-               private static void RunApp()
-               {
-               }
-            }
-
-            public static class ThingCalls
-            {
-               public static void Call(SideBySide.IThing thing) => thing.Run();
-            }
-            """, filePath: Path.Combine(Path.GetTempPath(), "SideBySide", "AppThing.cs"));
+         .AddMetadataReference(libraryProject.Id, await EmitAsync($"SideBySideLibrary{name}", contract, libraryProject))
+         .AddMetadataReference(appProject.Id, await EmitAsync($"SideBySideApp{name}", contract, appProject))
+         .AddDocument(DocumentId.CreateNewId(libraryProject.Id), $"Library{name}.cs", libraryCode, filePath: Path.Combine(Path.GetTempPath(), "SideBySide", $"Library{name}.cs"))
+         .AddDocument(DocumentId.CreateNewId(appProject.Id), $"App{name}.cs", appCode, filePath: Path.Combine(Path.GetTempPath(), "SideBySide", $"App{name}.cs"));
 
       var library = await (solution.GetProject(libraryProject.Id)?.GetCompilationAsync(CT) ?? Task.FromResult<Compilation?>(null))
          ?? throw new InvalidOperationException("The library compiles");

@@ -11,13 +11,24 @@ namespace DotLens.Tests.Navigation;
 /// Covers how find_callers, find_references, analyze_change_impact and analyze_method list a call that the compiler
 /// inserts: exactly as a written call to the member it binds to in the same place. find_callers lists it with the same
 /// calling member and the same <c>through</c>, find_references and analyze_change_impact under the same searched members,
-/// with the same kind, and analyze_method under the same callees with the same <c>through</c>.
+/// with the same kind, and analyze_method under the same callees with the same <c>through</c>. A site that
+/// find-references also reports is listed once.
 /// </summary>
 [Collection("TestFixtures")]
 public class InsertedCallListingTests : TestFixtureTestBase
 {
    private const string Fixture = "Calls/InsertedCallListing.cs";
    private const string SiblingFixture = "Calls/InsertedCallSiblings.cs";
+   private const string ReportedFixture = "Calls/ReportedInsertedCalls.cs";
+
+   /// <summary>
+   /// The kinds whose inserted calls find-references reports itself within one target framework, all in
+   /// <see cref="ReportedFixture"/>. The other kinds are in <see cref="Fixture"/>.
+   /// </summary>
+   private static readonly HashSet<string> ReportedKinds =
+      ["ForEachGetEnumerator", "ForEachMoveNext", "ForEachCurrent", "DeconstructionAssignment", "AwaitGetAwaiter", "CollectionInitializerAdd"];
+
+   private static string FixtureOf(string kind) => ReportedKinds.Contains(kind) ? ReportedFixture : Fixture;
 
    private FindCallersTool _tool = null!;
    private FindReferencesTool _references = null!;
@@ -86,6 +97,54 @@ public class InsertedCallListingTests : TestFixtureTestBase
          ],
          (124, 16),
          (125, 7)),
+      ["ForEachGetEnumerator"] = (
+         "ReportedRows.GetEnumerator",
+         [
+            ("ReportedInsertedCalls.ReadRows", 62, 25, "IReportedRows.GetEnumerator"),
+            ("ReportedInsertedCalls.ReadRows", 65, 7, "IReportedRows.GetEnumerator"),
+         ],
+         (62, 25),
+         (65, 7)),
+      ["ForEachMoveNext"] = (
+         "ReportedCursor.MoveNext",
+         [
+            ("ReportedInsertedCalls.ReadRows", 63, 18, "IReportedCursor.MoveNext"),
+            ("ReportedInsertedCalls.ReadRows", 65, 7, "IReportedCursor.MoveNext"),
+         ],
+         (63, 18),
+         (65, 7)),
+      ["ForEachCurrent"] = (
+         "ReportedCursor.Current",
+         [
+            ("ReportedInsertedCalls.ReadRows", 64, 26, "IReportedCursor.Current"),
+            ("ReportedInsertedCalls.ReadRows", 65, 7, "IReportedCursor.Current"),
+         ],
+         (64, 26),
+         (65, 7)),
+      ["DeconstructionAssignment"] = (
+         "ReportedPair.Deconstruct",
+         [
+            ("ReportedInsertedCalls.SplitPair", 75, 12, "IReportedPair.Deconstruct"),
+            ("ReportedInsertedCalls.SplitPair", 76, 7, "IReportedPair.Deconstruct"),
+         ],
+         (75, 12),
+         (76, 7)),
+      ["AwaitGetAwaiter"] = (
+         "ReportedWaitable.GetAwaiter",
+         [
+            ("ReportedInsertedCalls.WaitFor", 82, 20, "IReportedWaitable.GetAwaiter"),
+            ("ReportedInsertedCalls.WaitFor", 83, 14, "IReportedWaitable.GetAwaiter"),
+         ],
+         (82, 20),
+         (83, 14)),
+      ["CollectionInitializerAdd"] = (
+         "IReportedAdder.Add",
+         [
+            ("ReportedInsertedCalls.Fill", 89, 13, null),
+            ("ReportedInsertedCalls.Fill", 90, 22, null),
+         ],
+         (89, 13),
+         (90, 22)),
    };
 
    private static (string Caller, int Line, int Column, string? Through)[] PairSites =>
@@ -123,6 +182,22 @@ public class InsertedCallListingTests : TestFixtureTestBase
          ["ListingAwaiter.GetResult", "IListingAwaiter.GetResult"],
          [(117, 19, ReferenceKind.Call), (118, 14, ReferenceKind.Call)]),
       ["TypeParameterUsing"] = (["ListingResource.Dispose"], [(124, 16, ReferenceKind.Call), (125, 7, ReferenceKind.Call)]),
+      ["ForEachGetEnumerator"] = (
+         ["ReportedRows.GetEnumerator", "IReportedRows.GetEnumerator"],
+         [(62, 25, ReferenceKind.Call), (65, 7, ReferenceKind.Call)]),
+      ["ForEachMoveNext"] = (
+         ["ReportedCursor.MoveNext", "IReportedCursor.MoveNext"],
+         [(63, 18, ReferenceKind.Call), (65, 7, ReferenceKind.Call)]),
+      ["ForEachCurrent"] = (
+         ["ReportedCursor.Current", "IReportedCursor.Current"],
+         [(64, 26, ReferenceKind.Read), (65, 7, ReferenceKind.Read)]),
+      ["DeconstructionAssignment"] = (
+         ["ReportedPair.Deconstruct", "IReportedPair.Deconstruct"],
+         [(75, 12, ReferenceKind.Call), (76, 7, ReferenceKind.Call)]),
+      ["AwaitGetAwaiter"] = (
+         ["ReportedWaitable.GetAwaiter", "IReportedWaitable.GetAwaiter"],
+         [(82, 20, ReferenceKind.Call), (83, 14, ReferenceKind.Call)]),
+      ["CollectionInitializerAdd"] = (["IReportedAdder.Add"], [(89, 13, ReferenceKind.Call), (90, 22, ReferenceKind.Call)]),
    };
 
    private static (int Line, int Column, ReferenceKind Kind)[] PairReferenceSites =>
@@ -142,7 +217,7 @@ public class InsertedCallListingTests : TestFixtureTestBase
 
       var result = await _tool.FindCallersAsync(new LookupByName { Name = member, Project = "CoreTestProject" }, maxResults: 1000, cancellationToken: CT);
       var callers = result.Data.Callers ?? throw new InvalidOperationException("Compact verbosity lists callers");
-      var fixturePath = GetCoreTestProjectPath(Fixture);
+      var fixturePath = GetCoreTestProjectPath(FixtureOf(kind));
       var sites = callers
          .Where(caller => GetAbsolutePath(caller.Location.FilePath) == fixturePath)
          .Select(caller => (Describe(caller.CallingSymbol), caller.Location.Line, caller.Location.Column, caller.Through is { } through ? Describe(through) : null))
@@ -167,7 +242,7 @@ public class InsertedCallListingTests : TestFixtureTestBase
    {
       var (_, _, written, inserted) = Kinds[kind];
       var (members, expected) = ReferenceKinds[kind];
-      var fixturePath = GetCoreTestProjectPath(Fixture);
+      var fixturePath = GetCoreTestProjectPath(FixtureOf(kind));
 
       Assert.NotEmpty(members);
       foreach (var member in members)
@@ -199,7 +274,7 @@ public class InsertedCallListingTests : TestFixtureTestBase
    {
       var (_, _, written, inserted) = Kinds[kind];
       var (members, expected) = ReferenceKinds[kind];
-      var fixturePath = GetCoreTestProjectPath(Fixture);
+      var fixturePath = GetCoreTestProjectPath(FixtureOf(kind));
 
       Assert.NotEmpty(members);
       foreach (var member in members)
@@ -233,6 +308,12 @@ public class InsertedCallListingTests : TestFixtureTestBase
       ["AwaitIsCompleted"] = OutgoingCallKind.Await,
       ["AwaitGetResult"] = OutgoingCallKind.Await,
       ["TypeParameterUsing"] = OutgoingCallKind.Using,
+      ["ForEachGetEnumerator"] = OutgoingCallKind.ForEach,
+      ["ForEachMoveNext"] = OutgoingCallKind.ForEach,
+      ["ForEachCurrent"] = OutgoingCallKind.ForEach,
+      ["DeconstructionAssignment"] = OutgoingCallKind.Deconstruction,
+      ["AwaitGetAwaiter"] = OutgoingCallKind.Await,
+      ["CollectionInitializerAdd"] = OutgoingCallKind.CollectionInitializer,
    };
 
    /// <summary>
@@ -277,7 +358,8 @@ public class InsertedCallListingTests : TestFixtureTestBase
    public async Task FindUnusedCode_MembersThatTheInsertedCallsCall_AreNotReported()
    {
       var tool = new FindUnusedCodeTool(Workspace);
-      var called = Kinds.Values.Select(kind => kind.Member).Concat(ReferenceKinds.Values.SelectMany(kind => kind.Members)).ToHashSet();
+      var kinds = Kinds.Keys.Where(kind => FixtureOf(kind) == Fixture).ToList();
+      var called = kinds.Select(kind => Kinds[kind].Member).Concat(kinds.SelectMany(kind => ReferenceKinds[kind].Members)).ToHashSet();
       var fixturePath = GetCoreTestProjectPath(Fixture);
 
       var result = await tool.FindUnusedCodeAsync(projectName: "CoreTestProject", includeInternal: true, maxResults: 100_000, cancellationToken: CT);
@@ -302,6 +384,42 @@ public class InsertedCallListingTests : TestFixtureTestBase
             "InsertedCallListing.SpreadItems",
             "InsertedCallListing.WaitForListing",
             "InsertedCallListing.ReleaseMarked",
+         },
+         unused,
+         strict: true);
+   }
+
+   /// <summary>
+   /// Nothing calls the methods of ReportedInsertedCalls, and nothing names ReportedRows, ReportedPair or
+   /// ReportedWaitable, so these are the only unused symbols of the fixture.
+   /// </summary>
+   [Fact]
+   public async Task FindUnusedCode_MembersThatReportedInsertedCallsCall_AreNotReported()
+   {
+      var tool = new FindUnusedCodeTool(Workspace);
+      var called = ReportedKinds.Select(kind => Kinds[kind].Member).Concat(ReportedKinds.SelectMany(kind => ReferenceKinds[kind].Members)).ToHashSet();
+      var fixturePath = GetCoreTestProjectPath(ReportedFixture);
+
+      var result = await tool.FindUnusedCodeAsync(projectName: "CoreTestProject", includeInternal: true, maxResults: 100_000, cancellationToken: CT);
+      var unused = result.Data.UnusedSymbols
+         .Where(symbol => GetAbsolutePath(symbol.Location?.FilePath ?? "") == fixturePath)
+         .Select(symbol => symbol.ContainingType is null ? symbol.Name : Describe(symbol))
+         .ToList();
+
+      Assert.True(result.Data.UnusedSymbols.Count < 100_000);
+      Assert.Equal(11, called.Count);
+      Assert.Empty(unused.Intersect(called));
+      Assert.Equivalent(
+         new[]
+         {
+            "ReportedRows",
+            "ReportedPair",
+            "ReportedWaitable",
+            "ReportedInsertedCalls",
+            "ReportedInsertedCalls.ReadRows",
+            "ReportedInsertedCalls.SplitPair",
+            "ReportedInsertedCalls.WaitFor",
+            "ReportedInsertedCalls.Fill",
          },
          unused,
          strict: true);

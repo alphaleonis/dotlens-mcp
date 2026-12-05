@@ -332,7 +332,7 @@ public class OutgoingCallsParityTests : IClassFixture<ReferenceSearchFixtureWork
    };
 
    /// <summary>
-   /// The fixture method that makes the calls of each shape that find_callers adds to those of find-references.
+   /// The fixture method that makes the calls of each shape that the scan for inserted calls finds.
    /// </summary>
    private static readonly Dictionary<ImplicitCallShapes, string> MethodsByShape = new()
    {
@@ -340,6 +340,9 @@ public class OutgoingCallsParityTests : IClassFixture<ReferenceSearchFixtureWork
       [ImplicitCallShapes.Await] = "ParityUses.Await",
       [ImplicitCallShapes.AsyncForEach] = "ParityUses.AsyncLoop",
       [ImplicitCallShapes.ForEachDispose] = "ParityUses.Loop",
+      [ImplicitCallShapes.ForEach] = "ParityUses.Loop",
+      [ImplicitCallShapes.Deconstruction] = "ParityUses.Deconstruct",
+      [ImplicitCallShapes.CollectionInitializer] = "ParityUses.Initialize",
       [ImplicitCallShapes.AsyncUsing] = "ParityUses.AsyncRelease",
       [ImplicitCallShapes.Query] = "ParityUses.Query",
       [ImplicitCallShapes.InterpolatedStringHandler] = "ParityUses.Interpolate",
@@ -3850,6 +3853,15 @@ public static class Uses
          ("Fill", "CompilerInsertedAnonymousCollections.cs", 137, 49),
          ("Loops", "CompilerInsertedBoundaries.cs", 61, 7),
          ("Convert", "CompilerInsertedCalls.cs", 301, 7),
+         ("Loop", "DeconstructionCalls.cs", 82, 7),
+         ("TypedLoop", "DeconstructionCalls.cs", 90, 7),
+         ("Loop", "DeconstructionCalls.cs", 149, 7),
+         ("TypedLoop", "DeconstructionCalls.cs", 157, 7),
+         ("Loop", "DeconstructionCalls.cs", 230, 7),
+         ("TypedLoop", "DeconstructionCalls.cs", 238, 7),
+         ("Loop", "DeconstructionCalls.cs", 314, 7),
+         ("TypedLoop", "DeconstructionCalls.cs", 322, 7),
+         ("Loop", "GenericBlockDeconstruction.cs", 33, 7),
          ("Sum", "CompilerInsertedGenericReceivers.cs", 49, 7),
          ("Rows", "CompilerInsertedGenericReceivers.cs", 85, 7),
          ("Looped", "CompilerInsertedSpreadInitializers.cs", 37, 60),

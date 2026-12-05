@@ -371,7 +371,7 @@ internal sealed partial class UsageAnalysis
             .OfType<IMethodSymbol>()
             .Where(deconstruct => deconstruct.IsImplicitlyDeclared
                && deconstruct.Parameters.Any(parameter =>
-                  AnalysisHelpers.FindProperty(candidate, parameter.Name) is { } read && IsSameDefinition(read, property))))
+                  AnalysisHelpers.FindProperty(candidate, parameter.Name) is { } read && ReferenceSearch.IsSameSymbol(read, property))))
          .ToList();
    }
 
@@ -439,7 +439,7 @@ internal sealed partial class UsageAnalysis
          // The members of a type do not include the backing field of a field-like event.
          IEventSymbol { IsAbstract: false, AddMethod.IsImplicitlyDeclared: true } => true,
          _ => type.GetMembers().OfType<IFieldSymbol>().Any(field =>
-            field is { IsStatic: false, AssociatedSymbol: { } owner } && IsSameDefinition(Normalize(owner), Normalize(member))),
+            field is { IsStatic: false, AssociatedSymbol: { } owner } && ReferenceSearch.IsSameSymbol(Normalize(owner), Normalize(member))),
       };
 
    private static bool IsEqualityContract(ISymbol member) =>
@@ -559,7 +559,7 @@ internal sealed partial class UsageAnalysis
 
    private static bool Mentions(ITypeSymbol candidate, INamedTypeSymbol type) => candidate switch
    {
-      _ when IsSameDefinition(candidate.OriginalDefinition, type) => true,
+      _ when ReferenceSearch.IsSameSymbol(candidate.OriginalDefinition, type) => true,
       INamedTypeSymbol named => MentionsInTypeArguments(named, type),
       IArrayTypeSymbol array => Mentions(array.ElementType, type),
       IPointerTypeSymbol pointer => Mentions(pointer.PointedAtType, type),
@@ -569,13 +569,6 @@ internal sealed partial class UsageAnalysis
    private static bool MentionsInTypeArguments(INamedTypeSymbol? named, INamedTypeSymbol type) =>
       named is not null
       && (named.TypeArguments.Any(argument => Mentions(argument, type)) || MentionsInTypeArguments(named.ContainingType, type));
-
-   /// <summary>
-   /// Returns whether two symbols are one declaration, or copies of it in projects that compile its file.
-   /// </summary>
-   private static bool IsSameDefinition(ISymbol first, ISymbol second) =>
-      SymbolEqualityComparer.Default.Equals(first, second)
-      || (first.GetDocumentationCommentId() is { } id && id == second.GetDocumentationCommentId());
 
    /// <summary>
    /// Returns the symbols that hold a data source attribute naming the member in a string.
@@ -681,8 +674,8 @@ internal sealed partial class UsageAnalysis
          definition = owner;
 
       definition = Normalize(definition);
-      return IsSameDefinition(definition, symbol)
-         || (baseMembers.Any(member => IsSameDefinition(definition, member)) && await IsNameOnlyAsync(reference, cancellationToken));
+      return ReferenceSearch.IsSameSymbol(definition, symbol)
+         || (baseMembers.Any(member => ReferenceSearch.IsSameSymbol(definition, member)) && await IsNameOnlyAsync(reference, cancellationToken));
    }
 
    /// <summary>

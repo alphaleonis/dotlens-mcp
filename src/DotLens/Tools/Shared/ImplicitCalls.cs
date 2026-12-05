@@ -7,8 +7,7 @@ using Microsoft.CodeAnalysis.Operations;
 namespace DotLens.Tools.Shared;
 
 /// <summary>
-/// The kinds of code in which the compiler inserts calls that <see cref="Microsoft.CodeAnalysis.FindSymbols.SymbolFinder"/>
-/// does not report. Each kind names the code that a scan for such calls visits.
+/// The kinds of code in which the compiler inserts calls. Each kind names the code that a scan for such calls visits.
 /// </summary>
 [Flags]
 internal enum ImplicitCallShapes
@@ -18,7 +17,7 @@ internal enum ImplicitCallShapes
    /// <summary>The Deconstruct call of a positional or var pattern.</summary>
    PositionalPattern = 1 << 0,
 
-   /// <summary>The awaiter members that an await calls, and the GetAwaiter of await foreach and await using.</summary>
+   /// <summary>The GetAwaiter and the awaiter members that an await, await foreach or await using calls.</summary>
    Await = 1 << 1,
 
    /// <summary>The GetAsyncEnumerator, MoveNextAsync and DisposeAsync calls of await foreach.</summary>
@@ -79,6 +78,15 @@ internal enum ImplicitCallShapes
    /// calls on its operand.
    /// </summary>
    Spread = 1 << 18,
+
+   /// <summary>The GetEnumerator, MoveNext and Current of a foreach, and the Current of await foreach.</summary>
+   ForEach = 1 << 19,
+
+   /// <summary>The Deconstruct calls of a deconstruction assignment or a deconstructing foreach.</summary>
+   Deconstruction = 1 << 20,
+
+   /// <summary>The Add call of each element of a collection initializer.</summary>
+   CollectionInitializer = 1 << 21,
 }
 
 /// <summary>
@@ -92,15 +100,20 @@ internal enum ImplicitCallShapes
 internal sealed record ImplicitCallSite(Location Location, ISymbol Member, ITypeSymbol? Receiver, ImplicitCallShapes Shape);
 
 /// <summary>
-/// Finds the calls that the compiler inserts and that <see cref="Microsoft.CodeAnalysis.FindSymbols.SymbolFinder"/>
-/// does not report, each with the member it calls.
+/// Finds the calls that the compiler inserts, each with the member it calls.
 /// </summary>
 /// <remarks>
+/// <see cref="Microsoft.CodeAnalysis.FindSymbols.SymbolFinder"/> reports some of these calls itself, such as those of a
+/// foreach, a using, a deconstruction, an await's GetAwaiter and a collection initializer. It matches each only to the
+/// framework member of the calling project's target framework, so a scan lists them too, and a search lists a site that
+/// both report once.
+/// <para>
 /// Each call sits at the code that makes it, such as the await keyword of an await, the foreach keyword, the keyword
 /// of a query clause, the bracket of an index or a list pattern, the operator of a tuple equality, the async keyword of
 /// an async function, or the expression that a conversion converts. Each call
 /// also has the static type of the value it is made on, which decides which implementations an interface member can
 /// reach.
+/// </para>
 /// </remarks>
 internal static class ImplicitCalls
 {
@@ -160,27 +173,30 @@ internal static class ImplicitCalls
          ("IsCompleted", _) => ImplicitCallShapes.Await,
          ("Task", _) when IsAsyncMethodBuilder(property.ContainingType) => ImplicitCallShapes.AsyncMethodBuilder,
          ("Length" or "Count", SpecialType.System_Int32) => ImplicitCallShapes.IndexOrRange | ImplicitCallShapes.ListPattern | ImplicitCallShapes.Spread,
-         ("Current", _) => ImplicitCallShapes.Spread,
+         ("Current", _) => ImplicitCallShapes.Spread | ImplicitCallShapes.ForEach,
          _ => ImplicitCallShapes.None,
       },
       _ => ImplicitCallShapes.None,
    };
 
+   /// <summary>The kinds of code that can call a collection's Add without naming it.</summary>
+   public const ImplicitCallShapes CollectionAddShapes = ImplicitCallShapes.CollectionExpression | ImplicitCallShapes.CollectionInitializer;
+
    private static ImplicitCallShapes GetPatternShapes(IMethodSymbol method) => GetPatternName(method) switch
    {
       var name when CompoundAssignmentOperatorNames.Contains(name) => ImplicitCallShapes.CompoundAssignment,
       WellKnownMemberNames.EqualityOperatorName or WellKnownMemberNames.InequalityOperatorName => ImplicitCallShapes.TupleEquality,
-      "Add" when CanBeCollection(GetAddReceiver(method)) => ImplicitCallShapes.CollectionExpression,
+      "Add" when CanBeCollection(GetAddReceiver(method)) => CollectionAddShapes,
       "Create" when method is { IsStatic: true, Parameters: [] } && IsAsyncMethodBuilder(method.ContainingType) => ImplicitCallShapes.AsyncMethodBuilder,
       "Start" or "SetStateMachine" or "SetException" or "SetResult" or "AwaitOnCompleted" or "AwaitUnsafeOnCompleted"
          when !method.IsStatic && IsAsyncMethodBuilder(method.ContainingType) => ImplicitCallShapes.AsyncMethodBuilder,
-      WellKnownMemberNames.DeconstructMethodName => ImplicitCallShapes.PositionalPattern,
+      WellKnownMemberNames.DeconstructMethodName => ImplicitCallShapes.PositionalPattern | ImplicitCallShapes.Deconstruction,
       WellKnownMemberNames.TrueOperatorName or WellKnownMemberNames.FalseOperatorName => ImplicitCallShapes.TrueOrFalse,
       "GetAwaiter" or "GetResult" or "OnCompleted" or "UnsafeOnCompleted" => ImplicitCallShapes.Await,
       "GetAsyncEnumerator" or "MoveNextAsync" => ImplicitCallShapes.AsyncForEach,
       "DisposeAsync" => ImplicitCallShapes.AsyncForEach | ImplicitCallShapes.AsyncUsing,
       "Dispose" => ImplicitCallShapes.ForEachDispose | ImplicitCallShapes.Using | ImplicitCallShapes.Spread,
-      "GetEnumerator" or "MoveNext" => ImplicitCallShapes.Spread,
+      "GetEnumerator" or "MoveNext" => ImplicitCallShapes.Spread | ImplicitCallShapes.ForEach,
       "Select" or "SelectMany" or "Where" or "Join" or "GroupJoin" or "OrderBy" or "OrderByDescending" or "ThenBy"
          or "ThenByDescending" or "GroupBy" or "Cast" => ImplicitCallShapes.Query,
       "AppendLiteral" or "AppendFormatted" => ImplicitCallShapes.InterpolatedStringHandler,
@@ -252,6 +268,9 @@ internal static class ImplicitCalls
    /// IEnumerable itself.
    /// </summary>
    /// <returns>The class, or null when <see cref="GetShapes"/> decides the method alone.</returns>
+   /// <remarks>
+   /// When a class derived from it implements IEnumerable, the method can make <see cref="CollectionAddShapes"/>.
+   /// </remarks>
    public static INamedTypeSymbol? GetAddBaseClass(ISymbol symbol) =>
       symbol is IMethodSymbol method
       && GetPatternName(method) == "Add"
@@ -315,8 +334,9 @@ internal static class ImplicitCalls
    {
       AwaitExpressionSyntax => ImplicitCallShapes.Await,
       CommonForEachStatementSyntax forEach when forEach.AwaitKeyword.IsKind(SyntaxKind.AwaitKeyword) =>
-         ImplicitCallShapes.Await | ImplicitCallShapes.AsyncForEach | ImplicitCallShapes.Conversion,
-      CommonForEachStatementSyntax => ImplicitCallShapes.ForEachDispose | ImplicitCallShapes.Conversion,
+         ImplicitCallShapes.Await | ImplicitCallShapes.AsyncForEach | ImplicitCallShapes.ForEach | ImplicitCallShapes.Deconstruction | ImplicitCallShapes.Conversion,
+      CommonForEachStatementSyntax =>
+         ImplicitCallShapes.ForEachDispose | ImplicitCallShapes.ForEach | ImplicitCallShapes.Deconstruction | ImplicitCallShapes.Conversion,
       UsingStatementSyntax @using when @using.AwaitKeyword.IsKind(SyntaxKind.AwaitKeyword) =>
          ImplicitCallShapes.Await | ImplicitCallShapes.AsyncUsing,
       UsingStatementSyntax => ImplicitCallShapes.Using,
@@ -333,9 +353,8 @@ internal static class ImplicitCalls
       InvocationExpressionSyntax => ImplicitCallShapes.DelegateInvoke | ImplicitCallShapes.CollectionExpression,
       BaseObjectCreationExpressionSyntax or ConstructorInitializerSyntax or PrimaryConstructorBaseTypeSyntax or CollectionExpressionSyntax =>
          ImplicitCallShapes.CollectionExpression,
-      InitializerExpressionSyntax initializer
-         when initializer.IsKind(SyntaxKind.ObjectInitializerExpression) || initializer.IsKind(SyntaxKind.CollectionInitializerExpression) =>
-         ImplicitCallShapes.CollectionExpression,
+      InitializerExpressionSyntax initializer when initializer.IsKind(SyntaxKind.CollectionInitializerExpression) => CollectionAddShapes,
+      InitializerExpressionSyntax initializer when initializer.IsKind(SyntaxKind.ObjectInitializerExpression) => ImplicitCallShapes.CollectionExpression,
       ConstructorDeclarationSyntax { Initializer: null } constructor when !constructor.Modifiers.Any(SyntaxKind.StaticKeyword) =>
          ImplicitCallShapes.CollectionExpression,
       ClassDeclarationSyntax or RecordDeclarationSyntax { ClassOrStructKeyword.RawKind: not (int)SyntaxKind.StructKeyword } =>
@@ -347,7 +366,7 @@ internal static class ImplicitCalls
       AnonymousFunctionExpressionSyntax function when function.AsyncKeyword.IsKind(SyntaxKind.AsyncKeyword) => ImplicitCallShapes.AsyncMethodBuilder,
       RecursivePatternSyntax { PositionalPatternClause: not null } => ImplicitCallShapes.PositionalPattern,
       ParenthesizedVariableDesignationSyntax when IsVarPatternDesignation(node) => ImplicitCallShapes.PositionalPattern,
-      AssignmentExpressionSyntax { Left: TupleExpressionSyntax or DeclarationExpressionSyntax } => ImplicitCallShapes.Conversion,
+      AssignmentExpressionSyntax { Left: TupleExpressionSyntax or DeclarationExpressionSyntax } => ImplicitCallShapes.Conversion | ImplicitCallShapes.Deconstruction,
       AssignmentExpressionSyntax assignment
          when !assignment.IsKind(SyntaxKind.SimpleAssignmentExpression) && !assignment.IsKind(SyntaxKind.CoalesceAssignmentExpression) =>
          ImplicitCallShapes.CompoundAssignment,
@@ -496,7 +515,7 @@ internal static class ImplicitCalls
       switch (node)
       {
          case AwaitExpressionSyntax await:
-            AddAwaiterCalls(model, model.GetAwaitExpressionInfo(await), await.AwaitKeyword, includeGetAwaiter: false, add);
+            AddAwaiterCalls(model, model.GetAwaitExpressionInfo(await), await.AwaitKeyword, add);
             break;
          case CommonForEachStatementSyntax forEach:
             AddForEachCalls(model, forEach, add);
@@ -570,7 +589,7 @@ internal static class ImplicitCalls
             AddParamsCollectionCalls(model, node, add, cancellationToken);
             break;
          case InitializerExpressionSyntax initializer:
-            AddInitializerParamsCollections(model, initializer, add, cancellationToken);
+            AddInitializerCalls(model, initializer, add, cancellationToken);
             break;
          case ConstructorDeclarationSyntax or ClassDeclarationSyntax or StructDeclarationSyntax or RecordDeclarationSyntax:
             AddImplicitBaseCallParamsCollections(model, node, add, cancellationToken);
@@ -595,8 +614,10 @@ internal static class ImplicitCalls
 
             break;
          case AssignmentExpressionSyntax { Left: TupleExpressionSyntax or DeclarationExpressionSyntax } assignment:
-            AddDeconstructionConversions(
-               model, model.GetDeconstructionInfo(assignment), assignment.Left, model.GetTypeInfo(assignment.Right, cancellationToken).Type, add);
+            var deconstructed = model.GetTypeInfo(assignment.Right, cancellationToken).Type;
+            var deconstruction = model.GetDeconstructionInfo(assignment);
+            AddDeconstructCalls(deconstruction, deconstructed, assignment.Left, add);
+            AddDeconstructionConversions(model, deconstruction, assignment.Left, deconstructed, add);
             break;
          case AssignmentExpressionSyntax or PrefixUnaryExpressionSyntax or PostfixUnaryExpressionSyntax:
             AddCompoundAssignmentCall(model, (ExpressionSyntax)node, add, cancellationToken);
@@ -610,21 +631,19 @@ internal static class ImplicitCalls
    }
 
    /// <summary>
-   /// Adds the awaiter members that an await calls.
+   /// Adds the GetAwaiter and the awaiter members that an await calls.
    /// </summary>
    /// <remarks>
    /// The async method builder calls the awaiter's UnsafeOnCompleted when the awaiter implements
    /// ICriticalNotifyCompletion, and its OnCompleted otherwise. See <see href="https://github.com/dotnet/roslyn/blob/1324e1d34a0490454837a22370e75bbaeecffb87/src/Compilers/CSharp/Portable/Lowering/AsyncRewriter/AsyncMethodToStateMachineRewriter.cs#L646-L652">GenerateAwaitForIncompleteTask</see>.
    /// </remarks>
-   private static void AddAwaiterCalls(
-      SemanticModel model, AwaitExpressionInfo info, SyntaxToken site, bool includeGetAwaiter, CallSites add)
+   private static void AddAwaiterCalls(SemanticModel model, AwaitExpressionInfo info, SyntaxToken site, CallSites add)
    {
       if (info.IsDynamic || info.GetAwaiterMethod is not { } getAwaiter)
          return;
 
       var awaiter = getAwaiter.ReturnType;
-      if (includeGetAwaiter)
-         add.Add(ImplicitCallShapes.Await, site, getAwaiter, getAwaiter.ReceiverType);
+      add.Add(ImplicitCallShapes.Await, site, getAwaiter, getAwaiter.ReceiverType);
 
       add.Add(ImplicitCallShapes.Await, site, info.IsCompletedProperty, awaiter);
       add.Add(ImplicitCallShapes.Await, site, info.GetResultMethod, awaiter);
@@ -643,28 +662,38 @@ internal static class ImplicitCalls
       compilation.GetTypeByMetadataName(CriticalNotifyCompletion) is { } critical && compilation.ClassifyCommonConversion(awaiter, critical).IsImplicit;
 
    /// <summary>
-   /// Adds the calls of a foreach that find-references misses: GetAsyncEnumerator, MoveNextAsync, DisposeAsync and
-   /// their awaiters for await foreach, Dispose for foreach, and the user-defined conversion of each element.
+   /// Adds the calls of a foreach: GetAsyncEnumerator, MoveNextAsync, Current, DisposeAsync and the awaiters for await
+   /// foreach, GetEnumerator, MoveNext, Current and Dispose for foreach, the Deconstruct calls of a deconstructing foreach,
+   /// and the user-defined conversion of each element.
    /// </summary>
    private static void AddForEachCalls(SemanticModel model, CommonForEachStatementSyntax forEach, CallSites add)
    {
       var info = model.GetForEachStatementInfo(forEach);
+      var collection = model.GetTypeInfo(forEach.Expression).Type;
       var enumerator = info.GetEnumeratorMethod?.ReturnType;
 
       // The compiler loops over an array or a string by index, without an enumerator to dispose.
-      var loopsByIndex = model.GetTypeInfo(forEach.Expression).Type is IArrayTypeSymbol or { SpecialType: SpecialType.System_String };
+      var loopsByIndex = collection is IArrayTypeSymbol or { SpecialType: SpecialType.System_String };
       if (forEach.AwaitKeyword.IsKind(SyntaxKind.AwaitKeyword))
       {
-         add.Add(ImplicitCallShapes.AsyncForEach, forEach.AwaitKeyword, info.GetEnumeratorMethod, model.GetTypeInfo(forEach.Expression).Type);
+         add.Add(ImplicitCallShapes.AsyncForEach, forEach.AwaitKeyword, info.GetEnumeratorMethod, collection);
          add.Add(ImplicitCallShapes.AsyncForEach, forEach.AwaitKeyword, info.MoveNextMethod, enumerator);
+         add.Add(ImplicitCallShapes.ForEach, forEach.AwaitKeyword, info.CurrentProperty, enumerator);
          add.Add(ImplicitCallShapes.AsyncForEach, forEach.AwaitKeyword, BindDispose(info.DisposeMethod, enumerator), enumerator);
-         AddAwaiterCalls(model, info.MoveNextAwaitableInfo, forEach.AwaitKeyword, includeGetAwaiter: true, add);
-         AddAwaiterCalls(model, info.DisposeAwaitableInfo, forEach.AwaitKeyword, includeGetAwaiter: true, add);
+         AddAwaiterCalls(model, info.MoveNextAwaitableInfo, forEach.AwaitKeyword, add);
+         AddAwaiterCalls(model, info.DisposeAwaitableInfo, forEach.AwaitKeyword, add);
       }
-      else if (!loopsByIndex)
+      else
       {
-         add.Add(ImplicitCallShapes.ForEachDispose, forEach.ForEachKeyword, BindDispose(info.DisposeMethod, enumerator), enumerator);
+         add.Add(ImplicitCallShapes.ForEach, forEach.ForEachKeyword, info.GetEnumeratorMethod, collection);
+         add.Add(ImplicitCallShapes.ForEach, forEach.ForEachKeyword, info.MoveNextMethod, enumerator);
+         add.Add(ImplicitCallShapes.ForEach, forEach.ForEachKeyword, info.CurrentProperty, enumerator);
+         if (!loopsByIndex)
+            add.Add(ImplicitCallShapes.ForEachDispose, forEach.ForEachKeyword, BindDispose(info.DisposeMethod, enumerator), enumerator);
       }
+
+      if (forEach is ForEachVariableStatementSyntax deconstructing)
+         AddDeconstructCalls(model.GetDeconstructionInfo(deconstructing), info.ElementType, deconstructing.Variable, add);
 
       switch (forEach)
       {
@@ -833,7 +862,7 @@ internal static class ImplicitCalls
       if (awaitKeyword.IsKind(SyntaxKind.AwaitKeyword))
       {
          var info = statement is UsingStatementSyntax @using ? model.GetAwaitExpressionInfo(@using) : model.GetAwaitExpressionInfo((LocalDeclarationStatementSyntax)statement);
-         AddAwaiterCalls(model, info, awaitKeyword, includeGetAwaiter: true, add);
+         AddAwaiterCalls(model, info, awaitKeyword, add);
          AddDisposeCalls(model, statement, awaitKeyword, ImplicitCallShapes.AsyncUsing, resources, disposeCalls, add, cancellationToken);
       }
       else
@@ -1058,6 +1087,19 @@ internal static class ImplicitCalls
       info.Method is { } deconstruct
          ? [.. deconstruct.Parameters.Where(parameter => parameter.RefKind == RefKind.Out).Select(parameter => parameter.Type)]
          : source is INamedTypeSymbol { IsTupleType: true } tuple ? [.. tuple.TupleElements.Select(element => element.Type)] : [];
+
+   /// <summary>
+   /// Adds the Deconstruct calls of a deconstruction and of each nested one, all at the outermost target, each made on
+   /// the part that it splits.
+   /// </summary>
+   /// <param name="source">The static type of the deconstructed value, or null when it is not known.</param>
+   private static void AddDeconstructCalls(DeconstructionInfo info, ITypeSymbol? source, SyntaxNode target, CallSites add)
+   {
+      add.Add(ImplicitCallShapes.Deconstruction, target, info.Method, source);
+      var parts = GetDeconstructedParts(info, source);
+      for (var index = 0; index < info.Nested.Length; index++)
+         AddDeconstructCalls(info.Nested[index], index < parts.Count ? parts[index] : null, target, add);
+   }
 
    /// <summary>
    /// Adds the user-defined conversion of each element of a deconstruction, and those of a tuple conversion of an
@@ -1385,10 +1427,11 @@ internal static class ImplicitCalls
    }
 
    /// <summary>
-   /// Adds the params collections of the Add calls of a collection initializer, at each element, and of the indexers of
-   /// an object initializer, at the bracket, see <see cref="AddParamsCollectionCalls"/>.
+   /// Adds the Add call of each element of a collection initializer and the params collections of those calls, at the
+   /// element, and the params collections of the indexers of an object initializer, at the bracket, see
+   /// <see cref="AddParamsCollectionCalls"/>.
    /// </summary>
-   private static void AddInitializerParamsCollections(
+   private static void AddInitializerCalls(
       SemanticModel model, InitializerExpressionSyntax initializer, CallSites add, CancellationToken cancellationToken)
    {
       if (model.GetOperation(initializer, cancellationToken) is not IObjectOrCollectionInitializerOperation initialized)
@@ -1396,6 +1439,9 @@ internal static class ImplicitCalls
 
       foreach (var element in initialized.Initializers)
       {
+         if (element is IInvocationOperation { IsImplicit: true } elementAdd)
+            add.Add(ImplicitCallShapes.CollectionInitializer, elementAdd.Syntax, elementAdd.TargetMethod, initialized.Type);
+
          IOperation? call = element switch
          {
             IInvocationOperation invocation => invocation,
