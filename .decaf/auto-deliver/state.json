@@ -2,11 +2,11 @@
   "plan": "dotlens-bomn",
   "tracker": "nibs",
   "integration_branch": "deliver/dotlens-bomn",
-  "current_phase": "dotlens-dvjb",
-  "step": "EXECUTE",
+  "current_phase": null,
+  "step": "SELECT",
   "review_spec": "bugs",
-  "note": "Resumed 2026-12-05 by the operator (bomn --review bugs). dvjb (bug, refined to todo) is first ready, ahead of phase 4 ruy9; handled as a leaf like dswb/jmmq (no breakdown). Then ruy9 (4), lhi6 (5), ha84 (6). Open questions (not yet filed) in phases/dotlens-9atc, dotlens-m1g6, dotlens-nt9s, dotlens-tqra and dotlens-dswb reflection.md.",
+  "note": "dvjb done (7b29399, closed; full suite 3556/0). Next ready: dotlens-ruy9 (phase 4), then lhi6 (5), ha84 (6). Open questions (not yet filed) in phases/dotlens-9atc, dotlens-m1g6, dotlens-nt9s, dotlens-tqra and dotlens-dswb reflection.md.",
   "exit": "",
   "started_at": "2026-11-25T09:09:27Z",
-  "updated_at": "2026-12-05T17:07:56Z"
+  "updated_at": "2026-12-05T17:40:53Z"
 }

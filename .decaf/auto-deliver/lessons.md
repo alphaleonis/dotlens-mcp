@@ -252,3 +252,7 @@
 ## dotlens-dswb, dotlens-jmmq — through for usings and delegate Invoke (2026-11-25)
 - A skip rule phrased as "X never counts" (a type is never called) needs a search over every kind of target that Roslyn reports X for, not only the one in the bug: the delegate's constructor reports its creations under the type too, and the review caught the drop. Brief "run the rule over every searched-member kind in the fixtures, before and after" for any new skip.
 - Choosing a binding rule for inserted calls (static type vs the compiler's interface call) trades answer size against re-implementation callers; record the trade as a decision and link it to any earlier question of the same shape rather than filing a second one.
+
+## dotlens-dvjb — analyze_method on a delegate's constructor (2026-12-05)
+- Briefing the implementer to run a before/after differential over every callable member in all fixture solutions (6060 methods) turned up a second affected kind (a delegate's BeginInvoke/EndInvoke) the spec did not name, and let a one-round `bugs` review approve with no findings. Keep asking for the all-targets differential whenever a rule moves into a shared helper.
+- `nibs body --replace-old` needs a unique match; to tick several identical acceptance prefixes, rewrite the `## Acceptance` section with `--section --set @file`.
