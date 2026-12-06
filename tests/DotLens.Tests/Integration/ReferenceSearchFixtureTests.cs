@@ -23,6 +23,7 @@ public class ReferenceSearchFixtureTests : IClassFixture<ReferenceSearchFixtureW
    private const string EventHidingUses = "EventHidingUses.cs";
    private const string ParenthesizedEventUses = "ParenthesizedEventUses.cs";
    private const string SiblingThroughMetadataCalls = "SiblingThroughMetadataCalls.cs";
+   private const string DelegateConstructorCallers = "DelegateConstructorCallers.cs";
 
    private readonly ReferenceSearchFixtureWorkspace _fixture;
 
@@ -195,6 +196,25 @@ public class ReferenceSearchFixtureTests : IClassFixture<ReferenceSearchFixtureW
          (RefAndAttributeWrites, 22, 49, ReferenceKind.Read),
          (RefAndAttributeWrites, 26, 27, ReferenceKind.Write),
          (RefAndAttributeWrites, 27, 35, ReferenceKind.Read));
+   }
+
+   /// <summary>
+   /// Roslyn's search reports the code that names CreatedCallback under its constructor, and not the creation with a
+   /// target-typed new at 25:31.
+   /// </summary>
+   [Fact]
+   public async Task FindReferences_DelegateConstructor_ListsTheTargetTypedCreationAtItsNewKeyword()
+   {
+      await AssertReferencesAsync(
+         new LookupByName { Name = "CreatedCallback..ctor" },
+         (DelegateConstructorCallers, 20, 29, ReferenceKind.Read),
+         (DelegateConstructorCallers, 22, 25, ReferenceKind.Call),
+         (DelegateConstructorCallers, 23, 7, ReferenceKind.Read),
+         (DelegateConstructorCallers, 24, 24, ReferenceKind.Call),
+         (DelegateConstructorCallers, 25, 7, ReferenceKind.Read),
+         (DelegateConstructorCallers, 25, 31, ReferenceKind.Call),
+         (DelegateConstructorCallers, 26, 24, ReferenceKind.Call),
+         (DelegateConstructorCallers, 27, 19, ReferenceKind.Read));
    }
 
    /// <summary>

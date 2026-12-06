@@ -3983,8 +3983,9 @@ public static class Uses
    }
 
    /// <summary>
-   /// The fixture method also creates the delegate with a target-typed new, and converts a method group and a cast method
-   /// group to it.
+   /// CreatedCallbackUses also converts a method group and a cast method group to the delegate, which create it without
+   /// new. TypedCallbackUses creates its delegates with a target-typed new: as an argument, an expression body, the
+   /// operand of <c>??</c> and a branch of a conditional, and with a method group, a lambda or another delegate.
    /// </summary>
    [Fact]
    public async Task OutgoingCallsAndFindCallers_DelegateConstructor_ListEachOtherInBothDirections()
@@ -3993,18 +3994,25 @@ public static class Uses
       [
          ("Create", "CreatedCallback", 22, 25, OutgoingCallKind.Explicit),
          ("Create", "CreatedCallback", 24, 24, OutgoingCallKind.Explicit),
+         ("Create", "CreatedCallback", 25, 31, OutgoingCallKind.Explicit),
          ("Create", "CreatedCallback", 26, 24, OutgoingCallKind.Explicit),
          ("Things", "CreatedThing", 34, 23, OutgoingCallKind.Explicit),
          ("Things", "CreatedThing", 35, 28, OutgoingCallKind.Explicit),
+         ("Make", "TypedCallback", 21, 42, OutgoingCallKind.Explicit),
+         ("Pass", "TypedCallback", 25, 23, OutgoingCallKind.Explicit),
+         ("Pass", "TypedCallback", 26, 30, OutgoingCallKind.Explicit),
+         ("Pass", "TypedCallback", 27, 39, OutgoingCallKind.Explicit),
+         ("Pass", "TypedCallback", 28, 54, OutgoingCallKind.Explicit),
+         ("Pass", "TypedFactory", 29, 35, OutgoingCallKind.Explicit),
       ];
       var solution = _fixture.Workspace.EnsureSolutionLoaded();
       var compilation = await solution.Projects.First().GetCompilationAsync(CT) ?? throw new InvalidOperationException("The fixture project compiles");
-      var methods = (compilation.GetTypeByMetadataName("ReferenceSearchTestProject.CreatedCallbackUses") ?? throw new InvalidOperationException("The fixture declares CreatedCallbackUses"))
-         .GetMembers()
+      var methods = new[] { "CreatedCallbackUses", "TypedCallbackUses" }
+         .SelectMany(type => (compilation.GetTypeByMetadataName($"ReferenceSearchTestProject.{type}") ?? throw new InvalidOperationException($"The fixture declares {type}")).GetMembers())
          .OfType<IMethodSymbol>()
          .Where(method => method.MethodKind == MethodKind.Ordinary)
          .ToList();
-      var constructors = new[] { "CreatedCallback", "CreatedThing" }
+      var constructors = new[] { "CreatedCallback", "CreatedThing", "TypedCallback", "TypedFactory`1" }
          .Select(type => Assert.Single((compilation.GetTypeByMetadataName($"ReferenceSearchTestProject.{type}") ?? throw new InvalidOperationException($"The fixture declares {type}")).InstanceConstructors))
          .ToList();
 

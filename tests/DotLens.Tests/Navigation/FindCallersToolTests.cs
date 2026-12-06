@@ -365,15 +365,19 @@ public class FindCallersToolTests : TestFixtureTestBase, IClassFixture<Reference
 
    private const string DelegateConstructorFixture = "DelegateConstructorCallers.cs";
 
+   private const string TargetTypedDelegateFixture = "TargetTypedDelegateCreations.cs";
+
    /// <summary>
    /// Roslyn's caller search reports each use of a delegate's constructor under the delegate type, with the code that
-   /// only names the type. The fixture also converts a method group and a cast method group to the delegate, and creates
-   /// one with a target-typed new, which Roslyn's caller search does not report.
+   /// only names the type, and does not report a creation with a target-typed new. CreatedCallbackUses also converts a
+   /// method group and a cast method group to the delegate. TypedCallbackUses creates TypedCallback only with a
+   /// target-typed new, in field and property initializers too.
    /// </summary>
    [Theory]
    [InlineData("CreatedCallback")]
    [InlineData("CreatedThing")]
-   public async Task FindCallers_DelegateConstructor_ListsTheCreationsThatNameTheTypeLikeAClassConstructor(string type)
+   [InlineData("TypedCallback")]
+   public async Task FindCallers_DelegateConstructor_ListsEachCreationWrittenWithNewLikeAClassConstructor(string type)
    {
       (string, string, int, int, string?)[] expected = type switch
       {
@@ -381,12 +385,23 @@ public class FindCallersToolTests : TestFixtureTestBase, IClassFixture<Reference
          [
             ("CreatedCallbackUses.Create", DelegateConstructorFixture, 22, 25, null),
             ("CreatedCallbackUses.Create", DelegateConstructorFixture, 24, 24, null),
+            ("CreatedCallbackUses.Create", DelegateConstructorFixture, 25, 31, null),
             ("CreatedCallbackUses.Create", DelegateConstructorFixture, 26, 24, null),
          ],
          "CreatedThing" =>
          [
             ("CreatedCallbackUses.Things", DelegateConstructorFixture, 34, 23, null),
             ("CreatedCallbackUses.Things", DelegateConstructorFixture, 35, 28, null),
+         ],
+         "TypedCallback" =>
+         [
+            ("TypedCallbackUses.Field", TargetTypedDelegateFixture, 11, 50, null),
+            ("TypedCallbackUses.Property", TargetTypedDelegateFixture, 13, 52, null),
+            ("TypedCallbackUses.Make", TargetTypedDelegateFixture, 21, 42, null),
+            ("TypedCallbackUses.Pass", TargetTypedDelegateFixture, 25, 23, null),
+            ("TypedCallbackUses.Pass", TargetTypedDelegateFixture, 26, 30, null),
+            ("TypedCallbackUses.Pass", TargetTypedDelegateFixture, 27, 39, null),
+            ("TypedCallbackUses.Pass", TargetTypedDelegateFixture, 28, 54, null),
          ],
          _ => throw new InvalidOperationException($"Unexpected type: {type}"),
       };

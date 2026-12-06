@@ -233,8 +233,8 @@ internal static class OutgoingCalls
          case IObjectCreationOperation { IsImplicit: false, Constructor: { } constructor } creation:
             calls.Add(model, constructor, GetNameLocation(creation.Syntax), OutgoingCallKind.Explicit);
             break;
-         // A delegate creation written with new and the type calls the delegate's constructor, as find-callers lists it.
-         case IDelegateCreationOperation { Type: INamedTypeSymbol { TypeKind: TypeKind.Delegate, InstanceConstructors: [var constructor] }, Syntax: ObjectCreationExpressionSyntax creation }:
+         // A delegate creation written with new calls the delegate's constructor, as find-callers lists it.
+         case IDelegateCreationOperation { Type: INamedTypeSymbol { TypeKind: TypeKind.Delegate, InstanceConstructors: [var constructor] }, Syntax: BaseObjectCreationExpressionSyntax creation }:
             calls.Add(model, constructor, GetNameLocation(creation), OutgoingCallKind.Explicit);
             break;
          case IPropertyReferenceOperation { IsImplicit: false } reference:

@@ -197,15 +197,14 @@ public class AnalyzeMethodToolTests : TestFixtureTestBase, IClassFixture<Referen
 
    /// <summary>
    /// Roslyn's reference search reports each use of a delegate's constructor under the delegate type, with the code that
-   /// only names the type. The fixture also converts a method group and a cast method group to the delegate, and creates
-   /// one with a target-typed new, which Roslyn's search does not report. The class constructor of CreatedThing is the
-   /// reference answer. maxIncomingCalls is the number of creations, so a type site listed before a creation would push
-   /// that creation out.
+   /// only names the type, and does not report the creation with a target-typed new. The fixture also converts a method
+   /// group and a cast method group to the delegate. The class constructor of CreatedThing is the reference answer.
+   /// maxIncomingCalls is the number of creations, so a type site listed before a creation would push that creation out.
    /// </summary>
    [Theory]
    [InlineData("CreatedCallback")]
    [InlineData("CreatedThing")]
-   public async Task AnalyzeMethod_DelegateConstructor_ListsTheCreationsThatNameTheTypeLikeAClassConstructor(string type)
+   public async Task AnalyzeMethod_DelegateConstructor_ListsEachCreationWrittenWithNewLikeAClassConstructor(string type)
    {
       (string, int, int)[] expected = type switch
       {
@@ -213,6 +212,7 @@ public class AnalyzeMethodToolTests : TestFixtureTestBase, IClassFixture<Referen
          [
             (DelegateConstructorFixture, 22, 25),
             (DelegateConstructorFixture, 24, 24),
+            (DelegateConstructorFixture, 25, 31),
             (DelegateConstructorFixture, 26, 24),
          ],
          "CreatedThing" =>
@@ -241,7 +241,7 @@ public class AnalyzeMethodToolTests : TestFixtureTestBase, IClassFixture<Referen
          verbosity: ToolResultVerbosity.Summary,
          cancellationToken: CT);
 
-      Assert.Equal((".ctor", 3), (result.Data.MethodName, result.Data.CallerCount));
+      Assert.Equal((".ctor", 4), (result.Data.MethodName, result.Data.CallerCount));
       Assert.Null(result.Data.Callers);
    }
 

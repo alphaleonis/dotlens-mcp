@@ -69,7 +69,8 @@ internal static class ReferenceSearch
    /// The references are those of <see cref="FindRenameScopeAsync"/>, except the Dispose calls of usings, see
    /// <see cref="IsAtUsingAsync"/>. A call that the compiler inserts and that binds to one of the definitions left
    /// counts as a written call there, see <see cref="FindInsertedReferencesAsync"/>, and a site that
-   /// <see cref="SymbolFinder"/> reports is listed once.
+   /// <see cref="SymbolFinder"/> reports is listed once. A delegate's constructor also has the creations with a
+   /// target-typed new, see <see cref="FindTargetTypedDelegateCreationsAsync"/>.
    /// <para>
    /// For an event's add or remove accessor, the references are the uses of the event that run the accessor, see
    /// <see cref="RunsEventAccessor"/>, as <see cref="SymbolFinder"/> reports no use of the accessor itself.
@@ -109,6 +110,9 @@ internal static class ReferenceSearch
       var definitions = referencedSymbols.Select(referenced => referenced.Definition).ToList();
       foreach (var (document, _, location) in await FindPrimaryConstructorBaseCallsAsync(searchedMember, solution, cancellationToken))
          references.Add(new SourceReference(FindCalledDefinition(definitions, searchedMember) ?? searchedMember, document, location, IsImplicit: false));
+
+      foreach (var (document, _, location) in await FindTargetTypedDelegateCreationsAsync(searchedMember, solution, cancellationToken))
+         references.Add(new SourceReference(FindCalledDefinition(definitions, searchedMember) ?? searchedMember, document, location, IsImplicit: true));
 
       var sites = new HashSet<Location>(references.Select(reference => reference.Location), SiteComparer.Instance);
       foreach (var (call, definition) in await FindInsertedReferencesAsync(definitions, solution, cancellationToken))
@@ -1365,7 +1369,8 @@ internal static class ReferenceSearch
    /// can report under another member, see <see cref="IsAtUsingAsync"/>. An inserted Dispose or DisposeAsync call that
    /// binds to a class's implementation also counts for a re-implementation of the interface member, see
    /// <see cref="Reimplementations"/>.
-   /// Code that names a type counts only as <see cref="CountsAsCallAsync"/> says.
+   /// Code that names a type counts only as <see cref="CountsAsCallAsync"/> says. A delegate's constructor also has the
+   /// creations with a target-typed new, see <see cref="FindTargetTypedDelegateCreationsAsync"/>.
    /// For an accessor, a reference counts only when it gets or sets the value with that accessor, or adds or removes a
    /// handler with it.
    /// A use in a file that several projects compile is listed once, under the calling symbol of the first project
@@ -1447,7 +1452,9 @@ internal static class ReferenceSearch
       }
 
       // Each of these calls binds to the searched constructor.
-      foreach (var (_, model, location) in await FindPrimaryConstructorBaseCallsAsync(symbol, solution, cancellationToken))
+      var constructorCalls = (await FindPrimaryConstructorBaseCallsAsync(symbol, solution, cancellationToken))
+         .Concat(await FindTargetTypedDelegateCreationsAsync(symbol, solution, cancellationToken));
+      foreach (var (_, model, location) in constructorCalls)
       {
          if (sites.Add(location) && GetCallingSymbol(model, location.SourceSpan.Start, cancellationToken) is { } callingSymbol)
             callers.Add(callingSymbol, [new CallSite(location, Through: null)]);
@@ -1694,6 +1701,50 @@ internal static class ReferenceSearch
       return [.. calls
          .OrderBy(call => call.Location.SourceTree?.FilePath, StringComparer.Ordinal)
          .ThenBy(call => call.Location.SourceSpan.Start)];
+   }
+
+   /// <summary>
+   /// Returns the creations with a target-typed new, <c>D d = new(M)</c>, of the delegate whose constructor
+   /// <paramref name="symbol"/> is.
+   /// </summary>
+   /// <returns>
+   /// Each creation at its new keyword, with the document and the semantic model that hold it, or an empty list when the
+   /// symbol is no constructor of a delegate.
+   /// </returns>
+   /// <remarks>
+   /// SymbolFinder reports none of these creations, as they name neither the constructor nor the delegate type. A
+   /// file that several projects compile gives one creation for each project.
+   /// </remarks>
+   private static async Task<List<(Document Document, SemanticModel Model, Location Location)>> FindTargetTypedDelegateCreationsAsync(
+      ISymbol symbol, Solution solution, CancellationToken cancellationToken)
+   {
+      if (symbol is not IMethodSymbol { MethodKind: MethodKind.Constructor, ContainingType: { TypeKind: TypeKind.Delegate } createdDelegate })
+         return [];
+
+      var scope = GetSearchScope(solution, [createdDelegate], cancellationToken);
+      var creations = new List<(Document Document, SemanticModel Model, Location Location)>();
+      foreach (var project in solution.Projects.Where(project => project.SupportsCompilation && (scope is null || scope.Contains(project.Id))))
+      {
+         IEnumerable<Document> documents = [.. project.Documents, .. await project.GetSourceGeneratedDocumentsAsync(cancellationToken)];
+         foreach (var document in documents)
+         {
+            if (await document.GetSyntaxRootAsync(cancellationToken) is not { } root)
+               continue;
+
+            var candidates = root.DescendantNodes().OfType<ImplicitObjectCreationExpressionSyntax>().ToList();
+            if (candidates.Count == 0 || await document.GetSemanticModelAsync(cancellationToken) is not { } model)
+               continue;
+
+            foreach (var creation in candidates)
+            {
+               if (model.GetOperation(creation, cancellationToken) is IDelegateCreationOperation { Type: { } created }
+                  && IsSameSymbol(created, createdDelegate))
+                  creations.Add((document, model, creation.NewKeyword.GetLocation()));
+            }
+         }
+      }
+
+      return creations;
    }
 
    private static async Task<Document?> FindDocumentAsync(Project project, SyntaxTree tree, CancellationToken cancellationToken)
@@ -1950,8 +2001,8 @@ internal static class ReferenceSearch
    /// constructor, and only as a creation written with new, <c>new D(M)</c>. SymbolFinder cascades from a delegate's
    /// constructor, Invoke, BeginInvoke and EndInvoke to the delegate type, and reports those creations with the code
    /// that only names the type, see FindCallers_SourceDelegateInvoke_ListsOnlyTheInvocations,
-   /// FindCallers_DelegateConstructor_ListsTheCreationsThatNameTheTypeLikeAClassConstructor,
-   /// AnalyzeMethod_DelegateConstructor_ListsTheCreationsThatNameTheTypeLikeAClassConstructor and
+   /// FindCallers_DelegateConstructor_ListsEachCreationWrittenWithNewLikeAClassConstructor,
+   /// AnalyzeMethod_DelegateConstructor_ListsEachCreationWrittenWithNewLikeAClassConstructor and
    /// AnalyzeMethod_DelegateAsyncInvoke_ListsNoCodeThatNamesTheType.
    /// </remarks>
    internal static async Task<bool> CountsAsCallAsync(
