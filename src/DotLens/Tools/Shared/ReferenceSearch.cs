@@ -192,10 +192,10 @@ internal static class ReferenceSearch
    }
 
    /// <summary>
-   /// Finds the members in source, other than the one a call binds to, whose find-callers search lists the call: the
-   /// members that the bound member overrides or implements, its overrides and implementations, the members that share
-   /// one of those with it, and for an inserted Dispose or DisposeAsync call, the re-implementations of the interface
-   /// member.
+   /// Finds the members, other than the one a call binds to, whose find-callers search lists the call: the members in
+   /// source that the bound member overrides or implements, its overrides and implementations, the members in source
+   /// or metadata that share one of those with it, and for an inserted Dispose or DisposeAsync call, the
+   /// re-implementations of the interface member.
    /// </summary>
    /// <remarks>
    /// A member counts when <see cref="CallRules"/> for it counts the call, as find-callers decides. One finder keeps the
@@ -264,8 +264,9 @@ internal static class ReferenceSearch
       }
 
       /// <summary>
-      /// Returns the members in source that share an override or implementation with <paramref name="member"/>, see
+      /// Returns the members that share an override or implementation with <paramref name="member"/>, see
       /// <see cref="FindSharedMembersAsync"/>, whose find-callers search lists the call at <paramref name="location"/>.
+      /// A member from metadata counts too, as find-callers on it lists the calls of the members it shares one with.
       /// </summary>
       /// <param name="member">The member that the call binds to.</param>
       /// <param name="location">Where find-callers reports the call.</param>
@@ -282,7 +283,7 @@ internal static class ReferenceSearch
             _shared[called] = shared = await FindSharedMembersAsync(called, await GetHierarchyAsync(called, cancellationToken), _baseMembers, solution, cancellationToken);
 
          var listed = new List<ISymbol>();
-         foreach (var candidate in shared.Where(IsInSource))
+         foreach (var candidate in shared)
          {
             if (await ListsCallUnderAsync(candidate, member, location, cancellationToken))
                listed.Add(candidate);

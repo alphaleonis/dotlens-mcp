@@ -5334,6 +5334,64 @@ public static class U
    }
 
    /// <summary>
+   /// Pool.Dispose overrides PoolBase.Dispose and implements IDisposable.Dispose, so a call of PoolBase.Dispose can run an
+   /// implementation of IDisposable.Dispose.
+   /// </summary>
+   [Fact]
+   public async Task FindCallersAndOutgoingCalls_OverrideImplementsTheInterface_InterfaceMemberListsTheCallOfTheBaseVirtual()
+   {
+      var code = """
+using System;
+public class PoolBase { public virtual void Dispose() { } }
+public sealed class Pool : PoolBase, IDisposable { public override void Dispose() { } }
+public static class U
+{
+    public static void Release(PoolBase poolBase) => poolBase.Dispose();
+}
+""";
+      using var workspace = new AdhocWorkspace();
+      var (solution, projectId) = AddProject(workspace.CurrentSolution, "Pools", "Pools", [], [("Pools.cs", code)]);
+      await AssertNoErrorsAsync(solution);
+      var document = (solution.GetProject(projectId) ?? throw new InvalidOperationException("The solution holds the project")).Documents.Single();
+      var compilation = await (solution.GetProject(projectId) ?? throw new InvalidOperationException("The solution holds the project")).GetCompilationAsync(CT)
+         ?? throw new InvalidOperationException("The project compiles");
+      var interfaceDispose = Assert.Single(compilation.GetSpecialType(SpecialType.System_IDisposable).GetMembers("Dispose"));
+      var view = FakeWorkspace(solution, document);
+      var releaseLookup = new LookupByName { Name = "U.Release" };
+      var release = (await new SymbolLookupService(view).FindSingleAsync<IMethodSymbol>(releaseLookup, LookupFilters.CallableMethod, CT)).Symbol;
+
+      var callerSites = (await ReferenceSearch.FindCallersAsync(interfaceDispose, solution, CT))
+         .SelectMany(caller => caller.Sites.Select(site => (caller.CallingSymbol?.Name, Line(site.Location), Column(site.Location), site.Through is { } through ? Name(through) : null)));
+      var callers = await new FindCallersTool(view, new SymbolLookupService(view))
+         .FindCallersAsync(new LookupByName { Name = "System.IDisposable.Dispose" }, cancellationToken: CT);
+      var calls = await OutgoingCalls.FindAsync(release, solution, CT);
+      var callees = await new GetOutgoingCallsTool(view, new SymbolLookupService(view)).GetOutgoingCallsAsync(releaseLookup, cancellationToken: CT);
+
+      Assert.Equivalent(new (string?, int, int, string?)[] { ("Release", 6, 63, "PoolBase.Dispose") }, callerSites, strict: true);
+      Assert.Equal(
+         ["Release@6:63 through PoolBase.Dispose"],
+         (callers.Data.Callers ?? throw new InvalidOperationException("Compact verbosity lists callers"))
+            .Select(caller => $"{caller.CallingSymbol?.Name}@{caller.Location.Line}:{caller.Location.Column}{(caller.Through is { } through ? $" through {through.ContainingType}.{through.Name}" : "")}"));
+      Assert.Equal(1, callers.Data.TotalCallers);
+      Assert.Equal(
+         [
+            ("PoolBase.Dispose", 6, 63, OutgoingCallKind.Explicit, null),
+            ("Pool.Dispose", 6, 63, OutgoingCallKind.Explicit, "PoolBase.Dispose"),
+            ("System.IDisposable.Dispose", 6, 63, OutgoingCallKind.Explicit, "PoolBase.Dispose"),
+         ],
+         calls.Select(call => (Name(call.Callee), Line(call.Location), Column(call.Location), call.Kind, call.Through is { } through ? Name(through) : null)));
+      Assert.Equal(
+         [
+            ("PoolBase.Dispose", Kinds(OutgoingCallKind.Explicit), null),
+            ("Pool.Dispose", Kinds(OutgoingCallKind.Explicit), "PoolBase.Dispose"),
+            ("System.IDisposable.Dispose", Kinds(OutgoingCallKind.Explicit), "PoolBase.Dispose"),
+         ],
+         CalleesWithThrough(callees));
+      Assert.Equal(3, callees.Data.OutgoingCallCount);
+      await AssertEachCallListedByFindCallersAsync(solution, release, calls);
+   }
+
+   /// <summary>
    /// Leaf's members override Root's and implement the interfaces, so find_callers on each of Root's members and accessors
    /// lists the uses through the interface members, and on IClose.Close the call through Root.Close. The call through
    /// base in Leaf.Close runs only Root.Close, so IClose.Close does not list it.
