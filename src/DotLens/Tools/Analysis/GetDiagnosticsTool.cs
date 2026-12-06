@@ -164,7 +164,10 @@ public class GetDiagnosticsTool
       HashSet<ProjectId> projectsRead,
       CancellationToken cancellationToken)
    {
-      var projects = solution.Projects.Where(p => string.Equals(p.FilePath, projectPath, PathUtils.PathComparison)).ToList();
+      var fullPath = GetFullProjectPath(solution, projectPath);
+      var projects = fullPath is null
+         ? []
+         : solution.Projects.Where(p => string.Equals(p.FilePath, fullPath, PathUtils.PathComparison)).ToList();
       if (projects.Count == 0)
       {
          throw new ToolException(
@@ -178,6 +181,28 @@ public class GetDiagnosticsTool
          await AddProjectDiagnosticsAsync(project, includeAnalyzers, diagnostics, projectsRead, cancellationToken);
 
       return diagnostics;
+   }
+
+   /// <returns>
+   /// The full path of the project file, resolved against the solution's directory when relative, or null when the path
+   /// can name no file or is relative and the solution has no file.
+   /// </returns>
+   /// <remarks>
+   /// A solution can include a project outside its directory, so the path may leave that directory. The path is only
+   /// compared with the solution's project files and never opened.
+   /// </remarks>
+   private static string? GetFullProjectPath(Solution solution, string projectPath)
+   {
+      // Path.GetFullPath throws on a null character.
+      if (projectPath.Contains('\0'))
+         return null;
+
+      if (Path.IsPathFullyQualified(projectPath))
+         return Path.GetFullPath(projectPath);
+
+      return Path.GetDirectoryName(solution.FilePath) is { } solutionDirectory
+         ? Path.GetFullPath(Path.Combine(solutionDirectory, projectPath))
+         : null;
    }
 
    private static async Task<List<ReportedDiagnostic>> CollectSolutionDiagnosticsAsync(

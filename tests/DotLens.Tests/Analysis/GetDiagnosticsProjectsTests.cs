@@ -10,7 +10,8 @@ namespace DotLens.Analysis.Tests;
 
 /// <summary>
 /// Covers how get_diagnostics merges a diagnostic without a source location and names its projects, on in-memory
-/// solutions where Lib(net10.0) and Lib(net11.0) share a project file, as the target frameworks of one project do.
+/// solutions where Lib(net10.0) and Lib(net11.0) share a project file, as the target frameworks of one project do. Also
+/// covers which project a relative or absolute <c>projectPath</c> selects.
 /// </summary>
 /// <remarks>
 /// A console application without a Main method reports CS5001, which has no source location.
@@ -20,6 +21,12 @@ public class GetDiagnosticsProjectsTests
    private static readonly string LibPath = Path.Combine(Path.GetTempPath(), "Lib", "Lib.csproj");
    private static readonly string AppPath = Path.Combine(Path.GetTempPath(), "App", "App.csproj");
    private static readonly string ToolPath = Path.Combine(Path.GetTempPath(), "Tool", "Tool.csproj");
+
+   private static readonly string RepoDirectory = Path.Combine(Path.GetTempPath(), "PathRoot", "Repo");
+   private static readonly string RepoLibPath = Path.Combine(RepoDirectory, "src", "Lib", "Lib.csproj");
+   private static readonly string RepoLibSourcePath = Path.Combine(RepoDirectory, "src", "Lib", "Lib.cs");
+   private static readonly string SharedPath = Path.Combine(Path.GetTempPath(), "PathRoot", "Shared", "Shared.csproj");
+   private static readonly string SharedSourcePath = Path.Combine(Path.GetTempPath(), "PathRoot", "Shared", "Shared.cs");
 
    private static CancellationToken CT => TestContext.Current.CancellationToken;
 
@@ -142,6 +149,92 @@ public class GetDiagnosticsProjectsTests
          expected,
          result.Data.Diagnostics.Select(d => (d.Id, Path.GetFileName(d.Location.FilePath))).OrderBy(d => d.Item2, StringComparer.Ordinal));
       Assert.Equal(expected.Length, result.Data.ErrorCount);
+   }
+
+   [Theory]
+   [InlineData("src/Lib/Lib.csproj")]
+   [InlineData("./src/Lib/Lib.csproj")]
+   [InlineData("src/App/../Lib/Lib.csproj")]
+   [InlineData("../Repo/src/Lib/Lib.csproj")]
+   public async Task GetDiagnostics_RelativeProjectPath_ReadsTheProjectUnderTheSolutionDirectory(string projectPath)
+   {
+      var result = await new GetDiagnosticsTool(CreateWorkspaceWithSolutionFile()).GetDiagnosticsAsync(
+         projectPath: projectPath, cancellationToken: CT);
+
+      Assert.Equal([("CS0103", PathUtils.NormalizePath(RepoLibSourcePath))], ErrorLocations(result.Data));
+      Assert.Equal(1, result.Data.ErrorCount);
+   }
+
+   [Fact]
+   public async Task GetDiagnostics_AbsoluteProjectPath_ReadsTheProject()
+   {
+      var result = await new GetDiagnosticsTool(CreateWorkspaceWithSolutionFile()).GetDiagnosticsAsync(
+         projectPath: RepoLibPath, cancellationToken: CT);
+
+      Assert.Equal([("CS0103", PathUtils.NormalizePath(RepoLibSourcePath))], ErrorLocations(result.Data));
+      Assert.Equal(1, result.Data.ErrorCount);
+   }
+
+   public static TheoryData<string> OutsideProjectPaths => new() { "../Shared/Shared.csproj", SharedPath };
+
+   /// <summary>
+   /// Shared's project file lies beside the solution directory, as a project that a solution includes by <c>..</c> does.
+   /// </summary>
+   [Theory]
+   [MemberData(nameof(OutsideProjectPaths))]
+   public async Task GetDiagnostics_ProjectOutsideSolutionDirectory_ReadsTheProject(string projectPath)
+   {
+      var result = await new GetDiagnosticsTool(CreateWorkspaceWithSolutionFile()).GetDiagnosticsAsync(
+         projectPath: projectPath, cancellationToken: CT);
+
+      Assert.Equal([("CS0103", PathUtils.NormalizePath(SharedSourcePath))], ErrorLocations(result.Data));
+      Assert.Equal(1, result.Data.ErrorCount);
+   }
+
+   /// <summary>
+   /// Lib/Lib.csproj names Lib's project file only relative to src, not to the solution directory.
+   /// </summary>
+   [Theory]
+   [InlineData("Lib/Lib.csproj")]
+   [InlineData("src/Missing/Missing.csproj")]
+   [InlineData("src/Lib/Lib\0.csproj")]
+   public async Task GetDiagnostics_RelativeProjectPathNamingNoProject_ReportsProjectNotFound(string projectPath)
+   {
+      var tool = new GetDiagnosticsTool(CreateWorkspaceWithSolutionFile());
+
+      var ex = await Assert.ThrowsAsync<ToolException>(() => tool.GetDiagnosticsAsync(projectPath: projectPath, cancellationToken: CT));
+
+      Assert.Equal(ErrorCodes.ProjectNotFound, ex.Code);
+      Assert.Equal($"Project not found: {projectPath}", ex.Message);
+   }
+
+   private static List<(string Id, string FilePath)> ErrorLocations(GetDiagnosticsResponse response) =>
+      response.Diagnostics
+         .Where(d => d.Severity == DiagnosticSeverityDto.Error)
+         .Select(d => (d.Id, d.Location.FilePath))
+         .ToList();
+
+   /// <returns>
+   /// A workspace whose solution file lies in Repo, with the projects Lib and App under Repo/src and Shared beside Repo.
+   /// Each project reports CS0103 in its one source file.
+   /// </returns>
+   private static IReadOnlyWorkspace CreateWorkspaceWithSolutionFile()
+   {
+      var solution = new AdhocWorkspace().AddSolution(
+         SolutionInfo.Create(SolutionId.CreateNewId(), VersionStamp.Create(), filePath: Path.Combine(RepoDirectory, "Repo.slnx")));
+      solution = AddProjectWithError(solution, "Lib", RepoLibPath, RepoLibSourcePath);
+      solution = AddProjectWithError(solution, "App", Path.Combine(RepoDirectory, "src", "App", "App.csproj"),
+         Path.Combine(RepoDirectory, "src", "App", "App.cs"));
+      solution = AddProjectWithError(solution, "Shared", SharedPath, SharedSourcePath);
+      return CreateFakeWorkspace(solution);
+   }
+
+   private static Solution AddProjectWithError(Solution solution, string name, string projectPath, string sourcePath)
+   {
+      solution = AddProject(solution, name, projectPath, console: false);
+      var projectId = solution.Projects.Single(p => p.Name == name).Id;
+      return solution.AddDocument(
+         DocumentId.CreateNewId(projectId), Path.GetFileName(sourcePath), SourceText.From("class C { int M() => x; }"), filePath: sourcePath);
    }
 
    /// <returns>The error count and the entries, ordered by the projects each names.</returns>
