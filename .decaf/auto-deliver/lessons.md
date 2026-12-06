@@ -292,3 +292,7 @@
 - Check a brief's claims about which tool uses which search before dispatch: analyze_method's incoming callers follow find_references, and find_unused_code skips every override, so "a test through each tool" can be vacuous for some tools. Ask the implementer to name which tools the shared helper actually reaches.
 - An acceptance diff against `main` fails by construction for a file the branch added; write such checks against the group base tag.
 - Applying the permissive rule at filing time worked: the review's one over-report was skipped, and only a missing-callee gap was filed (dotlens-5fo8).
+
+## 2026-12-06 — dotlens-5fo8
+- Before recommending that a behavior change stay, check it against the plan's spec, not only the CHANGELOG sentence nearest to it: 74347ca matched the Rule 1 sentence but broke the plan's source-only outgoing rule, and was reverted one run later.
+- The review coordinator handed back before its reviewer finished a second time; the "wait for your reviewer" resume works, so brief it up front.
