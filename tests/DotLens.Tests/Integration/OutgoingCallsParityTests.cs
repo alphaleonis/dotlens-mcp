@@ -5374,21 +5374,20 @@ public static class U
          (callers.Data.Callers ?? throw new InvalidOperationException("Compact verbosity lists callers"))
             .Select(caller => $"{caller.CallingSymbol?.Name}@{caller.Location.Line}:{caller.Location.Column}{(caller.Through is { } through ? $" through {through.ContainingType}.{through.Name}" : "")}"));
       Assert.Equal(1, callers.Data.TotalCallers);
+      // Beyond the bound member, get_outgoing_calls lists only members declared in the solution.
       Assert.Equal(
          [
             ("PoolBase.Dispose", 6, 63, OutgoingCallKind.Explicit, null),
             ("Pool.Dispose", 6, 63, OutgoingCallKind.Explicit, "PoolBase.Dispose"),
-            ("System.IDisposable.Dispose", 6, 63, OutgoingCallKind.Explicit, "PoolBase.Dispose"),
          ],
          calls.Select(call => (Name(call.Callee), Line(call.Location), Column(call.Location), call.Kind, call.Through is { } through ? Name(through) : null)));
       Assert.Equal(
          [
             ("PoolBase.Dispose", Kinds(OutgoingCallKind.Explicit), null),
             ("Pool.Dispose", Kinds(OutgoingCallKind.Explicit), "PoolBase.Dispose"),
-            ("System.IDisposable.Dispose", Kinds(OutgoingCallKind.Explicit), "PoolBase.Dispose"),
          ],
          CalleesWithThrough(callees));
-      Assert.Equal(3, callees.Data.OutgoingCallCount);
+      Assert.Equal(2, callees.Data.OutgoingCallCount);
       await AssertEachCallListedByFindCallersAsync(solution, release, calls);
    }
 
