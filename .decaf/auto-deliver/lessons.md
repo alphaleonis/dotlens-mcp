@@ -305,3 +305,7 @@
 ## 2026-12-06 — dotlens-50fn
 - A spec that states a rule ("whenever rename_symbol would refuse before running") and then lists cases: build to the rule, not the list. The implementer found a fourth case (a symbol from metadata) that the list missed.
 - Verify a review coordinator's "tree unchanged" claim against your own pre-review `git stash create` snapshot; this round a coordinator reported a forged-looking reviewer notice, and the snapshot diff settled that nothing had changed.
+
+## 2026-12-06 — group dotlens-nlxu + dotlens-ic89
+- A shared test file split cleanly between two items when the implementer kept hunks apart and wrote per-item patches; `git reset && git apply --cached <first>.patch` then committing the rest reproduced the staged tree exactly.
+- A rename-only test task should be specified by "every name that describes the removed rule", not a line list: the list had 18, the true set was 24.
