@@ -283,3 +283,6 @@
 ## 2026-12-06 — dotlens-5jbi
 - A small single-file bug with a precise spec went red→green→approved in one pass; the spec naming the exact formula and the case list (relative, `./`, `..`, outside, unknown) left the implementer nothing to decide.
 - A backgrounded `&` inside a Bash call gives no completion signal; use the harness's background mode, or wait on the PID with `tail --pid` and a deadline.
+
+## 2026-12-06 — follow-up triage after the second dotlens-bomn run
+- Apply the permissive rule (rare over-reports accepted, missing callers fixed) when filing follow-ups, not afterwards: this run filed 5 drafts for 4 items delivered, and triage then scrapped 2 (a rare over-report and a pre-existing column quirk), merged 2 that were one gap, and narrowed 1 to a test's wording. A deferred review finding that is an over-report gets filed only when it is common or misleading.
