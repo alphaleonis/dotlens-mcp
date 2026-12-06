@@ -5,8 +5,8 @@
   "current_phase": null,
   "step": "STOP",
   "review_spec": "bugs",
-  "note": "Second run on bomn: four refined items. Group 1 (find_callers area): dotlens-jbwx, dotlens-j1dn, dotlens-tdph, one implementer, commit per item, one review; reflection in phases/dotlens-jbwx. Then dotlens-5jbi (get_diagnostics) alone. Group 1 closed (3504ee0, f0838db, 0bdda89; just check 3224/2 skipped). Now dotlens-5jbi alone. dotlens-5jbi closed (6c024b4; just check 3234/2 skipped). Plan complete; open questions filed as dotlens-is1s.",
+  "note": "Third run on bomn: three refined leaf items (no breakdown), one find_callers-area group: dotlens-y1pv (test summary wording), dotlens-07u9 (Rule 1 reverse-direction test), dotlens-ld65 (Rule 2 overrides of a virtual re-implementation + CHANGELOG). One implementer in that order, a commit per item, one bugs review, full suite once in VERIFY; reflection in phases/dotlens-y1pv. Group closed: 471feda, 74347ca, b9c301d; just check 3239/2 skipped. Follow-up draft dotlens-5fo8. Plan complete.",
   "exit": "complete",
-  "started_at": "2026-11-25T09:09:27Z",
-  "updated_at": "2026-12-06T00:09:05Z"
+  "started_at": "2026-12-06T15:30:17Z",
+  "updated_at": "2026-12-06T16:05:10Z"
 }

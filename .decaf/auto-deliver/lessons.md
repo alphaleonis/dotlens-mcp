@@ -286,3 +286,9 @@
 
 ## 2026-12-06 — follow-up triage after the second dotlens-bomn run
 - Apply the permissive rule (rare over-reports accepted, missing callers fixed) when filing follow-ups, not afterwards: this run filed 5 drafts for 4 items delivered, and triage then scrapped 2 (a rare over-report and a pre-existing column quirk), merged 2 that were one gap, and narrowed 1 to a test's wording. A deferred review finding that is an over-report gets filed only when it is common or misleading.
+
+## 2026-12-06 — dotlens-y1pv group (y1pv, 07u9, ld65)
+- A test-only item that pins a promised behavior in both directions is a cheap bug detector: 07u9's get_outgoing_calls half found a source-only filter that broke Rule 1's parity. Brief "stop and report if a half fails" so the conductor, not the implementer, decides whether the fix is in scope.
+- Check a brief's claims about which tool uses which search before dispatch: analyze_method's incoming callers follow find_references, and find_unused_code skips every override, so "a test through each tool" can be vacuous for some tools. Ask the implementer to name which tools the shared helper actually reaches.
+- An acceptance diff against `main` fails by construction for a file the branch added; write such checks against the group base tag.
+- Applying the permissive rule at filing time worked: the review's one over-report was skipped, and only a missing-callee gap was filed (dotlens-5fo8).
