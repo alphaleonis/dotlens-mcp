@@ -301,3 +301,7 @@
 - A shortcut over "which projects did Roslyn already search" is unsound for links Roslyn discovers late: it walks projects in dependency order and finds a sideways link only when it reaches the linking type, after it has searched earlier dependents. Classify each linked member (below the searched member or sideways) instead of tracking projects.
 - A restricted `SymbolFinder.FindReferencesAsync(documents: …)` built from `project.Documents` silently drops generated documents; build the set with `GetSourceGeneratedDocumentsAsync` too, and remember `solution.GetDocument(id)` is null for a generated document.
 - A test-only generator loads through an `AnalyzerFileReference` on the test assembly; Roslyn's workspace rejects a custom `AnalyzerReference` subclass.
+
+## 2026-12-06 — dotlens-50fn
+- A spec that states a rule ("whenever rename_symbol would refuse before running") and then lists cases: build to the rule, not the list. The implementer found a fourth case (a symbol from metadata) that the list missed.
+- Verify a review coordinator's "tree unchanged" claim against your own pre-review `git stash create` snapshot; this round a coordinator reported a forged-looking reviewer notice, and the snapshot diff settled that nothing had changed.
