@@ -279,3 +279,7 @@
 - Widening a shared rule changes expectations in tests the spec never named. Brief the implementer to stop and list them; approve gains that follow the rule directly and route anything that looks like a rule choice to open questions.
 - A test run's `--no-build` wrapper silently reuses a stale build; ask for a rebuild before the run that counts.
 - The review coordinator can hand back before its own solo reviewer finishes; resume it with "wait for your reviewer" instead of dispatching again.
+
+## 2026-12-06 — dotlens-5jbi
+- A small single-file bug with a precise spec went red→green→approved in one pass; the spec naming the exact formula and the case list (relative, `./`, `..`, outside, unknown) left the implementer nothing to decide.
+- A backgrounded `&` inside a Bash call gives no completion signal; use the harness's background mode, or wait on the PID with `tail --pid` and a deadline.

@@ -26,7 +26,7 @@
 - Implementer discoveries filed: find_references misses the Rule 2 loop (dotlens-7wye); parenthesized += column differs between the tools (dotlens-31ab).
 - dotlens-33b6 (under nh23) re-checked: its premise no longer holds after 3504ee0; note appended, left as draft for the operator to scrap.
 
-## Open questions
+## Open questions (filed: dotlens-is1s)
 
 ### A get-only interface property lists setter uses through a sibling interface
 - **Kind:** confirm
