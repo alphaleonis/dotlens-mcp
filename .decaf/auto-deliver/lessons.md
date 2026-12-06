@@ -296,3 +296,8 @@
 ## 2026-12-06 — dotlens-5fo8
 - Before recommending that a behavior change stay, check it against the plan's spec, not only the CHANGELOG sentence nearest to it: 74347ca matched the Rule 1 sentence but broke the plan's source-only outgoing rule, and was reverted one run later.
 - The review coordinator handed back before its reviewer finished a second time; the "wait for your reviewer" resume works, so brief it up front.
+
+## 2026-12-06 — dotlens-jr7f
+- A shortcut over "which projects did Roslyn already search" is unsound for links Roslyn discovers late: it walks projects in dependency order and finds a sideways link only when it reaches the linking type, after it has searched earlier dependents. Classify each linked member (below the searched member or sideways) instead of tracking projects.
+- A restricted `SymbolFinder.FindReferencesAsync(documents: …)` built from `project.Documents` silently drops generated documents; build the set with `GetSourceGeneratedDocumentsAsync` too, and remember `solution.GetDocument(id)` is null for a generated document.
+- A test-only generator loads through an `AnalyzerFileReference` on the test assembly; Roslyn's workspace rejects a custom `AnalyzerReference` subclass.
