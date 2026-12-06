@@ -71,6 +71,7 @@ public class FindCallersTool
       A call that the compiler inserts, such as a foreach, using, await, pattern or collection expression, is listed like a
       written call to the member it binds to. A Dispose or DisposeAsync that it calls on a class through an interface is
       also listed under each re-implementation of that interface member in a derived class, through the interface member.
+      Lists the sites without `through` first, then those with one, each group sorted by file path and then by position.
       """)]
    public async Task<ToolResult<FindCallersResponse>> FindCallersAsync(
       [Description("Method, property or event to find callers for.")] SymbolLookup target,
@@ -93,47 +94,38 @@ public class FindCallersTool
       var callers = await ReferenceSearch.FindCallersAsync(symbol, solution, cancellationToken);
       var totalCallers = callers.Sum(caller => caller.Sites.Count);
 
-      // Build caller list (respecting maxResults and verbosity)
       var callerList = new List<CallerInfo>();
       if (verbosity != ToolResultVerbosity.Summary)
       {
-         foreach (var caller in callers)
+         foreach (var (callingSymbol, location, through) in OrderSites(callers))
          {
-            var callingSymbol = caller.CallingSymbol;
-
-            foreach (var (location, through) in caller.Sites)
-            {
-               if (callerList.Count >= maxResults)
-                  break;
-
-               if (location.SourceTree == null)
-                  continue;
-
-               var callerDocument = solution.GetDocument(location.SourceTree);
-               if (callerDocument?.FilePath == null)
-                  continue;
-
-               var lineSpan = location.GetLineSpan();
-               var text = location.SourceTree.GetText(cancellationToken);
-               var lineText = text.Lines[lineSpan.StartLinePosition.Line].ToString().Trim();
-
-               callerList.Add(new CallerInfo
-               {
-                  CallingSymbol = callingSymbol is null ? null : await CreateSymbolResponseAsync(callingSymbol, solution, verbosity, cancellationToken),
-                  Through = through is null ? null : await CreateSymbolResponseAsync(through, solution, verbosity, cancellationToken),
-                  Location = new CallerLocationInfo
-                  {
-                     FilePath = _workspace.FormatPath(callerDocument.FilePath),
-                     Line = lineSpan.StartLinePosition.Line + 1,
-                     Column = lineSpan.StartLinePosition.Character + 1,
-                     LineText = lineText,
-                     IsGenerated = callerDocument is SourceGeneratedDocument
-                  }
-               });
-            }
-
             if (callerList.Count >= maxResults)
                break;
+
+            if (location.SourceTree == null)
+               continue;
+
+            var callerDocument = solution.GetDocument(location.SourceTree);
+            if (callerDocument?.FilePath == null)
+               continue;
+
+            var lineSpan = location.GetLineSpan();
+            var text = location.SourceTree.GetText(cancellationToken);
+            var lineText = text.Lines[lineSpan.StartLinePosition.Line].ToString().Trim();
+
+            callerList.Add(new CallerInfo
+            {
+               CallingSymbol = callingSymbol is null ? null : await CreateSymbolResponseAsync(callingSymbol, solution, verbosity, cancellationToken),
+               Through = through is null ? null : await CreateSymbolResponseAsync(through, solution, verbosity, cancellationToken),
+               Location = new CallerLocationInfo
+               {
+                  FilePath = _workspace.FormatPath(callerDocument.FilePath),
+                  Line = lineSpan.StartLinePosition.Line + 1,
+                  Column = lineSpan.StartLinePosition.Character + 1,
+                  LineText = lineText,
+                  IsGenerated = callerDocument is SourceGeneratedDocument
+               }
+            });
          }
       }
 
@@ -159,6 +151,17 @@ public class FindCallersTool
          totalCount: totalCallers,
          returnedCount: callerList.Count);
    }
+
+   /// <summary>
+   /// Returns the sites of all callers, the direct sites first and then the sites with a through member. Each group is
+   /// sorted by file path and then by position in the file.
+   /// </summary>
+   private static IEnumerable<(ISymbol? CallingSymbol, Location Location, ISymbol? Through)> OrderSites(IEnumerable<SymbolCallers> callers) =>
+      callers
+         .SelectMany(caller => caller.Sites.Select(site => (caller.CallingSymbol, site.Location, site.Through)))
+         .OrderBy(site => site.Through is not null)
+         .ThenBy(site => site.Location.SourceTree?.FilePath, StringComparer.Ordinal)
+         .ThenBy(site => site.Location.SourceSpan.Start);
 
    private Task<SymbolResponse> CreateSymbolResponseAsync(
       ISymbol symbol, Solution solution, ToolResultVerbosity verbosity, CancellationToken cancellationToken)

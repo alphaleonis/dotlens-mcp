@@ -490,6 +490,51 @@ public class FindCallersToolTests : TestFixtureTestBase, IClassFixture<Reference
 
    #endregion
 
+   #region Site Order
+
+   private const string EarlyUsesFixture = "SiteOrderEarlyUses.cs";
+   private const string LateUsesFixture = "SiteOrderLateUses.cs";
+   private const string TargetFixture = "SiteOrderTarget.cs";
+
+   /// <summary>
+   /// SiteOrderTarget.Touch implements ISiteOrderTarget.Touch. SiteOrderEarlyUses.Mixed calls it through the interface
+   /// before it calls it directly.
+   /// </summary>
+   private static readonly (string, string, int, int, string?)[] TouchSitesInOrder =
+   [
+      ("SiteOrderEarlyUses.Mixed", EarlyUsesFixture, 8, 14, null),
+      ("SiteOrderLateUses.Direct", LateUsesFixture, 9, 14, null),
+      ("SiteOrderLateUses.Direct", LateUsesFixture, 10, 14, null),
+      ("SiteOrderTarget.TouchAgain", TargetFixture, 12, 32, null),
+      ("SiteOrderEarlyUses.Mixed", EarlyUsesFixture, 7, 34, "ISiteOrderTarget.Touch"),
+      ("SiteOrderEarlyUses.Indirect", EarlyUsesFixture, 11, 67, "ISiteOrderTarget.Touch"),
+      ("SiteOrderLateUses.Indirect", LateUsesFixture, 5, 67, "ISiteOrderTarget.Touch"),
+   ];
+
+   [Fact]
+   public async Task FindCallers_DirectAndIndirectSites_ListsTheDirectSitesFirstEachGroupInFileAndPositionOrder()
+   {
+      var callers = await FindReferenceSearchCallersAsync(new LookupByName { Name = "SiteOrderTarget.Touch" }, "Touch");
+
+      Assert.Equal(TouchSitesInOrder, callers);
+   }
+
+   [Fact]
+   public async Task FindCallers_MaxResultsBelowTheTotal_ReturnsTheFirstSitesOfTheOrder()
+   {
+      var tool = new FindCallersTool(_referenceSearch.Workspace, new SymbolLookupService(_referenceSearch.Workspace));
+
+      var result = await tool.FindCallersAsync(new LookupByName { Name = "SiteOrderTarget.Touch" }, maxResults: 5, cancellationToken: CT);
+
+      Assert.Equal(7, result.Data.TotalCallers);
+      Assert.Equal(
+         TouchSitesInOrder.Take(5).Select(site => (site.Item2, site.Item3, site.Item4)),
+         (result.Data.Callers ?? throw new InvalidOperationException("Compact verbosity lists callers"))
+            .Select(caller => (caller.Location.FilePath, caller.Location.Line, caller.Location.Column)));
+   }
+
+   #endregion
+
    #region Error Cases
 
    [Fact]
