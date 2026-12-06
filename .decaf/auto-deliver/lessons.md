@@ -309,3 +309,8 @@
 ## 2026-12-06 — group dotlens-nlxu + dotlens-ic89
 - A shared test file split cleanly between two items when the implementer kept hunks apart and wrote per-item patches; `git reset && git apply --cached <first>.patch` then committing the rest reproduced the staged tree exactly.
 - A rename-only test task should be specified by "every name that describes the removed rule", not a line list: the list had 18, the true set was 24.
+
+## 2026-12-06 — dotlens-n48n
+- A change to find_references needs RoslynReferenceParityTests in the implementer's filtered list, next to RoslynCallerParityTests: the two pin the same inserted-call sites, and only the full suite caught the second.
+- xUnit v3 `--filter-method` takes a wildcard only at the start or end; an acceptance filter like `*A*B*` matches nothing. Check that each acceptance filter selects at least one test.
+- Binding many synthesized calls: one compilation copy per project, not per declaration. When batching, write a synthesized member with its real accessibility, or a later declaration in the same batch cannot bind to it.
