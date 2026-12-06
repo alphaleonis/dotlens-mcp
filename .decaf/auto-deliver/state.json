@@ -2,11 +2,11 @@
   "plan": "dotlens-bomn",
   "tracker": "nibs",
   "integration_branch": "deliver/dotlens-bomn",
-  "current_phase": null,
-  "step": "SELECT",
+  "current_phase": "dotlens-jbwx",
+  "step": "EXECUTE",
   "review_spec": "bugs",
-  "note": "Plan dotlens-bomn complete: phases 9atc, nt9s, tqra, ruy9, lhi6, ha84 and bugs m1g6, dswb, jmmq, dvjb closed. Open questions filed as dotlens-741m (draft). Follow-ups: 8g07, hj96, ic89, 33b6 (drafts under nh23). Merge to main left to the operator.",
-  "exit": "complete",
+  "note": "Second run on bomn: four refined items. Group 1 (find_callers area): dotlens-jbwx, dotlens-j1dn, dotlens-tdph, one implementer, commit per item, one review; reflection in phases/dotlens-jbwx. Then dotlens-5jbi (get_diagnostics) alone.",
+  "exit": "",
   "started_at": "2026-11-25T09:09:27Z",
-  "updated_at": "2026-12-05T23:33:18Z"
+  "updated_at": "2026-12-06T00:09:05Z"
 }
