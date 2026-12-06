@@ -16,7 +16,7 @@
 - [run] `*ImplicitBaseConstructor*` 12/12 ✓; `*FindUnusedCode_ImplicitBaseConstructor*` 1/1 ✓.
 - [run] `just check`: first run failed RoslynReferenceParityTests (the 54:21 site above); after the fix build succeeded, 3275 tests, 3273 passed, 2 skipped ✓. Commit dddbc57.
 
-## Open questions
+## Open questions (filed: dotlens-xlx6)
 
 ### Calls of object's constructor stay unlisted
 - **Kind:** confirm

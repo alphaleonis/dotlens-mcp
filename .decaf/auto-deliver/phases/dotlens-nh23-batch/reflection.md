@@ -36,7 +36,7 @@ Paused by the operator after 3au2; the operator then asked to complete the in-pr
 - #1 (iter 1): 9ga7's sibling detection made find_callers on object.ToString ~10.7 s vs ~0.2 s. The local detection that replaced it lost siblings from metadata classes (iter 2 High); the final version keeps FindImplementedInterfaceMembersAsync for metadata members only. 0 mismatches against 54d6e45's detection over 646 targets; ~0.24 s.
 - Full suite on 907455e: 3352/3352. Follow-up from the last review: dotlens-00i5 (pre-existing, metadata subclass of a source type).
 
-## Open questions
+## Open questions (filed: dotlens-xlx6)
 
 ### ysxa's find_references change has no CHANGELOG entry
 - **Kind:** decision

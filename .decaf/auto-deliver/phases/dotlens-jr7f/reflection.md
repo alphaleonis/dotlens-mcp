@@ -19,7 +19,7 @@
 - [run] LinkedMemberAcrossProjectsTests: 15/15 (IA/IB, extern-alias, dependent-interfaces, chained E, OwnB layouts; generated uses) ✓ — find_references, analyze_change_impact and analyze_method list B's call; find_callers lists today's sites (see decision above); rename_symbol renames B's call and every project compiles.
 - [run] `just check`: build succeeded; 3254 tests, 3252 passed, 2 skipped ✓. Commit f477800.
 
-## Open questions
+## Open questions (filed: dotlens-xlx6)
 
 ### A pinned "stays out" test now expects the other project's uses
 - **Kind:** confirm
