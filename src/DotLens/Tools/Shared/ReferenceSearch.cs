@@ -66,12 +66,10 @@ internal static class ReferenceSearch
    /// Returns the references in source to <paramref name="symbol"/> and to the symbols that find-references cascades to.
    /// </summary>
    /// <remarks>
-   /// Each reference that <see cref="SymbolFinder"/> reports counts, except the Dispose calls of usings, see
-   /// <see cref="IsAtUsingAsync"/>, and the uses that a rename of the searched member does not change: those of members
-   /// that relate to it only by hiding, see <see cref="FindHidingOnlyMembersAsync"/>, and those of members that link to
-   /// it only through a member from metadata, see <see cref="FindLinkedThroughMetadataAsync"/>. A call that the compiler
-   /// inserts and that binds to one of the definitions left counts as a written call there, see
-   /// <see cref="FindInsertedReferencesAsync"/>, and a site that <see cref="SymbolFinder"/> reports is listed once.
+   /// The references are those of <see cref="FindRenameScopeAsync"/>, except the Dispose calls of usings, see
+   /// <see cref="IsAtUsingAsync"/>. A call that the compiler inserts and that binds to one of the definitions left
+   /// counts as a written call there, see <see cref="FindInsertedReferencesAsync"/>, and a site that
+   /// <see cref="SymbolFinder"/> reports is listed once.
    /// <para>
    /// For an event's add or remove accessor, the references are the uses of the event that run the accessor, see
    /// <see cref="RunsEventAccessor"/>, as <see cref="SymbolFinder"/> reports no use of the accessor itself.
@@ -86,17 +84,7 @@ internal static class ReferenceSearch
    {
       var eventAccessor = GetEventAccessor(symbol);
       var searchedMember = eventAccessor?.AssociatedSymbol ?? symbol;
-      var referencedSymbols = new List<ReferencedSymbol>();
-      foreach (var searched in WithExtensionBlockMember(searchedMember))
-         referencedSymbols.AddRange(await SymbolFinder.FindReferencesAsync(searched, solution, cancellationToken));
-
-      var cascaded = referencedSymbols.Select(referenced => referenced.Definition).ToList();
-      List<ISymbol> unrenamed =
-      [
-         .. await FindHidingOnlyMembersAsync(searchedMember, cascaded, solution, cancellationToken),
-         .. await FindLinkedThroughMetadataAsync(searchedMember, cascaded, solution, cancellationToken),
-      ];
-      referencedSymbols.RemoveAll(referenced => IsAmong(GetNamedMember(referenced.Definition), unrenamed));
+      var referencedSymbols = (await FindRenameScopeAsync(searchedMember, solution, cancellationToken)).All;
 
       var references = new List<SourceReference>();
       var indexers = new List<IPropertySymbol>();
@@ -140,6 +128,208 @@ internal static class ReferenceSearch
       }
 
       return DistinctReferences(references);
+   }
+
+   /// <summary>
+   /// What find-references finds for a member, less the definitions that a rename of the member does not change, see
+   /// <see cref="FindRenameScopeAsync"/>.
+   /// </summary>
+   /// <param name="All">Everything found, <paramref name="Linked"/> included.</param>
+   /// <param name="Linked">What only the searches of the linked members' projects found.</param>
+   private sealed record RenameScope(List<ReferencedSymbol> All, List<ReferencedSymbol> Linked);
+
+   /// <summary>
+   /// Returns what <see cref="SymbolFinder"/> finds for <paramref name="searchedMember"/>, with the uses of the members
+   /// it links to in the projects that its search skips, less the definitions that a rename of it does not change.
+   /// </summary>
+   /// <remarks>
+   /// A rename does not change the members that relate to the searched member only by hiding, see
+   /// <see cref="FindHidingOnlyMembersAsync"/>, or the members that link to it only through a member from metadata, see
+   /// <see cref="FindLinkedThroughMetadataAsync"/>.
+   /// <para>
+   /// <see cref="SymbolFinder"/> picks the projects to search from the searched member and the members it overrides or
+   /// implements. It walks them in dependency order and adds the members it links in each project before it searches
+   /// that project, see <see href="https://github.com/dotnet/roslyn/blob/51056aa6a1d0ca4efb249fddf463cbe2dc715ddc/src/Workspaces/Core/Portable/FindSymbols/FindReferences/FindReferencesSearchEngine.cs#L98-L157">FindReferencesSearchEngine</see>.
+   /// A member below <see cref="GetOwnBaseMembers"/> of the searched member, see <see cref="IsBelow"/>, is linked in its
+   /// own project before that project is searched, so each project that can refer to it is searched for it. Another
+   /// linked member can be missed: with <c>Both : IA, IB</c>, a search of IA.M links IB.M only in Both's project, so it
+   /// misses IB.M's uses in the projects that it skips or searches before Both's, such as IB's own. So each such member
+   /// in source left after the rename rules is searched in the projects that can refer to it, see
+   /// <see cref="GetSearchScope"/>, until those searches link no other such member.
+   /// </para>
+   /// </remarks>
+   private static async Task<RenameScope> FindRenameScopeAsync(ISymbol searchedMember, Solution solution, CancellationToken cancellationToken)
+   {
+      var forms = WithExtensionBlockMember(searchedMember);
+      var found = new List<ReferencedSymbol>();
+      foreach (var searched in forms)
+         found.AddRange(await SymbolFinder.FindReferencesAsync(searched, solution, cancellationToken));
+
+      var unrenamed = await FindUnrenamedAsync(searchedMember, found, solution, cancellationToken);
+      var linked = new List<ReferencedSymbol>();
+      List<ISymbol>? tops = null;
+      var below = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+      var searchedFor = new Dictionary<ISymbol, HashSet<ProjectId>>(SymbolEqualityComparer.Default);
+      while (true)
+      {
+         var pending = new List<(ISymbol Member, HashSet<ProjectId> Projects)>();
+         foreach (var definition in found.Concat(linked).Select(referenced => referenced.Definition))
+         {
+            var member = GetNamedMember(definition.OriginalDefinition);
+            if (member is not (IMethodSymbol or IPropertySymbol or IEventSymbol) || !IsInSource(member) || below.Contains(member))
+               continue;
+
+            tops ??= [.. forms.SelectMany(form => GetOwnBaseMembers(GetNamedMember(form.OriginalDefinition)))];
+            if (IsBelow(member, tops))
+            {
+               below.Add(member);
+               continue;
+            }
+
+            if (IsAmong(member, unrenamed) || GetSearchScope(solution, [member], cancellationToken) is not { } projects)
+               continue;
+
+            if (searchedFor.TryGetValue(member, out var searched))
+               projects.ExceptWith(searched);
+            else
+               searchedFor[member] = [];
+
+            if (projects.Count > 0 && !pending.Any(entry => SymbolEqualityComparer.Default.Equals(entry.Member, member)))
+               pending.Add((member, projects));
+         }
+
+         if (pending.Count == 0)
+            break;
+
+         foreach (var (member, projects) in pending)
+         {
+            searchedFor[member].UnionWith(projects);
+            var documents = ImmutableHashSet.CreateBuilder<Document>();
+            foreach (var project in projects.Select(solution.GetProject).OfType<Project>())
+               documents.UnionWith([.. project.Documents, .. await project.GetSourceGeneratedDocumentsAsync(cancellationToken)]);
+
+            linked.AddRange(await SymbolFinder.FindReferencesAsync(member, solution, documents.ToImmutable(), cancellationToken));
+         }
+
+         unrenamed = await FindUnrenamedAsync(searchedMember, [.. found, .. linked], solution, cancellationToken);
+      }
+
+      found.AddRange(linked);
+      found.RemoveAll(IsUnrenamed);
+      linked.RemoveAll(IsUnrenamed);
+      return new RenameScope(found, linked);
+
+      bool IsUnrenamed(ReferencedSymbol referenced) => IsAmong(GetNamedMember(referenced.Definition), unrenamed);
+   }
+
+   /// <summary>
+   /// Returns <paramref name="member"/>, the members that it overrides, transitively, and the interface members that each
+   /// of these implements through its own type.
+   /// </summary>
+   /// <remarks>
+   /// It reads only the member's own types, as <c>FindImplementedInterfaceMembersAsync</c> on a member of object
+   /// searches every class, see <see cref="BaseMemberCache"/>. It can leave out a member that <see cref="SymbolFinder"/> also starts from, which then only
+   /// costs <see cref="FindRenameScopeAsync"/> a search that finds nothing new.
+   /// </remarks>
+   private static List<ISymbol> GetOwnBaseMembers(ISymbol member)
+   {
+      var bases = new List<ISymbol>();
+      for (var current = member; current is not null; current = GetOverriddenMember(current)?.OriginalDefinition)
+      {
+         bases.Add(current);
+         bases.AddRange(GetExplicitImplementations(current).Select(implemented => implemented.OriginalDefinition));
+         if (current.ContainingType is not { } type)
+            continue;
+
+         foreach (var candidate in type.AllInterfaces.SelectMany(implemented => implemented.GetMembers(current.Name)))
+         {
+            if (SymbolEqualityComparer.Default.Equals(type.FindImplementationForInterfaceMember(candidate)?.OriginalDefinition, current))
+               bases.Add(candidate.OriginalDefinition);
+         }
+      }
+
+      return bases;
+
+      static IEnumerable<ISymbol> GetExplicitImplementations(ISymbol member) => member switch
+      {
+         IMethodSymbol method => method.ExplicitInterfaceImplementations,
+         IPropertySymbol property => property.ExplicitInterfaceImplementations,
+         IEventSymbol @event => @event.ExplicitInterfaceImplementations,
+         _ => [],
+      };
+   }
+
+   /// <summary>
+   /// Returns whether <paramref name="member"/> is one of <paramref name="tops"/>, or overrides or implements one of them
+   /// through its own type, transitively.
+   /// </summary>
+   /// <remarks>
+   /// It reads only the override chain and the interfaces of each type on it, so it needs no search of the solution. A
+   /// member that implements an interface member only through a derived type, as Base.M does for
+   /// <c>Derived : Base, IFoo</c>, is not below it.
+   /// </remarks>
+   private static bool IsBelow(ISymbol member, IReadOnlyList<ISymbol> tops)
+   {
+      for (var current = member; current is not null; current = GetOverriddenMember(current)?.OriginalDefinition)
+      {
+         if (IsAmong(current, tops) || tops.Any(top => ImplementsThroughOwnType(current, top)))
+            return true;
+      }
+
+      return false;
+
+      static bool ImplementsThroughOwnType(ISymbol member, ISymbol interfaceMember)
+      {
+         if (member.ContainingType is not { } type || interfaceMember.ContainingType is not { TypeKind: TypeKind.Interface } owner)
+            return false;
+
+         foreach (var implemented in type.AllInterfaces.Where(candidate => IsSameSymbol(candidate, owner)))
+         {
+            foreach (var candidate in implemented.GetMembers(interfaceMember.Name).Where(candidate => IsSameSymbol(candidate, interfaceMember)))
+            {
+               if (SymbolEqualityComparer.Default.Equals(type.FindImplementationForInterfaceMember(candidate)?.OriginalDefinition, member))
+                  return true;
+            }
+         }
+
+         return false;
+      }
+   }
+
+   private static async Task<List<ISymbol>> FindUnrenamedAsync(
+      ISymbol searchedMember, IReadOnlyList<ReferencedSymbol> found, Solution solution, CancellationToken cancellationToken)
+   {
+      var cascaded = found.Select(referenced => referenced.Definition).ToList();
+      return
+      [
+         .. await FindHidingOnlyMembersAsync(searchedMember, cascaded, solution, cancellationToken),
+         .. await FindLinkedThroughMetadataAsync(searchedMember, cascaded, solution, cancellationToken),
+      ];
+   }
+
+   /// <summary>
+   /// Returns the names in source that only the searches of the linked members' projects of
+   /// <see cref="FindRenameScopeAsync"/> find: the declarations of the members found and their written uses.
+   /// </summary>
+   /// <remarks>
+   /// A name can also be one that Roslyn's rename changes, as the declaration of a linked member. A symbol without
+   /// <see cref="HasHierarchyAsync"/> links to no member, and needs no search.
+   /// </remarks>
+   public static async Task<IReadOnlyList<Location>> FindLinkedRenameNamesAsync(ISymbol symbol, Solution solution, CancellationToken cancellationToken)
+   {
+      var names = new List<Location>();
+      if (!await HasHierarchyAsync(symbol, solution, cancellationToken))
+         return names;
+
+      foreach (var referenced in (await FindRenameScopeAsync(symbol, solution, cancellationToken)).Linked)
+      {
+         if (IsSameSymbol(GetNamedMember(referenced.Definition), referenced.Definition))
+            names.AddRange(referenced.Definition.Locations.Where(location => location.IsInSource));
+
+         names.AddRange(referenced.Locations.Where(location => !location.IsImplicit && location.Location.IsInSource).Select(location => location.Location));
+      }
+
+      return names;
    }
 
    /// <summary>
@@ -570,15 +760,11 @@ internal static class ReferenceSearch
    /// <remarks>
    /// Find-references cascades to a hiding member only through a virtual, abstract or override member, see
    /// <see cref="FindHierarchyMembersAsync"/>, which an interface member reaches through its implementations. So a
-   /// symbol that is none of these and implements no interface member has no names to keep, and needs no
-   /// find-references search.
+   /// symbol without <see cref="HasHierarchyAsync"/> has no names to keep, and needs no find-references search.
    /// </remarks>
    public static async Task<RenameNames> FindRenameNamesAsync(ISymbol symbol, Solution solution, CancellationToken cancellationToken)
    {
-      var member = GetNamedMember(symbol.OriginalDefinition);
-      if (!CanBeHidden(member)
-         || (member is { IsVirtual: false, IsAbstract: false, IsOverride: false, ContainingType.TypeKind: not TypeKind.Interface }
-            && !(await SymbolFinder.FindImplementedInterfaceMembersAsync(member, solution, cancellationToken: cancellationToken)).Any()))
+      if (!await HasHierarchyAsync(symbol, solution, cancellationToken))
          return new RenameNames([], []);
 
       var referencedSymbols = (await SymbolFinder.FindReferencesAsync(symbol, solution, cancellationToken)).ToList();
@@ -598,6 +784,18 @@ internal static class ReferenceSearch
       }
 
       return new RenameNames(kept, renamed);
+   }
+
+   /// <summary>
+   /// Returns whether <paramref name="symbol"/> is a method, property or event that is virtual, abstract, an override, an
+   /// interface member or an implementation of one, so that find-references can cascade from it to other members.
+   /// </summary>
+   private static async Task<bool> HasHierarchyAsync(ISymbol symbol, Solution solution, CancellationToken cancellationToken)
+   {
+      var member = GetNamedMember(symbol.OriginalDefinition);
+      return CanBeHidden(member)
+         && (member is not { IsVirtual: false, IsAbstract: false, IsOverride: false, ContainingType.TypeKind: not TypeKind.Interface }
+            || (await SymbolFinder.FindImplementedInterfaceMembersAsync(member, solution, cancellationToken: cancellationToken)).Any());
    }
 
    /// <summary>

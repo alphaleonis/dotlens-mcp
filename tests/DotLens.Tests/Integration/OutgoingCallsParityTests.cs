@@ -6021,8 +6021,8 @@ public static class U
    /// First and Second each declare their own IClear in their own file, and Third refers to both. List&lt;int&gt;.Clear
    /// implements both interfaces' Clear, through First's C and Second's C, so a search of First's IClear.Clear links to
    /// Second's, and on to Queue&lt;int&gt;.Clear, which implements only Second's, through D. find_callers lists only the
-   /// calls that can run the searched member, so q.Clear() is no caller of First's IClear.Clear. The uses in First.cs
-   /// and Second.cs stay out of the other project's search, as neither project sees the other's IClear.
+   /// calls that can run the searched member, so q.Clear() is no caller of First's IClear.Clear. find_references also
+   /// lists the other project's uses, as its search covers the projects of each linked member.
    /// </summary>
    [Theory]
    [InlineData("First", new[] { 6 })]
@@ -6070,7 +6070,9 @@ public static class ThirdUses
 
       var file = $"{project}.cs";
       (string?, int, int)[] own = [(file, 8, 11), (file, 9, 11), (file, 10, 11)];
-      Assert.Equivalent(own.Concat([("Third.cs", 6, 11), ("Third.cs", 7, 11)]), references, strict: true);
+      var otherFile = project == "First" ? "Second.cs" : "First.cs";
+      (string?, int, int)[] other = [(otherFile, 8, 11), (otherFile, 9, 11), (otherFile, 10, 11)];
+      Assert.Equivalent(own.Concat(other).Concat([("Third.cs", 6, 11), ("Third.cs", 7, 11)]), references, strict: true);
       Assert.Equivalent(own.Concat(callerLines.Select(line => ((string?)"Third.cs", line, 11))), callers, strict: true);
    }
 

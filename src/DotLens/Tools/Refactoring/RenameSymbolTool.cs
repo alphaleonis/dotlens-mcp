@@ -194,8 +194,9 @@ public class RenameSymbolTool
 
    /// <summary>
    /// Returns <paramref name="solution"/> with <paramref name="symbol"/> renamed by Roslyn's <see cref="Renamer"/>, with
-   /// the kept names of <see cref="ReferenceSearch.FindRenameNamesAsync"/> left alone, and with every copy of a file that
-   /// several projects compile holding the same text, see <see cref="MergeCopiesAsync"/>.
+   /// the kept names of <see cref="ReferenceSearch.FindRenameNamesAsync"/> left alone, with the names of the linked members
+   /// that it misses renamed, see <see cref="AddLinkedNamesAsync"/>, and with every copy of a file that several projects
+   /// compile holding the same text, see <see cref="MergeCopiesAsync"/>.
    /// </summary>
    /// <remarks>
    /// The kept names take a placeholder name while Roslyn renames, so its rename does not cascade to them, and take their
@@ -208,7 +209,10 @@ public class RenameSymbolTool
       var options = new SymbolRenameOptions();
       var kept = await FindKeptNamesAsync(solution, symbol, cancellationToken);
       if (kept.Count == 0)
-         return await MergeCopiesAsync(solution, await Renamer.RenameSymbolAsync(solution, symbol, options, newName, cancellationToken), symbol, cancellationToken);
+      {
+         var plain = await Renamer.RenameSymbolAsync(solution, symbol, options, newName, cancellationToken);
+         return await MergeCopiesAsync(solution, await AddLinkedNamesAsync(solution, plain, symbol, newName, cancellationToken), symbol, cancellationToken);
+      }
 
       var placeholder = $"{GetIdentifier(symbol)}_{Guid.NewGuid():N}";
       var marked = solution;
@@ -246,7 +250,50 @@ public class RenameSymbolTool
             result = result.WithDocumentText(documentId, restored);
       }
 
-      return await MergeCopiesAsync(solution, result, symbol, cancellationToken);
+      return await MergeCopiesAsync(solution, await AddLinkedNamesAsync(solution, result, symbol, newName, cancellationToken), symbol, cancellationToken);
+   }
+
+   /// <summary>
+   /// Returns <paramref name="renamed"/> with the names of <see cref="ReferenceSearch.FindLinkedRenameNamesAsync"/> that
+   /// it leaves alone also renamed.
+   /// </summary>
+   /// <remarks>
+   /// Roslyn's rename leaves them alone, so a project that uses a linked member would no longer compile, see
+   /// LinkedMemberAcrossProjectsTests. A name counts when it is an identifier with the symbol's name outside a
+   /// source-generated document, which Roslyn's rename does not edit either. Its edit joins the document's edits in
+   /// <paramref name="renamed"/> unless one of those already covers its token.
+   /// </remarks>
+   private static async Task<Solution> AddLinkedNamesAsync(Solution solution, Solution renamed, ISymbol symbol, string newName, CancellationToken cancellationToken)
+   {
+      var names = await ReferenceSearch.FindLinkedRenameNamesAsync(symbol, solution, cancellationToken);
+      var identifier = GetIdentifier(symbol);
+      var newText = Microsoft.CodeAnalysis.CSharp.SyntaxFacts.GetKeywordKind(newName) == SyntaxKind.None ? newName : $"@{newName}";
+      var result = renamed;
+      foreach (var file in names.GroupBy(name => solution.GetDocument(name.SourceTree)?.Id))
+      {
+         if (file.Key is not { } documentId
+            || solution.GetDocument(documentId) is not { } original
+            || await original.GetSyntaxRootAsync(cancellationToken) is not { } root)
+            continue;
+
+         var text = await original.GetTextAsync(cancellationToken);
+         var edits = WidenToTokens(text, root, await GetDocument(renamed, documentId).GetTextChangesAsync(original, cancellationToken));
+         var added = new List<TextChange>();
+         foreach (var name in file)
+         {
+            var token = root.FindToken(name.SourceSpan.Start, findInsideTrivia: true);
+            if (token.IsKind(SyntaxKind.IdentifierToken)
+               && token.Span == name.SourceSpan
+               && token.ValueText == identifier
+               && !edits.Concat(added).Any(edit => edit.Span.OverlapsWith(token.Span)))
+               added.Add(new TextChange(token.Span, newText));
+         }
+
+         if (added.Count > 0)
+            result = result.WithDocumentText(documentId, text.WithChanges(edits.Concat(added).OrderBy(edit => edit.Span.Start)));
+      }
+
+      return result;
    }
 
    /// <summary>
