@@ -61,7 +61,8 @@ public class GetOutgoingCallsTool
       An entry is one callee with one `through`, so a callee that the method calls both directly and through another member has an entry for each. Entries come in the order of their first call, those under the overrides and implementations of bound members last, so maxResults cuts those first.
       A method group, a method that code hands over as a delegate or function pointer without calling it (list.Select(Parse), Func<int> f = Compute, button.Click += OnClick, &M), is listed under the same members as a call that names that method, with the kind methodGroup in place of explicit.
       A call made without naming the callee (operator, conversion, delegate invocation without Invoke, foreach, using, await, deconstruction, pattern, collection expression or initializer, spread, query, interpolated string handler, async method builder and the like) is listed by the same rule as a call that names the member the compiler binds it to, with the kind of its construct. A Dispose or DisposeAsync that the compiler calls on a class through an interface is also listed under each re-implementation of that interface member in a derived class, with `through` naming the interface member.
-      Not listed: nameof operands, attributes, and for a constructor, field initializers and the implicit base constructor call.
+      A constructor without base(...), this(...) or base arguments, an implicitly declared one included, lists the base constructor that it calls with the kind baseConstructor, unless that is object's constructor.
+      Not listed: nameof operands, attributes, and for a constructor, field initializers.
       """)]
    public async Task<ToolResult<OutgoingCallsResponse>> GetOutgoingCallsAsync(
       [Description("Method to analyze.")] SymbolLookup target,

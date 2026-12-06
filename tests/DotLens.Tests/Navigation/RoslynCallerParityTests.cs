@@ -64,7 +64,8 @@ public class RoslynCallerParityTests : TestFixtureTestBase
    /// <summary>
    /// The calls that the compiler inserts and that Roslyn's caller search does not list, by searched member: the
    /// positional patterns, the Add calls of the collection expression, the spreads, the await's IsCompleted, GetResult
-   /// and OnCompleted, and the Dispose calls of foreach loops over IEnumerable and of a using on a type parameter.
+   /// and OnCompleted, the Dispose calls of foreach loops over IEnumerable and of a using on a type parameter, and the
+   /// base constructor call of RcpParrot's implicitly declared constructor.
    /// </summary>
    private static readonly Dictionary<string, (string Caller, int Line, int Column, string? Through)[]> InsertedCalls = new()
    {
@@ -108,6 +109,7 @@ public class RoslynCallerParityTests : TestFixtureTestBase
       [
          ("RcpCalls.Await(RcpAwaitable)", 324, 14, "System.Runtime.CompilerServices.INotifyCompletion.OnCompleted(System.Action)"),
       ],
+      ["RcpBird.RcpBird()"] = [("RcpParrot.RcpParrot()", 54, 21, null)],
       ["RcpResource.Dispose()"] =
       [
          (Loops, 312, 7, Dispose),

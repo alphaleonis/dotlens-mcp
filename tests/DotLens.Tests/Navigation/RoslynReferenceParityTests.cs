@@ -97,7 +97,8 @@ public class RoslynReferenceParityTests : TestFixtureTestBase
    /// <summary>
    /// The calls that the compiler inserts and that Roslyn's reference search does not list, by searched member: the
    /// positional patterns, the Add calls of the collection expression, the spreads, the await's IsCompleted, GetResult
-   /// and OnCompleted, the Dispose calls through IDisposable, and an implicit conversion.
+   /// and OnCompleted, the Dispose calls through IDisposable, an implicit conversion, and the base constructor call of
+   /// RcpParrot's implicitly declared constructor.
    /// </summary>
    private static readonly Dictionary<string, (string File, int Line, int Column)[]> InsertedCalls = new()
    {
@@ -122,6 +123,7 @@ public class RoslynReferenceParityTests : TestFixtureTestBase
       ["RrpPoolBase.Dispose()"] = DisposeThroughInterface,
       ["RrpHandle.Dispose()"] = DisposeThroughInterface,
       ["RrpAmount.implicit operator int(RrpAmount)"] = [(ReferenceFixture, 252, 19)],
+      ["RcpBird.RcpBird()"] = [(CallerFixture, 54, 21)],
    };
 
    /// <summary>

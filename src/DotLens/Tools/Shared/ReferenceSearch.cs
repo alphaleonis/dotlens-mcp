@@ -70,7 +70,8 @@ internal static class ReferenceSearch
    /// <see cref="IsAtUsingAsync"/>. A call that the compiler inserts and that binds to one of the definitions left
    /// counts as a written call there, see <see cref="FindInsertedReferencesAsync"/>, and a site that
    /// <see cref="SymbolFinder"/> reports is listed once. A delegate's constructor also has the creations with a
-   /// target-typed new, see <see cref="FindTargetTypedDelegateCreationsAsync"/>.
+   /// target-typed new, see <see cref="FindTargetTypedDelegateCreationsAsync"/>, and a class's constructor the base
+   /// calls of derived classes, see <see cref="FindBaseConstructorCallsAsync"/>.
    /// <para>
    /// For an event's add or remove accessor, the references are the uses of the event that run the accessor, see
    /// <see cref="RunsEventAccessor"/>, as <see cref="SymbolFinder"/> reports no use of the accessor itself.
@@ -99,6 +100,7 @@ internal static class ReferenceSearch
          {
             if (!location.Location.IsInSource
                || await IsAtUsingAsync(location.Location, cancellationToken)
+               || (referenced.Definition is IMethodSymbol { MethodKind: MethodKind.Constructor } && await IsAtConstructorWithoutBaseCallAsync(location.Location, cancellationToken))
                || (indexer is not null && await IsAtBindingAsync(location.Location, cancellationToken))
                || (eventAccessor is not null && !await RunsEventAccessorAsync(location.Document, location.Location, eventAccessor, cancellationToken)))
                continue;
@@ -108,8 +110,8 @@ internal static class ReferenceSearch
       }
 
       var definitions = referencedSymbols.Select(referenced => referenced.Definition).ToList();
-      foreach (var (document, _, location) in await FindPrimaryConstructorBaseCallsAsync(searchedMember, solution, cancellationToken))
-         references.Add(new SourceReference(FindCalledDefinition(definitions, searchedMember) ?? searchedMember, document, location, IsImplicit: false));
+      foreach (var (document, _, location, isInserted) in await FindBaseConstructorCallsAsync(searchedMember, solution, cancellationToken))
+         references.Add(new SourceReference(FindCalledDefinition(definitions, searchedMember) ?? searchedMember, document, location, IsImplicit: isInserted));
 
       foreach (var (document, _, location) in await FindTargetTypedDelegateCreationsAsync(searchedMember, solution, cancellationToken))
          references.Add(new SourceReference(FindCalledDefinition(definitions, searchedMember) ?? searchedMember, document, location, IsImplicit: true));
@@ -1370,7 +1372,8 @@ internal static class ReferenceSearch
    /// binds to a class's implementation also counts for a re-implementation of the interface member, see
    /// <see cref="Reimplementations"/>.
    /// Code that names a type counts only as <see cref="CountsAsCallAsync"/> says. A delegate's constructor also has the
-   /// creations with a target-typed new, see <see cref="FindTargetTypedDelegateCreationsAsync"/>.
+   /// creations with a target-typed new, see <see cref="FindTargetTypedDelegateCreationsAsync"/>, and a class's
+   /// constructor the base calls of derived classes, see <see cref="FindBaseConstructorCallsAsync"/>.
    /// For an accessor, a reference counts only when it gets or sets the value with that accessor, or adds or removes a
    /// handler with it.
    /// A use in a file that several projects compile is listed once, under the calling symbol of the first project
@@ -1452,7 +1455,8 @@ internal static class ReferenceSearch
       }
 
       // Each of these calls binds to the searched constructor.
-      var constructorCalls = (await FindPrimaryConstructorBaseCallsAsync(symbol, solution, cancellationToken))
+      var constructorCalls = (await FindBaseConstructorCallsAsync(symbol, solution, cancellationToken))
+         .Select(call => (call.Document, call.Model, call.Location))
          .Concat(await FindTargetTypedDelegateCreationsAsync(symbol, solution, cancellationToken));
       foreach (var (_, model, location) in constructorCalls)
       {
@@ -1659,41 +1663,91 @@ internal static class ReferenceSearch
       member is IMethodSymbol { AssociatedSymbol: (IPropertySymbol or IEventSymbol) and var owner } ? owner : member;
 
    /// <summary>
-   /// Returns the base calls of primary constructors that bind to <paramref name="symbol"/>.
+   /// Returns the base constructor calls in derived classes that bind to <paramref name="symbol"/> and that
+   /// <see cref="SymbolFinder"/> misses: those in primary constructors' base lists, and those that the compiler inserts,
+   /// see <see cref="ImplicitCalls.FindImplicitBaseCall"/>.
    /// </summary>
    /// <returns>
-   /// Each call at the name of its base type, with the document and the semantic model that hold it, or an empty list
-   /// when the symbol is no constructor of a class.
+   /// Each call with the document and the semantic model that hold it, and whether the compiler inserts it, or an empty
+   /// list when the symbol is no constructor of a class. A base list's call sits at the name of its base type.
    /// </returns>
    /// <remarks>
-   /// SymbolFinder.FindCallersAsync lists none of these calls, and SymbolFinder.FindReferencesAsync misses those that name
-   /// the base type through an alias. Only a class that derives directly from the constructor's type can call it from
-   /// its base list. A call that does not resolve counts for its candidates, as in <see cref="FindIndexerBindingsAsync"/>.
+   /// SymbolFinder.FindCallersAsync lists none of these calls. SymbolFinder.FindReferencesAsync misses those that name
+   /// the base type through an alias and those without syntax, but reports the call inserted in a written constructor.
+   /// Only a class that derives directly from the constructor's type can call it this way. A base list's call that does
+   /// not resolve counts for its candidates, as in <see cref="FindIndexerBindingsAsync"/>. The calls of object's
+   /// constructor that the compiler inserts are left out, as every class without a written base call makes one.
    /// </remarks>
-   private static async Task<List<(Document Document, SemanticModel Model, Location Location)>> FindPrimaryConstructorBaseCallsAsync(
+   private static async Task<List<(Document Document, SemanticModel Model, Location Location, bool IsInserted)>> FindBaseConstructorCallsAsync(
       ISymbol symbol, Solution solution, CancellationToken cancellationToken)
    {
-      if (symbol is not IMethodSymbol { MethodKind: MethodKind.Constructor, ContainingType: { TypeKind: TypeKind.Class } type })
+      if (symbol is not IMethodSymbol { MethodKind: MethodKind.Constructor, ContainingType: { TypeKind: TypeKind.Class } type } constructor)
          return [];
 
-      var calls = new List<(Document Document, SemanticModel Model, Location Location)>();
+      // An inserted call passes no arguments.
+      var findsInserted = type.SpecialType != SpecialType.System_Object
+         && constructor.Parameters.All(parameter => parameter.IsOptional || parameter.IsParams);
+      var calls = new List<(Document Document, SemanticModel Model, Location Location, bool IsInserted)>();
+      var typeDeclarations = new Dictionary<ProjectId, (Compilation Compilation, Dictionary<TypeDeclarationSyntax, (Document Document, SemanticModel Model)> Declarations)>();
       foreach (var derived in await SymbolFinder.FindDerivedClassesAsync(type.OriginalDefinition, solution, transitive: false, cancellationToken: cancellationToken))
       {
          if (solution.GetProject(derived.ContainingAssembly, cancellationToken) is not { } project
             || await project.GetCompilationAsync(cancellationToken) is not { } compilation)
             continue;
 
+         var models = new Dictionary<SyntaxTree, (Document Document, SemanticModel Model)?>();
          foreach (var reference in derived.DeclaringSyntaxReferences)
          {
-            if (await reference.GetSyntaxAsync(cancellationToken) is not TypeDeclarationSyntax { BaseList.Types: [PrimaryConstructorBaseTypeSyntax baseType, ..] }
-               || !compilation.ContainsSyntaxTree(reference.SyntaxTree)
-               || await FindDocumentAsync(project, reference.SyntaxTree, cancellationToken) is not { } document)
+            if (await reference.GetSyntaxAsync(cancellationToken) is not TypeDeclarationSyntax declaration
+               || await GetModelAsync(reference.SyntaxTree) is not (var document, var model))
                continue;
 
-            var model = compilation.GetSemanticModel(reference.SyntaxTree);
-            var symbolInfo = model.GetSymbolInfo(baseType, cancellationToken);
-            if ((symbolInfo.Symbol is { } resolved ? [resolved] : symbolInfo.CandidateSymbols).Any(bound => IsSameSymbol(bound, symbol)))
-               calls.Add((document, model, GetNameLocation(baseType.Type)));
+            if (declaration.BaseList?.Types.FirstOrDefault() is PrimaryConstructorBaseTypeSyntax baseType)
+            {
+               var symbolInfo = model.GetSymbolInfo(baseType, cancellationToken);
+               if ((symbolInfo.Symbol is { } resolved ? [resolved] : symbolInfo.CandidateSymbols).Any(bound => IsSameSymbol(bound, symbol)))
+                  calls.Add((document, model, GetNameLocation(baseType.Type), IsInserted: false));
+            }
+            else if (findsInserted)
+            {
+               if (!typeDeclarations.TryGetValue(project.Id, out var pending))
+                  typeDeclarations.Add(project.Id, pending = (compilation, []));
+               pending.Declarations[declaration] = (document, model);
+            }
+         }
+
+         if (!findsInserted)
+            continue;
+
+         foreach (var written in derived.InstanceConstructors.Where(candidate => !candidate.IsImplicitlyDeclared))
+         {
+            foreach (var reference in (written.PartialImplementationPart ?? written).DeclaringSyntaxReferences)
+            {
+               if (await reference.GetSyntaxAsync(cancellationToken) is ConstructorDeclarationSyntax declaration
+                  && await GetModelAsync(reference.SyntaxTree) is (var document, var model))
+                  AddInserted(document, model, declaration);
+            }
+         }
+
+         async Task<(Document Document, SemanticModel Model)?> GetModelAsync(SyntaxTree tree)
+         {
+            if (!models.TryGetValue(tree, out var found))
+            {
+               models[tree] = found = compilation.ContainsSyntaxTree(tree) && await FindDocumentAsync(project, tree, cancellationToken) is { } document
+                  ? (document, compilation.GetSemanticModel(tree))
+                  : null;
+            }
+
+            return found;
+         }
+      }
+
+      foreach (var (compilation, declarations) in typeDeclarations.Values)
+      {
+         foreach (var (declaration, call) in ImplicitCalls.FindImplicitBaseCalls(compilation, declarations.Keys, cancellationToken))
+         {
+            if (IsSameSymbol(call.Call.TargetMethod, symbol))
+               calls.Add((declarations[declaration].Document, declarations[declaration].Model, call.Site.GetLocation(), IsInserted: true));
          }
       }
 
@@ -1701,6 +1755,12 @@ internal static class ReferenceSearch
       return [.. calls
          .OrderBy(call => call.Location.SourceTree?.FilePath, StringComparer.Ordinal)
          .ThenBy(call => call.Location.SourceSpan.Start)];
+
+      void AddInserted(Document document, SemanticModel model, SyntaxNode declaration)
+      {
+         if (ImplicitCalls.FindImplicitBaseCall(model, declaration, cancellationToken) is { } call && IsSameSymbol(call.Call.TargetMethod, symbol))
+            calls.Add((document, model, call.Site.GetLocation(), IsInserted: true));
+      }
    }
 
    /// <summary>
@@ -1990,6 +2050,28 @@ internal static class ReferenceSearch
       return token.IsKind(SyntaxKind.UsingKeyword)
          && token.Span == location.SourceSpan
          && token.Parent is UsingStatementSyntax or LocalDeclarationStatementSyntax;
+   }
+
+   /// <summary>
+   /// Returns whether <paramref name="location"/> is the name of a constructor declaration that calls no base
+   /// constructor: a static constructor, or the defining declaration of a partial constructor.
+   /// </summary>
+   /// <remarks>
+   /// Find-references reports a base constructor call at both, as it does at an instance constructor without an
+   /// initializer, see FindCallersAndFindReferences_BaseConstructorCalledImplicitly_ListEachImplicitBaseConstructorCallOnce.
+   /// A partial constructor makes its call in its implementing declaration.
+   /// </remarks>
+   private static async Task<bool> IsAtConstructorWithoutBaseCallAsync(Location location, CancellationToken cancellationToken)
+   {
+      if (location.SourceTree is not { } tree)
+         return false;
+
+      var token = (await tree.GetRootAsync(cancellationToken)).FindToken(location.SourceSpan.Start);
+      return token.Span == location.SourceSpan
+         && token.Parent is ConstructorDeclarationSyntax constructor
+         && constructor.Identifier == token
+         && (constructor.Modifiers.Any(SyntaxKind.StaticKeyword)
+            || (constructor.Modifiers.Any(SyntaxKind.PartialKeyword) && constructor is { Body: null, ExpressionBody: null }));
    }
 
    /// <summary>

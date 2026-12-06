@@ -938,6 +938,28 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
    }
 
    /// <summary>
+   /// Each derived constructor calls its base constructor without syntax: an implicitly declared constructor, a body
+   /// constructor without an initializer, a primary constructor without base arguments, a partial class's implicitly
+   /// declared constructor, and a record's implicitly declared constructor. Each project target compiles each call.
+   /// </summary>
+   [Theory]
+   [InlineData("ImplicitParamsBase")]
+   [InlineData("ImplicitParamsRecordBase")]
+   public async Task FindReferencesAndCallers_ImplicitBaseConstructorCallOnAProjectWithTwoTargets_ListEachCallOnce(string member)
+   {
+      (int Line, int Column, (string Caller, int Line, int Column)[] Calls) baseConstructor = member switch
+      {
+         "ImplicitParamsBase" => (24, 11, [("Constructor .ctor", 29, 21), ("Constructor .ctor", 33, 11), ("Constructor .ctor", 38, 21), ("Constructor .ctor", 40, 22)]),
+         "ImplicitParamsRecordBase" => (46, 39, [("Constructor .ctor", 48, 22)]),
+         _ => throw new InvalidOperationException($"Unexpected member: {member}"),
+      };
+      var lookup = new LookupByPosition { FilePath = _fixture.GetPath(CompilerInsertedImplicitParams), Line = baseConstructor.Line, Column = baseConstructor.Column };
+
+      await AssertReferencesAsync(lookup, [.. baseConstructor.Calls.Select(call => (CompilerInsertedImplicitParams, call.Line, call.Column, ReferenceKind.Call))]);
+      await AssertCallersInAsync(lookup, [.. baseConstructor.Calls.Select(call => (call.Caller, CompilerInsertedImplicitParams, call.Line, call.Column))]);
+   }
+
+   /// <summary>
    /// A member named as the compiler calls it gets the shape only where its type can play the role: an Add of a type
    /// that implements IEnumerable, and a builder member of a type with a static Create that returns the type, see
    /// ImplicitCalls.GetShapes.

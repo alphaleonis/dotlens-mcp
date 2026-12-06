@@ -73,6 +73,12 @@ public enum OutgoingCallKind
    CollectionInitializer,
 
    /// <summary>
+   /// The base class constructor that a constructor calls without a constructor initializer or base arguments, an
+   /// implicitly declared constructor included.
+   /// </summary>
+   BaseConstructor,
+
+   /// <summary>
    /// A method group: a method that code hands over as a delegate or function pointer without calling it.
    /// </summary>
    MethodGroup,
@@ -107,8 +113,10 @@ internal static class OutgoingCalls
    /// </summary>
    /// <remarks>
    /// A partial method's calls are those of its implementation. A constructor's field initializers count under their
-   /// fields, and its implicit base constructor call is not listed, as find_callers lists neither under the constructor.
-   /// The calls of that base call's params collection are listed.
+   /// fields, as find_callers lists them there. A base constructor call that the compiler inserts is listed with the
+   /// kind <see cref="OutgoingCallKind.BaseConstructor"/>, see <see cref="ImplicitCalls.FindImplicitBaseCall"/>, except
+   /// a call of object's constructor, which find_callers does not list. The calls of that base call's params collection
+   /// are listed.
    /// The operand of nameof and an attribute name a member without calling it, so neither is listed. A method group is
    /// listed with the kind <see cref="OutgoingCallKind.MethodGroup"/>, though handing it over calls nothing.
    /// </remarks>
@@ -116,10 +124,8 @@ internal static class OutgoingCalls
    {
       var implementation = method.PartialImplementationPart ?? method;
       var calls = new CallList(solution);
-      if (implementation.IsImplicitlyDeclared)
-         return [];
-
-      foreach (var reference in implementation.DeclaringSyntaxReferences)
+      var callsBaseImplicitly = implementation is { MethodKind: MethodKind.Constructor, ContainingType: { TypeKind: TypeKind.Class, BaseType.SpecialType: not SpecialType.System_Object } };
+      foreach (var reference in GetDeclarations(implementation))
       {
          if (await GetSemanticModelAsync(solution, implementation, reference.SyntaxTree, cancellationToken) is not { } model)
             continue;
@@ -136,13 +142,32 @@ internal static class OutgoingCalls
                calls.Add(model, site, GetKind(site.Shape));
          }
 
-         // A type declaration holds only the params collection of its implicit base call, a shape that walks no operations.
+         // An implicit base call's params collection has no operation, so the declaration's own nodes hold it.
          foreach (var site in ImplicitCalls.Find(model, declaration, ownCandidates, ImplicitCallShapes.CollectionExpression, cancellationToken))
             calls.Add(model, site, GetKind(site.Shape));
+
+         if (callsBaseImplicitly && ImplicitCalls.FindImplicitBaseCall(model, declaration, cancellationToken) is { } baseCall)
+            calls.Add(model, baseCall.Call.TargetMethod, baseCall.Site.GetLocation(), OutgoingCallKind.BaseConstructor);
       }
 
       return await calls.ToSourceOrderedListAsync(cancellationToken);
    }
+
+   /// <summary>
+   /// Returns the declarations that hold a method's code: those of the method, or for a class's implicitly declared
+   /// parameterless constructor, the one that holds its base call, see
+   /// <see cref="ImplicitCalls.GetImplicitConstructorDeclaration"/>.
+   /// </summary>
+   /// <remarks>
+   /// The other implicitly declared methods, such as a record's generated members, have no code of their own in source.
+   /// </remarks>
+   private static IEnumerable<SyntaxReference> GetDeclarations(IMethodSymbol method) => method switch
+   {
+      { IsImplicitlyDeclared: false } => method.DeclaringSyntaxReferences,
+      { MethodKind: MethodKind.Constructor, Parameters: [], ContainingType: { TypeKind: TypeKind.Class } type }
+         => ImplicitCalls.GetImplicitConstructorDeclaration(type) is { } declaration ? [declaration] : [],
+      _ => [],
+   };
 
    /// <summary>
    /// Returns the semantic model of a tree that declares <paramref name="method"/>, or null when no project of the

@@ -104,6 +104,15 @@ internal sealed record ImplicitCallSite(
    Location Location, ISymbol Member, ITypeSymbol? Receiver, ImplicitCallShapes Shape, IMethodSymbol? InterfaceMember = null);
 
 /// <summary>
+/// A base constructor call that the compiler inserts, see <see cref="ImplicitCalls.FindImplicitBaseCall"/>.
+/// </summary>
+/// <param name="Model">The semantic model that holds <paramref name="Call"/>: the declaration's own, or that of a copy of
+/// the compilation that writes out a call without syntax.</param>
+/// <param name="Call">The call.</param>
+/// <param name="Site">The name where find-callers reports the call.</param>
+internal sealed record ImplicitBaseCall(SemanticModel Model, IInvocationOperation Call, SyntaxToken Site);
+
+/// <summary>
 /// Finds the calls that the compiler inserts, each with the member it calls.
 /// </summary>
 /// <remarks>
@@ -1395,84 +1404,199 @@ internal static class ImplicitCalls
    }
 
    /// <summary>
-   /// Adds the params collection of the base constructor call that the compiler inserts in a constructor without an
-   /// initializer, at the constructor's name, and in an implicitly declared constructor or a primary constructor without
-   /// base arguments, at the type's name.
+   /// Adds the params collection of the base constructor call that the compiler inserts, at the site of
+   /// <see cref="FindImplicitBaseCall"/>.
    /// </summary>
    private static void AddImplicitBaseCallParamsCollections(SemanticModel model, SyntaxNode declaration, CallSites add, CancellationToken cancellationToken)
    {
       // A base constructor with a params collection is rare, so it decides before any body is bound.
       if (model.GetDeclaredSymbol(declaration, cancellationToken) switch { IMethodSymbol constructor => constructor.ContainingType, INamedTypeSymbol declared => declared, _ => null }
-         is not { BaseType.InstanceConstructors: var baseConstructors } type
+         is not { BaseType.InstanceConstructors: var baseConstructors }
          || !baseConstructors.Any(constructor => constructor.Parameters is [.., { IsParamsCollection: true }]))
          return;
 
+      if (FindImplicitBaseCall(model, declaration, cancellationToken) is { } call)
+         AddParamsCollections(call.Model, call.Call, call.Site, add);
+   }
+
+   /// <summary>
+   /// Returns the base constructor call that the compiler inserts in the constructor that a declaration holds: a
+   /// constructor without an initializer, or a class's implicitly declared constructor or primary constructor without
+   /// base arguments.
+   /// </summary>
+   /// <returns>
+   /// The call at the constructor's name, or at the type's name for an implicitly declared or primary constructor, or
+   /// null when the declaration holds no such call or the call does not bind.
+   /// </returns>
+   /// <remarks>
+   /// The call of an implicitly declared constructor belongs to <see cref="GetImplicitConstructorDeclaration"/>.
+   /// </remarks>
+   internal static ImplicitBaseCall? FindImplicitBaseCall(SemanticModel model, SyntaxNode declaration, CancellationToken cancellationToken)
+   {
       switch (declaration)
       {
-         case ConstructorDeclarationSyntax constructor:
-            if (model.GetOperation(constructor, cancellationToken) is IConstructorBodyOperation { Initializer: IExpressionStatementOperation { Operation: IInvocationOperation call } })
-               AddParamsCollections(model, call, constructor.Identifier, add);
-
-            break;
-         case TypeDeclarationSyntax typeDeclaration when HasImplicitBaseCall(type, typeDeclaration):
-            if (BindImplicitBaseCall(model, typeDeclaration, cancellationToken) is { } written)
-               AddParamsCollections(written.Model, written.Call, typeDeclaration.Identifier, add);
-
-            break;
+         case ConstructorDeclarationSyntax { Initializer: null } constructor when !constructor.Modifiers.Any(SyntaxKind.StaticKeyword):
+            return model.GetOperation(constructor, cancellationToken) is IConstructorBodyOperation { Initializer: IExpressionStatementOperation { Operation: IInvocationOperation call } }
+               ? new ImplicitBaseCall(model, call, constructor.Identifier)
+               : null;
+         case TypeDeclarationSyntax type:
+            return FindImplicitBaseCalls(model.Compilation, [type], cancellationToken) is [var (_, found)] ? found : null;
+         default:
+            return null;
       }
    }
 
    /// <summary>
-   /// Returns whether the declaration holds a constructor whose base call has no syntax: a primary constructor whose base
-   /// type passes no arguments, or, on the type's first declaration, an implicitly declared parameterless constructor.
+   /// Returns the base constructor calls that the compiler inserts in the implicitly declared and primary constructors
+   /// that type declarations of one compilation hold, as <see cref="FindImplicitBaseCall"/> does for each.
    /// </summary>
-   private static bool HasImplicitBaseCall(INamedTypeSymbol type, TypeDeclarationSyntax declaration) =>
-      declaration.ParameterList is not null
-         ? declaration.BaseList?.Types.FirstOrDefault() is SimpleBaseTypeSyntax
-         : type.InstanceConstructors.Any(constructor => constructor is { IsImplicitlyDeclared: true, Parameters: [] })
-            && type.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() == declaration;
+   /// <returns>Each declaration that holds such a call, with the call, at the type's name.</returns>
+   /// <remarks>
+   /// Each binding builds a copy of the compilation, so one copy writes out the calls of all the declarations.
+   /// </remarks>
+   internal static List<(TypeDeclarationSyntax Declaration, ImplicitBaseCall Call)> FindImplicitBaseCalls(
+      Compilation compilation, IEnumerable<TypeDeclarationSyntax> declarations, CancellationToken cancellationToken)
+   {
+      var markers = new Dictionary<TypeDeclarationSyntax, SyntaxAnnotation>();
+      foreach (var declaration in declarations)
+      {
+         if (!markers.ContainsKey(declaration)
+            && compilation.GetSemanticModel(declaration.SyntaxTree).GetDeclaredSymbol(declaration, cancellationToken) is { } declared
+            && HasImplicitBaseCall(declared, declaration))
+            markers.Add(declaration, new SyntaxAnnotation());
+      }
+
+      var copy = compilation;
+      var writtenTrees = new List<(SyntaxTree Tree, IGrouping<SyntaxTree, TypeDeclarationSyntax> Declarations)>();
+      foreach (var group in markers.Keys.GroupBy(declaration => declaration.SyntaxTree))
+      {
+         var model = compilation.GetSemanticModel(group.Key);
+         var root = group.Key.GetRoot(cancellationToken).ReplaceNodes(
+            group,
+            (original, rewritten) => WriteBaseCall(original, rewritten, markers[original], model, cancellationToken));
+         var writtenTree = group.Key.WithRootAndOptions(root, group.Key.Options);
+         copy = copy.ReplaceSyntaxTree(group.Key, writtenTree);
+         writtenTrees.Add((writtenTree, group));
+      }
+
+      var calls = new List<(TypeDeclarationSyntax Declaration, ImplicitBaseCall Call)>();
+      foreach (var (tree, group) in writtenTrees)
+      {
+         var writtenModel = copy.GetSemanticModel(tree);
+         var root = tree.GetRoot(cancellationToken);
+         foreach (var declaration in group)
+         {
+            if (root.GetAnnotatedNodes(markers[declaration]).FirstOrDefault() is not { } node)
+               continue;
+
+            var call = Unwrap(writtenModel.GetOperation(node, cancellationToken), node) switch
+            {
+               IConstructorBodyOperation { Initializer: IExpressionStatementOperation { Operation: IInvocationOperation invocation } } => invocation,
+               IInvocationOperation invocation => invocation,
+               _ => null,
+            };
+            if (call is not null)
+               calls.Add((declaration, new ImplicitBaseCall(writtenModel, call, declaration.Identifier)));
+         }
+      }
+
+      return calls;
+   }
 
    /// <summary>
-   /// Returns the base constructor call that the compiler inserts for a type's implicit or primary constructor, bound in a
-   /// copy of the compilation whose tree writes the call out: an empty constructor, or base arguments <c>()</c>.
+   /// Returns whether the declaration holds a constructor of a class whose base call has no syntax: a primary constructor
+   /// without base arguments, or, on <see cref="GetImplicitConstructorDeclaration"/>, an implicitly declared
+   /// parameterless constructor.
    /// </summary>
-   /// <returns>The call with the semantic model that holds it, or null when the call does not bind.</returns>
+   private static bool HasImplicitBaseCall(INamedTypeSymbol type, TypeDeclarationSyntax declaration) =>
+      type.TypeKind == TypeKind.Class
+      && (declaration.ParameterList is not null
+         ? declaration.BaseList?.Types.FirstOrDefault() is not PrimaryConstructorBaseTypeSyntax
+         : type.InstanceConstructors.Any(constructor => constructor is { IsImplicitlyDeclared: true, Parameters: [] })
+            && GetImplicitConstructorDeclaration(type)?.GetSyntax() == declaration);
+
+   /// <summary>
+   /// Returns the declaration that holds the base call of a type's implicitly declared constructor: its first type
+   /// declaration, or null when it has none.
+   /// </summary>
+   /// <remarks>
+   /// The Program of top-level statements also has compilation units among its declarations, which hold the statements.
+   /// </remarks>
+   internal static SyntaxReference? GetImplicitConstructorDeclaration(INamedTypeSymbol type) =>
+      type.DeclaringSyntaxReferences.FirstOrDefault(reference => reference.GetSyntax() is TypeDeclarationSyntax);
+
+   /// <summary>
+   /// Returns <paramref name="rewritten"/> with the base call of the implicit or primary constructor of
+   /// <paramref name="original"/> written out, which the annotation marks: an empty constructor, or base arguments
+   /// <c>()</c>.
+   /// </summary>
    /// <remarks>
    /// The semantic model exposes no operation for such a call and cannot speculate a constructor initializer outside a
    /// constructor.
    /// </remarks>
-   private static (SemanticModel Model, IInvocationOperation Call)? BindImplicitBaseCall(
-      SemanticModel model, TypeDeclarationSyntax type, CancellationToken cancellationToken)
+   private static TypeDeclarationSyntax WriteBaseCall(
+      TypeDeclarationSyntax original, TypeDeclarationSyntax rewritten, SyntaxAnnotation marker, SemanticModel model, CancellationToken cancellationToken)
    {
-      var marker = new SyntaxAnnotation();
-      TypeDeclarationSyntax written;
-      if (type.ParameterList is not null && type.BaseList?.Types.FirstOrDefault() is SimpleBaseTypeSyntax baseType)
-      {
-         written = type.ReplaceNode(baseType, SyntaxFactory.PrimaryConstructorBaseType(baseType.Type, SyntaxFactory.ArgumentList()).WithAdditionalAnnotations(marker));
-      }
-      else
-      {
-         var withBody = type.OpenBraceToken.IsKind(SyntaxKind.None)
-            ? type.WithOpenBraceToken(SyntaxFactory.Token(SyntaxKind.OpenBraceToken))
-               .WithCloseBraceToken(SyntaxFactory.Token(SyntaxKind.CloseBraceToken))
-               .WithSemicolonToken(default)
-            : type;
-         written = withBody.AddMembers(
-            SyntaxFactory.ConstructorDeclaration(type.Identifier.WithoutTrivia()).WithBody(SyntaxFactory.Block()).WithAdditionalAnnotations(marker));
-      }
+      if (original.ParameterList is not null)
+         return WithBaseArguments(original, rewritten, marker, model, cancellationToken);
 
-      var tree = type.SyntaxTree;
-      var writtenTree = tree.WithRootAndOptions(tree.GetRoot(cancellationToken).ReplaceNode(type, written), tree.Options);
-      var writtenModel = model.Compilation.ReplaceSyntaxTree(tree, writtenTree).GetSemanticModel(writtenTree);
-      if (writtenTree.GetRoot(cancellationToken).GetAnnotatedNodes(marker).FirstOrDefault() is not { } node)
-         return null;
+      // The written constructor keeps the implicit one's accessibility, so a derived class in the same copy can call it.
+      var accessibility = model.GetDeclaredSymbol(original, cancellationToken)?.InstanceConstructors
+         .FirstOrDefault(constructor => constructor is { IsImplicitlyDeclared: true, Parameters: [] })?.DeclaredAccessibility ?? Accessibility.Public;
+      var withBody = rewritten.OpenBraceToken.IsKind(SyntaxKind.None)
+         ? rewritten.WithOpenBraceToken(SyntaxFactory.Token(SyntaxKind.OpenBraceToken))
+            .WithCloseBraceToken(SyntaxFactory.Token(SyntaxKind.CloseBraceToken))
+            .WithSemicolonToken(default)
+         : rewritten;
+      return withBody.AddMembers(
+         SyntaxFactory.ConstructorDeclaration(original.Identifier.WithoutTrivia())
+            .WithModifiers(GetAccessibilityModifiers(accessibility))
+            .WithBody(SyntaxFactory.Block())
+            .WithAdditionalAnnotations(marker));
+   }
 
-      return Unwrap(writtenModel.GetOperation(node, cancellationToken), node) switch
+   internal static SyntaxTokenList GetAccessibilityModifiers(Accessibility accessibility)
+   {
+      SyntaxKind[] keywords = accessibility switch
       {
-         IConstructorBodyOperation { Initializer: IExpressionStatementOperation { Operation: IInvocationOperation call } } => (writtenModel, call),
-         IInvocationOperation call => (writtenModel, call),
-         _ => null,
+         Accessibility.Public => [SyntaxKind.PublicKeyword],
+         Accessibility.Protected => [SyntaxKind.ProtectedKeyword],
+         Accessibility.Internal => [SyntaxKind.InternalKeyword],
+         Accessibility.ProtectedOrInternal => [SyntaxKind.ProtectedKeyword, SyntaxKind.InternalKeyword],
+         Accessibility.ProtectedAndInternal => [SyntaxKind.PrivateKeyword, SyntaxKind.ProtectedKeyword],
+         Accessibility.Private => [SyntaxKind.PrivateKeyword],
+         _ => throw new InvalidOperationException($"Unexpected accessibility: {accessibility}")
       };
+
+      return SyntaxFactory.TokenList(keywords.Select(SyntaxFactory.Token));
+   }
+
+   /// <summary>
+   /// Returns <paramref name="rewritten"/> with empty base arguments on the base class, which the annotation marks, so
+   /// the primary constructor of <paramref name="original"/> calls its base constructor explicitly.
+   /// </summary>
+   /// <param name="original">The declaration with the primary constructor, in the tree of <paramref name="model"/>.</param>
+   /// <param name="rewritten">The declaration to add the base arguments to: <paramref name="original"/> or a rewrite of it.</param>
+   /// <param name="annotation">The annotation to mark the base type with.</param>
+   /// <param name="model">The semantic model of the tree that holds <paramref name="original"/>.</param>
+   /// <param name="cancellationToken">The token to cancel the binding.</param>
+   /// <remarks>
+   /// The base class comes first in a base list, but another part of a partial type may name it instead, so the base
+   /// class is then added by its full name.
+   /// </remarks>
+   internal static TypeDeclarationSyntax WithBaseArguments(
+      TypeDeclarationSyntax original, TypeDeclarationSyntax rewritten, SyntaxAnnotation annotation, SemanticModel model, CancellationToken cancellationToken)
+   {
+      var baseList = rewritten.BaseList ?? SyntaxFactory.BaseList();
+      var namesBaseClass = original.BaseList?.Types.FirstOrDefault() is { } first
+         && model.GetTypeInfo(first.Type, cancellationToken).Type is { TypeKind: TypeKind.Class };
+      var baseClass = model.GetDeclaredSymbol(original, cancellationToken)?.BaseType;
+      var call = SyntaxFactory.PrimaryConstructorBaseType(
+            namesBaseClass ? baseList.Types[0].Type : SyntaxFactory.ParseTypeName(baseClass?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) ?? "object"),
+            SyntaxFactory.ArgumentList())
+         .WithAdditionalAnnotations(annotation);
+
+      return rewritten.WithBaseList(baseList.WithTypes(namesBaseClass ? baseList.Types.Replace(baseList.Types[0], call) : baseList.Types.Insert(0, call)));
    }
 
    /// <summary>

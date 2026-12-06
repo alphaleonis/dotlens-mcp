@@ -888,40 +888,14 @@ internal static class AnalysisHelpers
       {
          // The added constructor keeps the implicit one's accessibility, so derived types in the copy can still call it.
          var constructor = SyntaxFactory.ConstructorDeclaration(rewritten.Identifier.WithoutTrivia())
-            .WithModifiers(GetAccessibilityModifiers(declaration.Constructor.DeclaredAccessibility))
+            .WithModifiers(ImplicitCalls.GetAccessibilityModifiers(declaration.Constructor.DeclaredAccessibility))
             .WithBody(SyntaxFactory.Block())
             .WithAdditionalAnnotations(annotation);
 
          return rewritten.AddMembers(constructor);
       }
 
-      // The base class comes first in a base list, but another part of a partial type may name it instead.
-      var baseList = rewritten.BaseList ?? SyntaxFactory.BaseList();
-      var namesBaseClass = original.BaseList?.Types.FirstOrDefault() is { } first
-         && semanticModel.GetTypeInfo(first.Type, cancellationToken).Type is { TypeKind: TypeKind.Class };
-      var baseClass = semanticModel.GetDeclaredSymbol(original, cancellationToken)?.BaseType;
-      var call = SyntaxFactory.PrimaryConstructorBaseType(
-            namesBaseClass ? baseList.Types[0].Type : SyntaxFactory.ParseTypeName(baseClass?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) ?? "object"),
-            SyntaxFactory.ArgumentList())
-         .WithAdditionalAnnotations(annotation);
-
-      return rewritten.WithBaseList(baseList.WithTypes(namesBaseClass ? baseList.Types.Replace(baseList.Types[0], call) : baseList.Types.Insert(0, call)));
-   }
-
-   private static SyntaxTokenList GetAccessibilityModifiers(Accessibility accessibility)
-   {
-      SyntaxKind[] keywords = accessibility switch
-      {
-         Accessibility.Public => [SyntaxKind.PublicKeyword],
-         Accessibility.Protected => [SyntaxKind.ProtectedKeyword],
-         Accessibility.Internal => [SyntaxKind.InternalKeyword],
-         Accessibility.ProtectedOrInternal => [SyntaxKind.ProtectedKeyword, SyntaxKind.InternalKeyword],
-         Accessibility.ProtectedAndInternal => [SyntaxKind.PrivateKeyword, SyntaxKind.ProtectedKeyword],
-         Accessibility.Private => [SyntaxKind.PrivateKeyword],
-         _ => throw new InvalidOperationException($"Unexpected accessibility: {accessibility}")
-      };
-
-      return SyntaxFactory.TokenList(keywords.Select(SyntaxFactory.Token));
+      return ImplicitCalls.WithBaseArguments(original, rewritten, annotation, semanticModel, cancellationToken);
    }
 
    private static bool IsRecordCopyConstructor(IMethodSymbol constructor)

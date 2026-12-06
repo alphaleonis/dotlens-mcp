@@ -4702,7 +4702,7 @@ public static class Creations
    /// <summary>
    /// The calls of each primary constructor in <see cref="PrimaryConstructorShapes"/>, each as the caller's type, the
    /// callee, the site's line and column, and the kind. Field initializers count under their fields, and an implicit base
-   /// call is listed under no constructor.
+   /// call is listed at the type's name with the kind BaseConstructor.
    /// </summary>
    private static readonly (string Caller, string Callee, int Line, int Column, OutgoingCallKind Kind)[] PrimaryConstructorCalls =
    [
@@ -4728,6 +4728,7 @@ public static class Creations
       ("ExceptionPc", "System.Exception.Exception(string?)", 41, 44, OutgoingCallKind.Explicit),
       ("PartialPc", "Shapes.Base.Base(int)", 42, 41, OutgoingCallKind.Explicit),
       ("SplitPc", "Shapes.Base.Base(int)", 45, 39, OutgoingCallKind.Explicit),
+      ("SplitImplicitPc", "Shapes.BaseNone.BaseNone()", 47, 22, OutgoingCallKind.BaseConstructor),
       ("ChainPc", "Shapes.Base.Base(int)", 48, 31, OutgoingCallKind.Explicit),
    ];
 
