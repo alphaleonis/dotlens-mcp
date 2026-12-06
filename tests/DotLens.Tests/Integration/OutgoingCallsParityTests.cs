@@ -4284,6 +4284,65 @@ public static class Uses
       Assert.Empty(differences);
    }
 
+   private const string EventFixture = "EventCallerUses.cs";
+
+   /// <summary>
+   /// The events of the fixture: a field-like event that its class subscribes to, unsubscribes from and raises with
+   /// ?.Invoke and with a call, an event with custom accessors, a virtual event and its override, and an interface event
+   /// and its implementation, each raised in its class when it is field-like.
+   /// </summary>
+   [Fact]
+   public async Task OutgoingCallsAndFindCallers_Events_ListEachSubscriptionUnsubscriptionAndRaiseInBothDirections()
+   {
+      var solution = _fixture.Workspace.EnsureSolutionLoaded();
+      var compilation = await solution.Projects.First().GetCompilationAsync(CT) ?? throw new InvalidOperationException("The fixture project compiles");
+      var types = compilation.GlobalNamespace.GetNamespaceMembers().Single(ns => ns.Name == "ReferenceSearchTestProject").GetTypeMembers()
+         .Where(type => type.Locations.Any(location => FileName(location) == EventFixture))
+         .ToList();
+      var methods = types.SelectMany(type => type.GetMembers()).OfType<IMethodSymbol>().Where(method => method.MethodKind == MethodKind.Ordinary).ToList();
+      var callsByMethod = new List<(IMethodSymbol Method, List<OutgoingCall> Calls)>();
+      foreach (var method in methods)
+         callsByMethod.Add((method, await OutgoingCalls.FindAsync(method, solution, CT)));
+
+      var listedByEvent = new Dictionary<string, List<(string Method, int Line, int Column, string? Through)>>();
+      var reportedByEvent = new Dictionary<string, List<(string Method, int Line, int Column, string? Through)>>();
+      foreach (var @event in types.SelectMany(type => type.GetMembers()).OfType<IEventSymbol>())
+      {
+         var name = $"{@event.ContainingType.Name}.{@event.Name}";
+         listedByEvent[name] = callsByMethod
+            .SelectMany(entry => entry.Calls
+               .Where(call => ReferenceSearch.DeclarationComparer.Instance.Equals(call.Callee, @event))
+               .Select(call => (entry.Method.Name, Line(call.Location), Column(call.Location), call.Through?.ToDisplayString())))
+            .Distinct()
+            .Order()
+            .ToList();
+         var reported = new List<(string Method, int Line, int Column, string? Through)>();
+         foreach (var caller in await ReferenceSearch.FindCallersAsync(@event, solution, CT))
+         {
+            foreach (var (method, _) in callsByMethod.Where(entry => IsDeclaredIn(caller.CallingSymbol, entry.Method)))
+               reported.AddRange(caller.Sites.Select(site => (method.Name, Line(site.Location), Column(site.Location), site.Through?.ToDisplayString())));
+         }
+
+         reportedByEvent[name] = [.. reported.Distinct().Order()];
+      }
+
+      const string Beacon = "ReferenceSearchTestProject.Beacon.Flashed";
+      const string HarborBeacon = "ReferenceSearchTestProject.HarborBeacon.Flashed";
+      const string Signal = "ReferenceSearchTestProject.ISignal.Signaled";
+      const string Flare = "ReferenceSearchTestProject.Flare.Signaled";
+      var expected = new Dictionary<string, List<(string Method, int Line, int Column, string? Through)>>
+      {
+         ["Lamp.Dimmed"] = [("Dim", 17, 7, null), ("Dim", 18, 7, null), ("Wire", 11, 7, null), ("Wire", 12, 7, null)],
+         ["Switchboard.Flipped"] = [("Board", 65, 13, null), ("Board", 66, 13, null)],
+         ["Beacon.Flashed"] = [("Beacons", 71, 14, null), ("Beacons", 72, 14, HarborBeacon), ("Flash", 39, 36, null), ("FlashHarbor", 46, 42, HarborBeacon)],
+         ["HarborBeacon.Flashed"] = [("Beacons", 71, 14, Beacon), ("Beacons", 72, 14, null), ("Flash", 39, 36, Beacon), ("FlashHarbor", 46, 42, null)],
+         ["ISignal.Signaled"] = [("Fire", 58, 35, Flare), ("Signals", 77, 14, null), ("Signals", 78, 13, Flare)],
+         ["Flare.Signaled"] = [("Fire", 58, 35, null), ("Signals", 77, 14, Signal), ("Signals", 78, 13, null)],
+      };
+      Assert.Equivalent(expected, reportedByEvent, strict: true);
+      Assert.Equivalent(expected, listedByEvent, strict: true);
+   }
+
    /// <summary>
    /// Returns whether <paramref name="member"/> overrides or implements <paramref name="baseMember"/>, directly or
    /// through other members, as the compiler binds them.

@@ -256,7 +256,7 @@ public class FindCallersToolTests : TestFixtureTestBase, IClassFixture<Reference
 
    private const string DelegateInvokeFixture = "DelegateInvokeCallers.cs";
 
-   private async Task<List<(string Caller, string File, int Line, int Column, string? Through)>> FindDelegateCallersAsync(SymbolLookup lookup, string name = "Invoke")
+   private async Task<List<(string Caller, string File, int Line, int Column, string? Through)>> FindReferenceSearchCallersAsync(SymbolLookup lookup, string name = "Invoke")
    {
       var tool = new FindCallersTool(_referenceSearch.Workspace, new SymbolLookupService(_referenceSearch.Workspace));
       var result = await tool.FindCallersAsync(lookup, maxResults: 1000, cancellationToken: CT);
@@ -270,7 +270,7 @@ public class FindCallersToolTests : TestFixtureTestBase, IClassFixture<Reference
             caller.Location.FilePath,
             caller.Location.Line,
             caller.Location.Column,
-            caller.Through is { } through ? $"{through.ContainingType}.{through.Name}" : null)),
+            caller.Through is { } through ? $"{through.ContainingType}.{through.Name}".Replace("ReferenceSearchTestProject.", "") : null)),
       ];
    }
 
@@ -302,7 +302,7 @@ public class FindCallersToolTests : TestFixtureTestBase, IClassFixture<Reference
          _ => throw new InvalidOperationException($"Unexpected member: {member}"),
       };
 
-      var callers = await FindDelegateCallersAsync(new LookupByName { Name = member });
+      var callers = await FindReferenceSearchCallersAsync(new LookupByName { Name = member });
 
       Assert.Equivalent(expected, callers, strict: true);
    }
@@ -314,7 +314,7 @@ public class FindCallersToolTests : TestFixtureTestBase, IClassFixture<Reference
    [Fact]
    public async Task FindCallers_MetadataDelegateInvoke_ListsOnlyTheInvocations()
    {
-      var callers = await FindDelegateCallersAsync(
+      var callers = await FindReferenceSearchCallersAsync(
          new LookupByPosition { FilePath = _referenceSearch.GetPath(DelegateInvokeFixture), Line = 32, Column = 82 });
 
       Assert.Equivalent(
@@ -391,7 +391,99 @@ public class FindCallersToolTests : TestFixtureTestBase, IClassFixture<Reference
          _ => throw new InvalidOperationException($"Unexpected type: {type}"),
       };
 
-      var callers = await FindDelegateCallersAsync(new LookupByName { Name = $"{type}..ctor" }, ".ctor");
+      var callers = await FindReferenceSearchCallersAsync(new LookupByName { Name = $"{type}..ctor" }, ".ctor");
+
+      Assert.Equivalent(expected, callers, strict: true);
+   }
+
+   #endregion
+
+   #region Events
+
+   private const string EventFixture = "EventCallerUses.cs";
+
+   /// <summary>
+   /// Lamp.Dimmed is a field-like event that its class subscribes to, unsubscribes from and raises with ?.Invoke and
+   /// with a call. Switchboard.Flipped has custom accessors. HarborBeacon.Flashed overrides the virtual Beacon.Flashed,
+   /// and Flare.Signaled implements ISignal.Signaled. Each class that declares a field-like event raises it.
+   /// </summary>
+   [Theory]
+   [InlineData("Lamp.Dimmed")]
+   [InlineData("Switchboard.Flipped")]
+   [InlineData("Beacon.Flashed")]
+   [InlineData("HarborBeacon.Flashed")]
+   [InlineData("ISignal.Signaled")]
+   [InlineData("Flare.Signaled")]
+   public async Task FindCallers_Event_ListsEachSubscriptionUnsubscriptionAndRaise(string member)
+   {
+      (string, string, int, int, string?)[] expected = member switch
+      {
+         "Lamp.Dimmed" =>
+         [
+            ("Lamp.Wire", EventFixture, 11, 7, null),
+            ("Lamp.Wire", EventFixture, 12, 7, null),
+            ("Lamp.Dim", EventFixture, 17, 7, null),
+            ("Lamp.Dim", EventFixture, 18, 7, null),
+         ],
+         "Switchboard.Flipped" =>
+         [
+            ("LampUses.Board", EventFixture, 65, 13, null),
+            ("LampUses.Board", EventFixture, 66, 13, null),
+         ],
+         "Beacon.Flashed" =>
+         [
+            ("Beacon.Flash", EventFixture, 39, 36, null),
+            ("HarborBeacon.FlashHarbor", EventFixture, 46, 42, "HarborBeacon.Flashed"),
+            ("LampUses.Beacons", EventFixture, 71, 14, null),
+            ("LampUses.Beacons", EventFixture, 72, 14, "HarborBeacon.Flashed"),
+         ],
+         "HarborBeacon.Flashed" =>
+         [
+            ("Beacon.Flash", EventFixture, 39, 36, "Beacon.Flashed"),
+            ("HarborBeacon.FlashHarbor", EventFixture, 46, 42, null),
+            ("LampUses.Beacons", EventFixture, 71, 14, "Beacon.Flashed"),
+            ("LampUses.Beacons", EventFixture, 72, 14, null),
+         ],
+         "ISignal.Signaled" =>
+         [
+            ("Flare.Fire", EventFixture, 58, 35, "Flare.Signaled"),
+            ("LampUses.Signals", EventFixture, 77, 14, null),
+            ("LampUses.Signals", EventFixture, 78, 13, "Flare.Signaled"),
+         ],
+         "Flare.Signaled" =>
+         [
+            ("Flare.Fire", EventFixture, 58, 35, null),
+            ("LampUses.Signals", EventFixture, 77, 14, "ISignal.Signaled"),
+            ("LampUses.Signals", EventFixture, 78, 13, null),
+         ],
+         _ => throw new InvalidOperationException($"Unexpected member: {member}"),
+      };
+
+      var callers = await FindReferenceSearchCallersAsync(new LookupByName { Name = member }, member[(member.IndexOf('.') + 1)..]);
+
+      Assert.Equivalent(expected, callers, strict: true);
+   }
+
+   /// <summary>
+   /// The tool's description sends a caller who wants only the subscriptions or only the unsubscriptions to the accessor.
+   /// </summary>
+   [Theory]
+   [InlineData("Lamp.add_Dimmed")]
+   [InlineData("Lamp.remove_Dimmed")]
+   [InlineData("Switchboard.add_Flipped")]
+   [InlineData("Switchboard.remove_Flipped")]
+   public async Task FindCallers_EventAccessor_ListsOnlyTheUsesThatRunIt(string member)
+   {
+      (string, string, int, int, string?)[] expected = member switch
+      {
+         "Lamp.add_Dimmed" => [("Lamp.Wire", EventFixture, 11, 7, null)],
+         "Lamp.remove_Dimmed" => [("Lamp.Wire", EventFixture, 12, 7, null)],
+         "Switchboard.add_Flipped" => [("LampUses.Board", EventFixture, 65, 13, null)],
+         "Switchboard.remove_Flipped" => [("LampUses.Board", EventFixture, 66, 13, null)],
+         _ => throw new InvalidOperationException($"Unexpected member: {member}"),
+      };
+
+      var callers = await FindReferenceSearchCallersAsync(new LookupByName { Name = member }, member[(member.IndexOf('.') + 1)..]);
 
       Assert.Equivalent(expected, callers, strict: true);
    }

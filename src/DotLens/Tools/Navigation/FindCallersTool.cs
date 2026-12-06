@@ -13,7 +13,7 @@ namespace DotLens.Tools.Navigation;
 /// </summary>
 public record FindCallersResponse
 {
-   /// <summary>The method or property being queried.</summary>
+   /// <summary>The method, property or event being queried.</summary>
    public required SymbolResponse Symbol { get; init; }
 
    /// <summary>Total number of call sites found.</summary>
@@ -59,7 +59,8 @@ public class FindCallersTool
 
    [McpServerTool(Name = "find_callers", ReadOnly = true, Idempotent = true, OpenWorld = false)]
    [Description("""
-      Find all methods/properties that call or reference a specific symbol.
+      Find all methods/properties that call or reference a specific method, property or event.
+      To see only the subscriptions or only the unsubscriptions of an event, ask about its `add` or `remove` accessor.
       Also lists calls through the members that the symbol overrides or implements, calls of its overrides and
       implementations, and calls of the other members that an override or implementation in the solution also overrides
       or implements, each with `through` naming the member it calls. A call through `base` counts only for the member
@@ -72,7 +73,7 @@ public class FindCallersTool
       also listed under each re-implementation of that interface member in a derived class, through the interface member.
       """)]
    public async Task<ToolResult<FindCallersResponse>> FindCallersAsync(
-      [Description("Method or property to find callers for.")] SymbolLookup target,
+      [Description("Method, property or event to find callers for.")] SymbolLookup target,
       [Description("Maximum number of call sites to return.")]
       [PositiveInteger]
       int maxResults = 50,
@@ -82,10 +83,9 @@ public class FindCallersTool
    {
       var solution = _workspace.EnsureSolutionLoaded();
 
-      // Find the symbol - must be a method or property
       var lookupResult = await _symbolLookup.FindSingleAsync<ISymbol>(
          target,
-         new LookupFilter<ISymbol>(s => s is IMethodSymbol or IPropertySymbol, "a method or property"),
+         new LookupFilter<ISymbol>(s => s is IMethodSymbol or IPropertySymbol or IEventSymbol, "a method, property or event"),
          cancellationToken);
 
       var symbol = lookupResult.Symbol;

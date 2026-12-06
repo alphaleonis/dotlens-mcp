@@ -40,12 +40,34 @@ public class WrongSymbolKindTests : TestFixtureTestBase, IClassFixture<Reference
       return ValueTask.CompletedTask;
    }
 
+   /// <summary>
+   /// find_callers accepts an event, so the event that the other tools reject has callers: the raise in its own class,
+   /// and the raise of the virtual event that it overrides.
+   /// </summary>
    [Fact]
-   public async Task FindCallers_Event_ReportsWrongSymbolKind()
+   public async Task FindCallers_Event_ListsTheRaises()
    {
       var tool = new FindCallersTool(Workspace, _lookup);
 
-      await AssertEventRejectedAsync(target => tool.FindCallersAsync(target, cancellationToken: CT), "a method or property");
+      foreach (var target in new SymbolLookup[] { At(31, 40), new LookupByName { Name = Event } })
+      {
+         var result = await tool.FindCallersAsync(target, cancellationToken: CT);
+
+         var callers = result.Data.Callers ?? throw new InvalidOperationException("Compact verbosity lists callers");
+         Assert.Equal(("StateChanged", 2), (result.Data.Symbol.Name, result.Data.TotalCallers));
+         Assert.Equivalent(
+            new (string, int, int, string?)[]
+            {
+               ("EventSourceBase.OnStateChanged", 21, 7, "EventSourceBase.StateChanged"),
+               ("ConcreteEventSource.OnStateChanged", 41, 7, null),
+            },
+            callers.Select(caller => (
+               $"{caller.CallingSymbol?.ContainingType}.{caller.CallingSymbol?.Name}".Replace("CoreTestProject.Types.", ""),
+               caller.Location.Line,
+               caller.Location.Column,
+               caller.Through is { } through ? $"{through.ContainingType}.{through.Name}".Replace("CoreTestProject.Types.", "") : null)),
+            strict: true);
+      }
    }
 
    [Fact]

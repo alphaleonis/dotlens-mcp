@@ -186,7 +186,7 @@ public class PositionalRecordLookupTests : TestFixtureTestBase
       var exception = await Assert.ThrowsAsync<ToolException>(() => tool.FindCallersAsync(position, cancellationToken: CT));
 
       Assert.Equal(
-         (ErrorCodes.WrongSymbolKind, $"Expected a method or property, but the symbol at {position.FilePath}:{line}:{column} is the parameter '{parameter}'"),
+         (ErrorCodes.WrongSymbolKind, $"Expected a method, property or event, but the symbol at {position.FilePath}:{line}:{column} is the parameter '{parameter}'"),
          (exception.Code, exception.Message));
    }
 
