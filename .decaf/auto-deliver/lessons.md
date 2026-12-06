@@ -314,3 +314,8 @@
 - A change to find_references needs RoslynReferenceParityTests in the implementer's filtered list, next to RoslynCallerParityTests: the two pin the same inserted-call sites, and only the full suite caught the second.
 - xUnit v3 `--filter-method` takes a wildcard only at the start or end; an acceptance filter like `*A*B*` matches nothing. Check that each acceptance filter selects at least one test.
 - Binding many synthesized calls: one compilation copy per project, not per declaration. When batching, write a synthesized member with its real accessibility, or a later declaration in the same batch cannot bind to it.
+
+## 2026-12-07 — dotlens-8g07
+- Before dispatch, check every acceptance filter for a mid-pattern wildcard (xUnit v3 matches `*` only at the ends); rewording it in the item first saved a round.
+- A rule keyed on a framework type by name or metadata name also matches a source polyfill; decide by what the compiler requires (members, ref kinds), and test a polyfill both ways.
+- Semantic checks repeated per reference site should use the document's cached semantic model; a fresh compilation model per site made warm find_callers 3–4x slower.
