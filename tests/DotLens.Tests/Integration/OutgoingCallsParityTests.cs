@@ -2,6 +2,7 @@ using System.Diagnostics;
 using DotLens.Infrastructure;
 using DotLens.Infrastructure.Results;
 using DotLens.Infrastructure.SymbolLookup;
+using DotLens.Tools.Analysis;
 using DotLens.Tools.Intelligence;
 using DotLens.Tools.Navigation;
 using DotLens.Tools.Shared;
@@ -5618,6 +5619,103 @@ public static class Uses
    }
 
    /// <summary>
+   /// The using disposes an R3, so the compiler's Dispose call runs R3.Dispose, and R3Re re-implements IDisposable.Dispose
+   /// with a virtual Dispose. Disposing an R3ReSub or an R3ReSubSub through IDisposable runs the override. The call binds
+   /// to R3.Dispose, so find_references lists it there alone.
+   /// </summary>
+   [Fact]
+   public async Task FindCallersAndOutgoingCalls_OverrideOfAReimplementation_ListTheInsertedDisposeThroughTheInterface()
+   {
+      using var workspace = new AdhocWorkspace();
+      var solution = AddOverrideOfAReimplementation(workspace.CurrentSolution, out var document);
+      await AssertNoErrorsAsync(solution);
+      var callers = new List<(string Searched, string? Caller, int Line, int Column, string? Through)>();
+      var references = new List<(string Searched, int Line, int Column)>();
+      foreach (var type in new[] { "R3", "R3Re", "R3ReSub", "R3ReSubSub" })
+      {
+         var member = await GetMemberAsync(solution, document.Project.Id, type, "Dispose");
+         references.AddRange((await FindReferenceSitesAsync(member, solution)).Select(site => (type, site.Line, site.Column)));
+         callers.AddRange((await ReferenceSearch.FindCallersAsync(member, solution, CT))
+            .SelectMany(caller => caller.Sites.Select(site => (type, caller.CallingSymbol?.Name, Line(site.Location), Column(site.Location), site.Through is { } through ? Name(through) : null))));
+      }
+
+      var use = (IMethodSymbol)await GetMemberAsync(solution, document.Project.Id, "U", "Use");
+      var calls = await OutgoingCalls.FindAsync(use, solution, CT);
+
+      const string Dispose = "System.IDisposable.Dispose";
+      Assert.Equivalent(
+         new (string, string?, int, int, string?)[]
+         {
+            ("R3", "Use", 10, 9, null),
+            ("R3Re", "Use", 10, 9, Dispose),
+            ("R3ReSub", "Use", 10, 9, Dispose),
+            ("R3ReSubSub", "Use", 10, 9, Dispose),
+         },
+         callers,
+         strict: true);
+      Assert.Equivalent(new[] { ("R3", 10, 9) }, references, strict: true);
+      Assert.Equal(
+         [
+            ("R3.Dispose", 10, 9, OutgoingCallKind.Using, null),
+            ("R3Re.Dispose", 10, 9, OutgoingCallKind.Using, Dispose),
+            ("R3ReSub.Dispose", 10, 9, OutgoingCallKind.Using, Dispose),
+            ("R3ReSubSub.Dispose", 10, 9, OutgoingCallKind.Using, Dispose),
+         ],
+         calls.Select(call => (Name(call.Callee), Line(call.Location), Column(call.Location), call.Kind, call.Through is { } through ? Name(through) : null)));
+      await AssertEachCallListedByFindCallersAsync(solution, use, calls);
+   }
+
+   /// <summary>
+   /// The sites of <see cref="FindCallersAndOutgoingCalls_OverrideOfAReimplementation_ListTheInsertedDisposeThroughTheInterface"/>
+   /// through the tools that list them. analyze_method's callers come from find_references, which lists the using under
+   /// R3.Dispose alone. R3ReSub.Dispose and R3ReSubSub.Dispose are overrides, which find_unused_code never reports.
+   /// </summary>
+   [Fact]
+   public async Task Tools_OverrideOfAReimplementation_ListTheInsertedDisposeThroughTheInterface()
+   {
+      using var workspace = new AdhocWorkspace();
+      var solution = AddOverrideOfAReimplementation(workspace.CurrentSolution, out var document);
+      var view = FakeWorkspace(solution, document);
+      var subLookup = new LookupByName { Name = "R3ReSub.Dispose" };
+      var useLookup = new LookupByName { Name = "U.Use" };
+
+      var callers = await new FindCallersTool(view, new SymbolLookupService(view)).FindCallersAsync(subLookup, cancellationToken: CT);
+      var incoming = await new AnalyzeMethodTool(view, new SymbolLookupService(view)).AnalyzeMethodAsync(subLookup, IncludeCalls.Incoming, cancellationToken: CT);
+      var callees = await new GetOutgoingCallsTool(view, new SymbolLookupService(view)).GetOutgoingCallsAsync(useLookup, cancellationToken: CT);
+      var outgoing = await new AnalyzeMethodTool(view, new SymbolLookupService(view)).AnalyzeMethodAsync(useLookup, IncludeCalls.Outgoing, cancellationToken: CT);
+      var unused = await new FindUnusedCodeTool(view).FindUnusedCodeAsync(includeInternal: true, symbolKindFilter: SymbolKindFilter.Method, cancellationToken: CT);
+
+      const string Dispose = "System.IDisposable.Dispose";
+      Assert.Equal(
+         ["Use@10:9 through System.IDisposable.Dispose"],
+         (callers.Data.Callers ?? throw new InvalidOperationException("Compact verbosity lists callers"))
+            .Select(caller => $"{caller.CallingSymbol?.Name}@{caller.Location.Line}:{caller.Location.Column}{(caller.Through is { } through ? $" through {through.ContainingType}.{through.Name}" : "")}"));
+      Assert.Equal(1, callers.Data.TotalCallers);
+      Assert.Empty(incoming.Data.Callers ?? throw new InvalidOperationException("Compact verbosity lists callers"));
+      Assert.Equal(0, incoming.Data.CallerCount);
+      Assert.Equal(
+         [
+            ("R3.Dispose", Kinds(OutgoingCallKind.Using), null),
+            ("R3Re.Dispose", Kinds(OutgoingCallKind.Using), Dispose),
+            ("R3ReSub.Dispose", Kinds(OutgoingCallKind.Using), Dispose),
+            ("R3ReSubSub.Dispose", Kinds(OutgoingCallKind.Using), Dispose),
+         ],
+         CalleesWithThrough(callees));
+      Assert.Equal(4, callees.Data.OutgoingCallCount);
+      Assert.Equal(
+         [
+            ("R3.Dispose", 10, 9, OutgoingCallKind.Using, null),
+            ("R3Re.Dispose", 10, 9, OutgoingCallKind.Using, Dispose),
+            ("R3ReSub.Dispose", 10, 9, OutgoingCallKind.Using, Dispose),
+            ("R3ReSubSub.Dispose", 10, 9, OutgoingCallKind.Using, Dispose),
+         ],
+         (outgoing.Data.OutgoingCalls ?? throw new InvalidOperationException("Compact verbosity lists outgoing calls"))
+            .Select(call => (Describe(call.Symbol), call.CallSite.Line, call.CallSite.Column, call.Kind, call.Through is { } through ? Describe(through) : null)));
+      Assert.Equal(4, outgoing.Data.OutgoingCallCount);
+      Assert.Equal(["U.Use"], unused.Data.UnusedSymbols.Select(symbol => $"{symbol.ContainingType}.{symbol.Name}"));
+   }
+
+   /// <summary>
    /// Asserts that find_callers on each callee of <paramref name="calls"/> lists the call's site under
    /// <paramref name="method"/> with the same through.
    /// </summary>
@@ -5631,6 +5729,31 @@ public static class Uses
                && caller.Sites.Any(site => IsAt(site.Location, call.Location) && site.Through?.ToDisplayString() == call.Through?.ToDisplayString())),
             $"find_callers on {call.Callee.ToDisplayString()} does not list {method.Name} at {Line(call.Location)}:{Column(call.Location)} through {call.Through?.ToDisplayString()}");
       }
+   }
+
+   /// <summary>
+   /// Returns the solution with one project in which R3Re re-implements IDisposable.Dispose with a virtual Dispose that
+   /// R3ReSub and R3ReSubSub override, and U.Use disposes an R3 with a using.
+   /// </summary>
+   private static Solution AddOverrideOfAReimplementation(Solution solution, out Document document)
+   {
+      var code = """
+using System;
+public class R3 : IDisposable { public void Dispose() { } }
+public class R3Re : R3, IDisposable { public new virtual void Dispose() { } }
+public class R3ReSub : R3Re { public override void Dispose() { } }
+public class R3ReSubSub : R3ReSub { public override void Dispose() { } }
+public static class U
+{
+    public static void Use(R3 r)
+    {
+        using (r) { }
+    }
+}
+""";
+      (solution, var projectId) = AddProject(solution, "Reimplemented", "Reimplemented", [], [("Reimplemented.cs", code)]);
+      document = (solution.GetProject(projectId) ?? throw new InvalidOperationException("The solution holds the project")).Documents.Single();
+      return solution;
    }
 
    /// <summary>

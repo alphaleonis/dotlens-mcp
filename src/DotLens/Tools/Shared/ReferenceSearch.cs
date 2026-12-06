@@ -492,13 +492,15 @@ internal static class ReferenceSearch
 
    /// <summary>
    /// Finds the members that the classes in source derived from a class map an interface member to, when that class's
-   /// own implementation differs: the members that re-implement it. Each search is kept by class and interface member.
+   /// own implementation differs: the members that re-implement it, and their overrides. Each search is kept by class
+   /// and interface member.
    /// </summary>
    /// <remarks>
    /// An inserted Dispose or DisposeAsync call on a value of a class binds to the class's implementation, see
    /// <see cref="ImplicitCalls.BindDispose"/>. Through the interface member, the call runs a re-implementation when the
-   /// value is of the derived class, so find-callers on the re-implementation lists the call. A written call of the
-   /// class's member names that member and runs no re-implementation.
+   /// value is of the derived class, or an override of it when the value is of a class that overrides it. So
+   /// find-callers on the re-implementation and on its overrides lists the call. A written call of the class's member
+   /// names that member and runs no re-implementation.
    /// </remarks>
    internal sealed class Reimplementations(Solution solution)
    {
@@ -506,7 +508,8 @@ internal static class ReferenceSearch
 
       /// <summary>
       /// Returns the members in source that a class derived from <paramref name="receiver"/> maps
-      /// <paramref name="interfaceMember"/> to, other than the implementation of <paramref name="receiver"/> itself.
+      /// <paramref name="interfaceMember"/> to, other than the implementation of <paramref name="receiver"/> itself,
+      /// and their overrides in source, transitively.
       /// </summary>
       /// <returns>The members' original definitions, or an empty list when the receiver is no class.</returns>
       public async Task<List<ISymbol>> FindAsync(IMethodSymbol interfaceMember, ITypeSymbol? receiver, CancellationToken cancellationToken)
@@ -542,6 +545,18 @@ internal static class ReferenceSearch
                   && (own is null || !IsSameSymbol(implementation, own))
                   && !IsAmong(implementation, found))
                   found.Add(implementation.OriginalDefinition);
+            }
+         }
+
+         // A class that overrides a re-implementation inherits the interface mapping to it, so the mapping names the
+         // re-implementation and not the override that runs.
+         foreach (var reimplementation in found.Where(CanBeOverridden).ToList())
+         {
+            foreach (var overriding in await FindOverridesAsync(reimplementation, solution, cancellationToken))
+            {
+               var candidate = overriding.OriginalDefinition;
+               if (IsInSource(candidate) && OverridesMember(candidate, reimplementation) && !IsAmong(candidate, found))
+                  found.Add(candidate);
             }
          }
 
@@ -1269,8 +1284,8 @@ internal static class ReferenceSearch
    /// The calls are those that bind to the members find-callers follows for a written call: the symbol, the members it
    /// overrides or implements, the members that override or implement it, see <see cref="FindCalledMemberAsync"/>, and
    /// the members of <paramref name="shared"/>. A Dispose or DisposeAsync call that binds to a type's implementation
-   /// also counts through the interface member when the symbol re-implements that member, see
-   /// <see cref="Reimplementations"/>. The scan covers the shapes of the symbol, of each member it overrides or
+   /// also counts through the interface member when the symbol re-implements that member or overrides a member that
+   /// does, see <see cref="Reimplementations"/>. The scan covers the shapes of the symbol, of each member it overrides or
    /// implements and of the shared members, as the shapes follow the names that the compiler looks members up by, and
    /// the members below the symbol share those names, see <see cref="GetInsertedCallShapesAsync"/>.
    /// </remarks>
