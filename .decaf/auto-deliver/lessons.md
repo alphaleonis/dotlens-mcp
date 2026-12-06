@@ -272,3 +272,10 @@
 - The DotLens MCP server in an agent's session is the installed release, not the branch. It is a clean v1.1.0 reference for CHANGELOG contrasts, but any "DotLens tool bug" seen through it must be re-checked at HEAD before filing.
 - A CHANGELOG written during a plan drifts silently: the plan never touched it, so every entry described pre-plan rules. Rewrite it from probes on both the release and HEAD, not from commit messages.
 - A pure deletion of ~2300 lines passed a six-tool differential with zero changes; instrumenting the removed gate (does it ever disagree with the check that stays?) was the cheapest proof it was redundant.
+
+## 2026-12-06 — dotlens-jbwx group (jbwx, j1dn, tdph)
+- A declaration-only rule that walks every override of a member (Rule 1) must be timed on the most-overridden member in the solution (object.ToString on DotLens): the first version cost 30x there and gained nothing. Ask for timings on that member in the implementer brief, not after.
+- A name pre-filter on "which interface members does this override implement" is unsound: Roslyn's FindImplementedInterfaceMembersAsync also maps through classes derived from the containing type. Cache per query instead.
+- Widening a shared rule changes expectations in tests the spec never named. Brief the implementer to stop and list them; approve gains that follow the rule directly and route anything that looks like a rule choice to open questions.
+- A test run's `--no-build` wrapper silently reuses a stale build; ask for a rebuild before the run that counts.
+- The review coordinator can hand back before its own solo reviewer finishes; resume it with "wait for your reviewer" instead of dispatching again.

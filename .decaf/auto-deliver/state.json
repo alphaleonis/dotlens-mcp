@@ -2,10 +2,10 @@
   "plan": "dotlens-bomn",
   "tracker": "nibs",
   "integration_branch": "deliver/dotlens-bomn",
-  "current_phase": "dotlens-jbwx",
+  "current_phase": "dotlens-5jbi",
   "step": "EXECUTE",
   "review_spec": "bugs",
-  "note": "Second run on bomn: four refined items. Group 1 (find_callers area): dotlens-jbwx, dotlens-j1dn, dotlens-tdph, one implementer, commit per item, one review; reflection in phases/dotlens-jbwx. Then dotlens-5jbi (get_diagnostics) alone.",
+  "note": "Second run on bomn: four refined items. Group 1 (find_callers area): dotlens-jbwx, dotlens-j1dn, dotlens-tdph, one implementer, commit per item, one review; reflection in phases/dotlens-jbwx. Then dotlens-5jbi (get_diagnostics) alone. Group 1 closed (3504ee0, f0838db, 0bdda89; just check 3224/2 skipped). Now dotlens-5jbi alone.",
   "exit": "",
   "started_at": "2026-11-25T09:09:27Z",
   "updated_at": "2026-12-06T00:09:05Z"
