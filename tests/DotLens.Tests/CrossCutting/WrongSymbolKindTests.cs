@@ -42,7 +42,10 @@ public class WrongSymbolKindTests : TestFixtureTestBase, IClassFixture<Reference
 
    /// <summary>
    /// find_callers accepts an event, so the event that the other tools reject has callers: the raise in its own class,
-   /// and the raise of the virtual event that it overrides.
+   /// and the raise at 21:7 through the virtual event that it overrides.
+   ///
+   /// The raise at 21:7 loads the base declaration's own backing field, so handlers added through the override never
+   /// run on it. That site is an over-report, which the permissive rule for caller analysis accepts.
    /// </summary>
    [Fact]
    public async Task FindCallers_Event_ListsTheRaises()
