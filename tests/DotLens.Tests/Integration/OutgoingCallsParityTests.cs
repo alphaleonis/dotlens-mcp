@@ -692,11 +692,11 @@ public class Outer<U> where U : IMark
    }
 
    /// <summary>
-   /// The type parameters require new(), allow a ref struct or do neither. NoCtor has no public parameterless
-   /// constructor, AbstractRes is abstract, and only RefRes is a ref struct.
+   /// The type parameters require new(), allow a ref struct or do neither, and some implementations fail each rule.
+   /// find_callers lists the using under every Dispose, see <see cref="UnderEveryImplementation"/>.
    /// </summary>
    [Fact]
-   public async Task OutgoingCallsAndFindCallers_TypeParameterConstraints_ReachOnlyTheTypesThatMeetNewAndRefStruct()
+   public async Task OutgoingCallsAndFindCallers_NewAndRefStructConstraints_ListUnderEveryImplementation()
    {
       var code = @"
 using System;
@@ -922,12 +922,11 @@ namespace T
    }
 
    /// <summary>
-   /// The type parameter requires unmanaged, so a struct passes when some construction of it is unmanaged. Its fields, a
-   /// field-like event, an auto-property, a captured primary constructor parameter and the constraints of its type
-   /// parameters decide that.
+   /// T requires unmanaged, over structs whose members and type parameters decide whether they can be unmanaged.
+   /// find_callers and find_references list the using under every Dispose, see <see cref="UnderEveryImplementation"/>.
    /// </summary>
    [Fact]
-   public async Task OutgoingCallsAndFindCallers_UnmanagedConstraint_ReachOnlyTheStructsThatCanBeUnmanaged()
+   public async Task OutgoingCallsAndFindCallers_UnmanagedConstraint_ListUnderEveryImplementation()
    {
       var code = @"
 using System;
@@ -984,13 +983,11 @@ public static class Uses
    }
 
    /// <summary>
-   /// T is constrained by type parameters that require IDisposable and IOther, directly, through a further type
-   /// parameter, with a class or beside IOther itself. OnlyRes and PlainHolder lack IOther, and Both is no Holder. The
-   /// other methods constrain X by a type parameter with a class, new(), base class or ref struct constraint, directly
-   /// or through a further type parameter.
+   /// T is constrained by several type parameters, directly or through further ones, and some types fail a constraint.
+   /// find_callers and find_references list the using under every Dispose, see <see cref="UnderEveryImplementation"/>.
    /// </summary>
    [Fact]
-   public async Task OutgoingCallsAndFindCallers_SeveralTypeParameterConstraints_ReachOnlyTheTypesThatMeetEveryConstraint()
+   public async Task OutgoingCallsAndFindCallers_SeveralTypeParameterConstraints_ListUnderEveryImplementation()
    {
       var code = @"
 using System;
@@ -1059,14 +1056,11 @@ public static class Uses
    }
 
    /// <summary>
-   /// X is bound by a type parameter Y, directly or through a further type parameter. The new(), class or ref struct
-   /// rule of Y leaves some types no type argument that they match and that meets every constraint of Y. No class from
-   /// Leaf or GLeaf&lt;T&gt; up to Mid, and none from AbsLeaf up to AbsMid, has a public parameterless constructor. S12
-   /// and Ref12 implement I1 and I2 apart, and SBoth and RefBoth implement I12, which extends both. Each class
-   /// implements IDisposable with a Dispose of its own, so that each Dispose runs only on its own type.
+   /// X is bound by a type parameter Y whose new(), class or ref struct rule leaves some types no type argument for Y.
+   /// find_callers and find_references list the using under every Dispose, see <see cref="UnderEveryImplementation"/>.
    /// </summary>
    [Fact]
-   public async Task OutgoingCallsAndFindCallers_BoundWithoutOneTypeArgumentForEveryConstraint_DoNotReachTheType()
+   public async Task OutgoingCallsAndFindCallers_BoundWithNewClassOrRefStructRule_ListUnderEveryImplementation()
    {
       var code = @"
 using System;
@@ -1137,10 +1131,11 @@ public static class Uses
    }
 
    /// <summary>
-   /// R2 implements IRes for int?, which neither a struct nor an unmanaged type argument can be.
+   /// The receivers' type arguments require struct or unmanaged, and R2 implements IRes for int?, which can be neither.
+   /// find_callers and find_references list each using and loop under every Dispose.
    /// </summary>
    [Fact]
-   public async Task OutgoingCallsAndFindCallers_StructAndUnmanagedConstraints_DoNotReachANullableTypeArgument()
+   public async Task OutgoingCallsAndFindCallers_StructAndUnmanagedConstraintsBesideANullableTypeArgument_ListUnderEveryImplementation()
    {
       var code = @"
 using System;
@@ -1190,11 +1185,11 @@ public static class Uses
    }
 
    /// <summary>
-   /// RN implements IRes for int?, which meets only object, ValueType and its own type as a constraint type, so no
-   /// interface constraint of a bound, directly or through a further type parameter. RI implements IRes for int.
+   /// X is bound by a type parameter Y, directly or through a further one, and RN implements IRes for int?.
+   /// find_callers and find_references list the using under every Dispose, see <see cref="UnderEveryImplementation"/>.
    /// </summary>
    [Fact]
-   public async Task OutgoingCallsAndFindCallers_NullableArgumentUnderABound_ReachesOnlyTheBoundsThatObjectOrItselfMeets()
+   public async Task OutgoingCallsAndFindCallers_NullableArgumentUnderABound_ListUnderEveryImplementation()
    {
       var code = @"
 using System;
@@ -1243,14 +1238,11 @@ public static class Uses
    }
 
    /// <summary>
-   /// The struct's X is bound by a type parameter Y, directly or through a further type parameter Z, so an unmanaged X
-   /// needs a type argument for Y that it matches and that meets every constraint of Y: itself, object, or an interface
-   /// it implements, and for an enum also System.Enum and its interfaces. A bound with class and new() leaves only
-   /// object, which meets no interface or Enum constraint, and an enum implements no I1. One, Both and Kind give some
-   /// of the structs an unmanaged construction.
+   /// T requires unmanaged, and each struct's X is bound by a type parameter Y, directly or through a further one.
+   /// find_callers and find_references list the using under every Dispose, see <see cref="UnderEveryImplementation"/>.
    /// </summary>
    [Fact]
-   public async Task OutgoingCallsAndFindCallers_UnmanagedConstraintThroughABound_ReachOnlyTheStructsWhoseBoundAStructArgumentMeets()
+   public async Task OutgoingCallsAndFindCallers_UnmanagedConstraintThroughABound_ListUnderEveryImplementation()
    {
       var code = @"
 using System;
@@ -1341,14 +1333,11 @@ public static class Uses
    }
 
    /// <summary>
-   /// A type parameter can hold a value whose own type fails a constraint, through a type argument that the value
-   /// converts to and that meets every constraint. DerivedNoCtor and CompDerived have no parameterless constructor,
-   /// the structs box to an interface, RD converts to IRes&lt;BaseNew&gt; by variance, and EqDerived is no
-   /// IEquatable&lt;EqDerived&gt;. SOther boxes only to interfaces that are no IComparable of themselves, and IRes&lt;S&gt;
-   /// has no variant conversion, so neither reaches Self or VarClass.
+   /// T requires new(), class or IComparable or IEquatable of itself, which some types meet only through a conversion.
+   /// find_callers and find_references list the using under every Dispose, see <see cref="UnderEveryImplementation"/>.
    /// </summary>
    [Fact]
-   public async Task OutgoingCallsAndFindCallers_NewOrClassConstraint_ReachTheTypesThatConvertToATypeArgumentMeetingEveryConstraint()
+   public async Task OutgoingCallsAndFindCallers_NewOrClassConstraint_ListUnderEveryImplementation()
    {
       var code = @"using System;
 
@@ -1417,12 +1406,11 @@ public static class Uses
    }
 
    /// <summary>
-   /// An enum implements only the interfaces of System.Enum, none of them generic, so no enum meets IEquatable or
-   /// IComparable of a type argument, and System.Enum meets neither. A ref struct meets IEnumerable&lt;object&gt;
-   /// through its IEnumerable&lt;string&gt;, as the compiler accepts the variant conversion for a constraint.
+   /// The constraint types name the type parameter beside an Enum constraint, and a ref struct meets one by variance.
+   /// find_callers and find_references list the using under every Dispose, see <see cref="UnderEveryImplementation"/>.
    /// </summary>
    [Fact]
-   public async Task OutgoingCallsAndFindCallers_ConstraintTypesOverATypeParameter_ReachOnlyTheTypesWhoseConstructionsCompile()
+   public async Task OutgoingCallsAndFindCallers_ConstraintTypesOverATypeParameter_ListUnderEveryImplementation()
    {
       var code = @"using System;
 using System.Collections;
@@ -1733,11 +1721,11 @@ public static class Uses
    }
 
    /// <summary>
-   /// The constraint types are interfaces nested in generic types, with the type parameter in an outer type, in both
-   /// types, two levels out, in an array, or nowhere. Each class implements one construction of them.
+   /// The constraint types are interfaces nested in generic types, and each class implements one construction of them.
+   /// find_callers and find_references list the using under every Dispose, see <see cref="UnderEveryImplementation"/>.
    /// </summary>
    [Fact]
-   public async Task OutgoingCallsAndFindCallers_ConstraintTypeNestedInAGenericType_ReachOnlyTheTypesOfItsConstruction()
+   public async Task OutgoingCallsAndFindCallers_ConstraintTypeNestedInAGenericType_ListUnderEveryImplementation()
    {
       var code = @"using System;
 
@@ -1799,13 +1787,11 @@ public static class Uses
    }
 
    /// <summary>
-   /// Each class implements an interface over a construction of its own type parameter X: a type nested in a generic
-   /// over X, a List of X, an array of X, a type two levels into a generic over X, or itself. A construction over X
-   /// matches only a receiver or a constraint of the same shape, so no X makes Outer&lt;X&gt;.Inner a Bar or an
-   /// Outer&lt;int&gt;.Other. IVar is covariant, so VarImpl also converts to IVar&lt;IEnumerable&lt;int&gt;&gt; and IVar&lt;object&gt;.
+   /// Each class implements an interface over a List, an array or another construction of its own type parameter.
+   /// find_callers and find_references list the using under every Dispose, see <see cref="UnderEveryImplementation"/>.
    /// </summary>
    [Fact]
-   public async Task OutgoingCallsAndFindCallers_TypeArgumentOverATypeParameter_ReachOnlyTheReceiversOfItsShape()
+   public async Task OutgoingCallsAndFindCallers_TypeArgumentOverATypeParameter_ListUnderEveryImplementation()
    {
       var code = @"using System;
 using System.Collections.Generic;
@@ -1890,13 +1876,11 @@ public static class Uses
    }
 
    /// <summary>
-   /// A constraint of Y names X or a further type parameter Z, in an invariant or a variant position, in an array or in
-   /// a nested type. The Pair methods use a free Y twice or bind it to a class or an interface, and OutBox uses Y in a
-   /// variant and an invariant position. OutDerived runs the Dispose of OutParent.
+   /// A constraint of Y names X or Z in a variant or invariant position, in an array or in a nested type.
    /// find_callers and find_references list the using under every Dispose, see <see cref="UnderEveryImplementation"/>.
    /// </summary>
    [Fact]
-   public async Task OutgoingCallsAndFindCallers_ConstraintTypesOverAnotherTypeParameter_ReachOnlyTheTypesOfAConstructionThatCompiles()
+   public async Task OutgoingCallsAndFindCallers_ConstraintTypesOverAnotherTypeParameter_ListUnderEveryImplementation()
    {
       var code = """
 using System;
@@ -1985,14 +1969,11 @@ public static class Uses
    }
 
    /// <summary>
-   /// Y takes its type argument from IBox, IOut or IIn of Y, and X reaches it only through a variance, boxing, array
-   /// covariance or ref struct interface conversion, through another type parameter Z, or as the bound of Y in MRev.
-   /// The receivers of the To methods take an array through a covariant IOutRes, and ArrayUses constrains an array type
-   /// argument by IEnumerable or IList of object.
+   /// X converts to the type argument of Y only by variance, boxing, array covariance or a ref struct's interface.
    /// find_callers and find_references list the using under every Dispose, see <see cref="UnderEveryImplementation"/>.
    /// </summary>
    [Fact]
-   public async Task OutgoingCallsAndFindCallers_TypeArgumentReachedByAConversion_ReachTheTypesOfAConstructionThatCompiles()
+   public async Task OutgoingCallsAndFindCallers_TypeArgumentThroughAConversion_ListUnderEveryImplementation()
    {
       var code = """
 using System;
@@ -2087,13 +2068,11 @@ public static class ArrayUses
    }
 
    /// <summary>
-   /// Each type parameter that X converts to takes, through another constraint, a type that X reaches only by a variant
-   /// conversion. Cycle1 to Cycle6 hold every order of X's constraints, and ZFirst and YFirst two orders of another
-   /// shape. CIB reaches IInB of Sub0 by contravariance, while no IIn0 is an IBox.
+   /// X converts to the type argument of another constraint only by variance, in every order of X's constraints.
    /// find_callers and find_references list the using under every Dispose, see <see cref="UnderEveryImplementation"/>.
    /// </summary>
    [Fact]
-   public async Task OutgoingCallsAndFindCallers_TypeParameterBoundByAVariantConversion_ReachTheTypesOfAConstructionThatCompilesInAnyConstraintOrder()
+   public async Task OutgoingCallsAndFindCallers_TypeParameterBoundByAVariantConversion_ListUnderEveryImplementationInEveryConstraintOrder()
    {
       var code = """
 using System;
@@ -2170,13 +2149,11 @@ public static class InUses
    }
 
    /// <summary>
-   /// A reference type array reaches W through IOut, and W's IList, ICollection or IReadOnlyList constraint takes the
-   /// array by array covariance, as in ArrayCov&lt;KArr, S[], B&gt;. ArraySelf, StructArray and BoxOfList take an array
-   /// of a type that the source's element converts to, and StructList an array as a struct.
+   /// A reference type array meets an IList, ICollection or IReadOnlyList constraint through IOut and array covariance.
    /// find_callers and find_references list the using under every Dispose, see <see cref="UnderEveryImplementation"/>.
    /// </summary>
    [Fact]
-   public async Task OutgoingCallsAndFindCallers_ReferenceArrayAgainstACollectionConstraint_ReachTheTypesOfAConstructionThatCompiles()
+   public async Task OutgoingCallsAndFindCallers_ReferenceArrayAgainstACollectionConstraint_ListUnderEveryImplementation()
    {
       var code = """
 using System;
@@ -2236,13 +2213,11 @@ public static class Uses
    }
 
    /// <summary>
-   /// Box1 to Box6 and List1 to List6 hold every order of X's constraints. CIBS, CInArr and KOrd reach a type
-   /// parameter through IIn0 or an array before another constraint binds that parameter. No construction compiles for
-   /// them.
+   /// X's constraints come in every order, and some types convert to a type parameter before a constraint binds it.
    /// find_callers and find_references list the using under every Dispose, see <see cref="UnderEveryImplementation"/>.
    /// </summary>
    [Fact]
-   public async Task OutgoingCallsAndFindCallers_ConversionThatTheSearchCannotList_ReachTheSameTypesInEveryConstraintOrder()
+   public async Task OutgoingCallsAndFindCallers_ConversionAheadOfTheBindingConstraint_ListUnderEveryImplementationInEveryConstraintOrder()
    {
       var code = """
 using System;
@@ -2301,13 +2276,11 @@ public static class Uses
    }
 
    /// <summary>
-   /// D converts to 12 types, so each type argument IOut2&lt;D, D&gt; of K9 and K9N converts to 12 × 12 + 1 = 145 types,
-   /// and their count of combinations, 145 to the ninth, is past the range of a long. IOut9 is an IBox of one of its
-   /// constructions, which a construction of SelfBox over K9 takes, and IOut9N is no IBox. The time bound only guards
-   /// against a hang.
+   /// The nine variant type arguments of K9 and K9N each convert to 145 types. The time bound guards against a hang.
+   /// find_callers and find_references list the using under every Dispose, see <see cref="UnderEveryImplementation"/>.
    /// </summary>
    [Fact]
-   public async Task OutgoingCallsAndFindCallers_ReceiverWithNineVariantTypeArguments_EndPromptlyAndReachTheTypesOfAConstructionThatCompiles()
+   public async Task OutgoingCallsAndFindCallers_ReceiverWithNineVariantTypeArguments_ListUnderEveryImplementationWithinTheTimeBound()
    {
       var code = """
 using System;
@@ -2355,11 +2328,11 @@ public static class Uses
    }
 
    /// <summary>
-   /// Each of A, B and C takes one of 145 types from KK, see the test above for the count, and only IIn of IT3 over all
-   /// three rules them out, so no construction of Slow over KK compiles. The time bound only guards against a hang.
+   /// Each of A, B and C takes one of 145 types from KK. The time bound guards against a hang.
+   /// find_callers and find_references list the using under KK's Dispose, its only implementation.
    /// </summary>
    [Fact]
-   public async Task OutgoingCallsAndFindCallers_ThreeTypeParametersWithManyTypesEach_EndPromptlyWithThePermissiveAnswer()
+   public async Task OutgoingCallsAndFindCallers_ThreeTypeParametersWithManyTypesEach_ListUnderTheImplementationWithinTheTimeBound()
    {
       var code = """
 using System;
@@ -2409,12 +2382,11 @@ public static class Uses
    }
 
    /// <summary>
-   /// P1 to P120 hold every order of X's five constraint types. KK gives A, B and C 145 types each, see the nine type
-   /// argument test for the count, and IIn of IT1 rules out each type of A at once. No construction compiles for KK, and
-   /// one with D for A, B and C compiles for KOk.
+   /// P1 to P120 hold every order of X's five constraint types, and A, B and C each take 145 types from KK.
+   /// get_outgoing_calls, find_callers and find_references list the using under every Dispose.
    /// </summary>
    [Fact]
-   public async Task OutgoingCallsAndFindCallers_ConstraintsThatTheStepBudgetCouldCut_ReachTheSameTypesInEveryConstraintOrder()
+   public async Task OutgoingCallsAndFindCallers_FiveConstraintTypesInEveryOrder_ListUnderEveryImplementation()
    {
       var header = """
 using System;
@@ -2520,11 +2492,11 @@ public static class Uses
    }
 
    /// <summary>
-   /// The receivers hold a type argument Y whose bound Z is an IBox of Y, invariantly, covariantly and through the
-   /// IEnumerator&lt;Y&gt; of a foreach. Only the types over BSelf and CSelf have a construction that compiles.
+   /// The receivers hold a type argument Y whose bound Z is an IBox of Y, invariantly, covariantly and in a foreach.
+   /// find_callers and find_references list each using and loop under every Dispose and MoveNext.
    /// </summary>
    [Fact]
-   public async Task OutgoingCallsAndFindCallers_ReceiverOverAChainedTypeParameter_ReachOnlyTheTypesOfAConstructionThatCompiles()
+   public async Task OutgoingCallsAndFindCallers_ReceiverOverAChainedTypeParameter_ListUnderEveryImplementation()
    {
       var code = """
 using System;
@@ -3113,15 +3085,11 @@ public static class Uses
    }
 
    /// <summary>
-   /// Each receiver repeats a type parameter or uses it inside another type argument, so a construction compiles
-   /// only when one type argument fits every place of the parameter. InSame's T is Base for IMarks, a type argument
-   /// that converts to IMark without being it. The Impl types fit Same with int for U, except ImplBad, whose
-   /// List&amp;lt;U&amp;gt; is no string. D4 and A4 differ four type arguments deep. In Same, OccL and OccR need U to hold
-   /// itself and SV needs one type argument for a struct and a class, while in Listed only OccL needs U to hold itself.
-   /// M3 needs U to be int and string in Same3. MixArr's U sits in a contravariant position, so object fits it.
+   /// Each receiver repeats a type parameter or uses it inside another type argument.
+   /// find_callers and find_references list the using under every Dispose, see <see cref="UnderEveryImplementation"/>.
    /// </summary>
    [Fact]
-   public async Task OutgoingCallsAndFindCallers_ReceiverThatRepeatsATypeParameter_ReachOnlyTheTypesOfAConstructionThatCompiles()
+   public async Task OutgoingCallsAndFindCallers_ReceiverThatRepeatsATypeParameter_ListUnderEveryImplementation()
    {
       var code = """
 using System;
@@ -3231,15 +3199,11 @@ public static class Uses
    }
 
    /// <summary>
-   /// Merge and Use take a receiver that names the T of their own type, the type parameter that Keyed and Wrap
-   /// implement IPair over. PTup and PTupL differ only in tuple element names, and PNull only in a nullable
-   /// annotation. Chain and ChainR need int and string for one T, as do ImplN and ImplNR for a class T, so each pair
-   /// gets one answer whatever the order of its type arguments. GSame and GList repeat their own type parameter, which takes one
-   /// type argument for all its places in either order. Witness holds a construction that compiles for each type that
-   /// has one.
+   /// The receivers name the T of their own type or chain type parameters, with tuple names and nullable annotations.
+   /// find_callers and find_references list the using under every Dispose, see <see cref="UnderEveryImplementation"/>.
    /// </summary>
    [Fact]
-   public async Task OutgoingCallsAndFindCallers_TypeParametersSharedOrChainedAcrossTheMatch_ReachOnlyTheTypesOfAConstructionThatCompiles()
+   public async Task OutgoingCallsAndFindCallers_ReceiversThatShareOrChainTypeParameters_ListUnderEveryImplementation()
    {
       var code = """
 #nullable enable
@@ -3379,15 +3343,11 @@ public static class Witness
    }
 
    /// <summary>
-   /// The receivers hold dynamic where the implementing type holds object, and nint where it holds IntPtr, which the
-   /// compiler's identity conversion takes as one type, also as a type argument. A type parameter that takes dynamic
-   /// meets its new(), class and struct constraints as object would, in either order of the type arguments. No type
-   /// argument fits both the class T of CJ and CJR and the struct V of GSV and GSVR. P1, P2 and P2R mirror one another
-   /// against GS3 and GS3R, whose own type parameter repeats. The code declares DynamicAttribute, which the test
-   /// references lack. Witness holds a construction that compiles for each type that has one.
+   /// The receivers hold dynamic or nint where the implementing types hold object or IntPtr. The code declares
+   /// DynamicAttribute, which the test references lack. The callers are <see cref="UnderEveryImplementation"/>.
    /// </summary>
    [Fact]
-   public async Task OutgoingCallsAndFindCallers_DynamicWhereTheImplementingTypeHoldsObject_ReachTheTypesOfAConstructionThatCompiles()
+   public async Task OutgoingCallsAndFindCallers_DynamicWhereTheImplementingTypeHoldsObject_ListUnderEveryImplementation()
    {
       var code = """
 using System;
@@ -3582,11 +3542,11 @@ public static class Witness
    }
 
    /// <summary>
-   /// X is held through IIn of an array of a type parameter, so X's type argument needs the array type to convert to
-   /// the type argument of its IIn.
+   /// X is held through IIn of an array of a type parameter.
+   /// find_callers and find_references list the using under every Dispose, see <see cref="UnderEveryImplementation"/>.
    /// </summary>
    [Fact]
-   public async Task OutgoingCallsAndFindCallers_ContravariantConstraintOverAnArray_ReachOnlyTheTypesOfAConstructionThatCompiles()
+   public async Task OutgoingCallsAndFindCallers_ContravariantConstraintOverAnArray_ListUnderEveryImplementation()
    {
       var code = """
 using System;
