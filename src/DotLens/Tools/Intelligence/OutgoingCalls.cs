@@ -133,12 +133,12 @@ internal static class OutgoingCalls
 
             var candidates = root.DescendantNodesAndSelf().Where(node => ImplicitCalls.IsCandidate(node, AllShapes));
             foreach (var site in ImplicitCalls.Find(model, root, candidates, AllShapes, cancellationToken))
-               calls.Add(model, site.Member, site.Location, GetKind(site.Shape));
+               calls.Add(model, site, GetKind(site.Shape));
          }
 
          // A type declaration holds only the params collection of its implicit base call, a shape that walks no operations.
          foreach (var site in ImplicitCalls.Find(model, declaration, ownCandidates, ImplicitCallShapes.CollectionExpression, cancellationToken))
-            calls.Add(model, site.Member, site.Location, GetKind(site.Shape));
+            calls.Add(model, site, GetKind(site.Shape));
       }
 
       return await calls.ToSourceOrderedListAsync(cancellationToken);
@@ -334,32 +334,44 @@ internal static class OutgoingCalls
    /// </summary>
    private sealed class CallList(Solution solution)
    {
-      private readonly List<(SemanticModel Model, ISymbol Callee, Location Location, OutgoingCallKind Kind)> _found = [];
+      private readonly List<(SemanticModel Model, ISymbol Callee, Location Location, OutgoingCallKind Kind, ImplicitCallSite? Site)> _found = [];
       private readonly ReferenceSearch.CallTargets _callTargets = new(solution);
 
       /// <summary>
       /// Adds a call that binds to <paramref name="callee"/>, see <see cref="ToSourceOrderedListAsync"/>.
       /// </summary>
-      public void Add(SemanticModel model, ISymbol? callee, Location location, OutgoingCallKind kind)
+      public void Add(SemanticModel model, ISymbol? callee, Location location, OutgoingCallKind kind) =>
+         Add(model, callee, location, kind, site: null);
+
+      /// <summary>
+      /// Adds a call that the compiler inserts, see <see cref="ToSourceOrderedListAsync"/>.
+      /// </summary>
+      public void Add(SemanticModel model, ImplicitCallSite site, OutgoingCallKind kind) =>
+         Add(model, site.Member, site.Location, kind, site);
+
+      private void Add(SemanticModel model, ISymbol? callee, Location location, OutgoingCallKind kind, ImplicitCallSite? site)
       {
          if (callee is not null)
-            _found.Add((model, ToCompilation(callee.OriginalDefinition, model.Compilation, solution), location, kind));
+            _found.Add((model, ToCompilation(callee.OriginalDefinition, model.Compilation, solution), location, kind, site));
       }
 
       /// <summary>
       /// Returns the calls, each under its callee: the method's calls under the bound members and the members they
-      /// override or implement, then those under the overrides and implementations of the bound members, each part sorted
-      /// by file path and then by position.
+      /// override or implement, then those under the overrides and implementations of the bound members, the members that
+      /// share one with a bound member and the re-implementations, each part sorted by file path and then by position.
       /// </summary>
       /// <remarks>
       /// A call is listed under the member it binds to, whatever declares it, and with the kind of the site and
       /// <see cref="OutgoingCall.Through"/> under each member of <see cref="ReferenceSearch.CallTargets"/>, whether
       /// the code names the callee or the compiler inserts the call. A user-defined conversion has the kind Conversion
-      /// whatever code inserts it, so both sources give a site one kind.
+      /// whatever code inserts it, so both sources give a site one kind. An inserted Dispose or DisposeAsync call that
+      /// binds to a type's implementation of an interface member is also listed under each re-implementation of it,
+      /// through the interface member, see <see cref="ReferenceSearch.CallTargets.FindReimplementationsAsync"/>.
       /// <para>
       /// At one site, the bound member comes first, then the members it overrides or implements in the order of
       /// <see cref="ReferenceSearch.CallTargets.FindBaseMembersAsync"/>. A call on an object member is listed under
-      /// every override in the solution, so the overrides and implementations come last and a limit cuts them first.
+      /// every override in the solution, so the overrides and implementations, the members that share one and the
+      /// re-implementations come last and a limit cuts them first.
       /// </para>
       /// <para>
       /// A site can make several calls into one hierarchy, as a nested deconstruction does. A member that one of them
@@ -373,25 +385,37 @@ internal static class OutgoingCalls
          const int OverrideRank = int.MaxValue;
          var calls = new List<(OutgoingCall Call, int Rank)>();
          var sites = new HashSet<(ISymbol Callee, Location Location)>(SiteKeyComparer.Instance);
-         var bound = new List<(SemanticModel Model, ISymbol Callee, Location Location, OutgoingCallKind Kind)>();
-         foreach (var (model, callee, location, foundKind) in _found)
+         var bound = new List<(SemanticModel Model, ISymbol Callee, Location Location, OutgoingCallKind Kind, ImplicitCallSite? Site)>();
+         foreach (var (model, callee, location, foundKind, site) in _found)
          {
             var kind = callee is IMethodSymbol { MethodKind: MethodKind.Conversion } ? OutgoingCallKind.Conversion : foundKind;
             Add(callee, location, kind, through: null, rank: 0);
-            bound.Add((model, callee, location, kind));
+            bound.Add((model, callee, location, kind, site));
          }
 
-         foreach (var (model, callee, location, kind) in bound)
+         foreach (var (model, callee, location, kind, _) in bound)
          {
             foreach (var target in await _callTargets.FindOverridesAndImplementationsAsync(callee, location, cancellationToken))
                Add(ToCompilation(target, model.Compilation, solution), location, kind, callee, OverrideRank);
          }
 
-         foreach (var (model, callee, location, kind) in bound)
+         foreach (var (model, callee, location, kind, _) in bound)
          {
             var baseMembers = await _callTargets.FindBaseMembersAsync(callee, location, cancellationToken);
             for (var index = 0; index < baseMembers.Count; index++)
                Add(ToCompilation(baseMembers[index], model.Compilation, solution), location, kind, callee, index + 1);
+         }
+
+         foreach (var (model, callee, location, kind, site) in bound)
+         {
+            foreach (var target in await _callTargets.FindSharingMembersAsync(callee, location, cancellationToken))
+               Add(ToCompilation(target, model.Compilation, solution), location, kind, callee, OverrideRank);
+
+            if (site?.InterfaceMember is { } interfaceMember)
+            {
+               foreach (var target in await _callTargets.FindReimplementationsAsync(interfaceMember, site.Receiver, location, cancellationToken))
+                  Add(ToCompilation(target, model.Compilation, solution), location, kind, interfaceMember, OverrideRank);
+            }
          }
 
          return

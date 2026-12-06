@@ -36,7 +36,8 @@ public record CallerInfo
 
    [Description("""
       The member that the call binds to when it is not the queried symbol: a member that the symbol overrides or
-      implements, or an override or implementation of the symbol. Absent for a direct call.
+      implements, an override or implementation of the symbol, or a member that one of those also overrides or
+      implements. Absent for a direct call.
       """)]
    public SymbolResponse? Through { get; init; }
 }
@@ -59,14 +60,16 @@ public class FindCallersTool
    [McpServerTool(Name = "find_callers", ReadOnly = true, Idempotent = true, OpenWorld = false)]
    [Description("""
       Find all methods/properties that call or reference a specific symbol.
-      Also lists calls through the members that the symbol overrides or implements, and calls of its overrides and
-      implementations, each with `through` naming the member it calls. A call through `base` counts only for the member
+      Also lists calls through the members that the symbol overrides or implements, calls of its overrides and
+      implementations, and calls of the other members that an override or implementation in the solution also overrides
+      or implements, each with `through` naming the member it calls. A call through `base` counts only for the member
       it names, and a call of a member that only hides the symbol, or that the symbol only hides, does not count.
       Not found: the Add calls of a collection expression or params collection whose type is built on an anonymous type,
       when a generic method infers that type from the collection's own elements, or when its method wins overload
       resolution only on how those elements convert.
       A call that the compiler inserts, such as a foreach, using, await, pattern or collection expression, is listed like a
-      written call to the member it binds to.
+      written call to the member it binds to. A Dispose or DisposeAsync that it calls on a class through an interface is
+      also listed under each re-implementation of that interface member in a derived class, through the interface member.
       """)]
    public async Task<ToolResult<FindCallersResponse>> FindCallersAsync(
       [Description("Method or property to find callers for.")] SymbolLookup target,

@@ -3028,7 +3028,9 @@ public static class Uses
    /// <summary>
    /// R implements P and the indexer for IG, which only gets them, IS, which only sets them, and IRW, which does both.
    /// Find-references cascades from each accessor to all of them, so find_references lists the uses of every interface's
-   /// member on every receiver. find_callers keeps every receiver too, as Roslyn's caller search does.
+   /// member on every receiver. find_callers keeps every receiver too, as Roslyn's caller search does. Because R's
+   /// members implement all three interfaces, find_callers on an interface's member also lists the uses of the other
+   /// two interfaces' members.
    /// </summary>
    [Fact]
    public async Task FindCallersAndFindReferences_RefStructMembersOfGetOnlySetOnlyAndReadWriteInterfaces_ListEveryReceiver()
@@ -3081,9 +3083,9 @@ public static class Uses
             ("R.set_P", ["RwAllows", "SAllows", "SelfWrite", "SIface", "RwIface"]),
             ("R.get_Item", ["GAllows", "RwAllows", "SelfRead", "GIface", "RwIface", "GNoRef"]),
             ("R.set_Item", ["RwAllows", "SAllows", "SelfWrite", "SIface", "RwIface"]),
-            ("IG.P", ["GAllows", "GIface", "GNoRef", "SelfRead", "SelfWrite"]),
-            ("IS.P", ["SAllows", "SIface", "SelfRead", "SelfWrite"]),
-            ("IG.this[]", ["GAllows", "GIface", "GNoRef", "SelfRead", "SelfWrite"]),
+            ("IG.P", ["GAllows", "GIface", "GNoRef", "SelfRead", "SelfWrite", "SAllows", "SIface", "RwAllows", "RwIface"]),
+            ("IS.P", ["SAllows", "SIface", "SelfRead", "SelfWrite", "GAllows", "GIface", "GNoRef", "RwAllows", "RwIface"]),
+            ("IG.this[]", ["GAllows", "GIface", "GNoRef", "SelfRead", "SelfWrite", "SAllows", "SIface", "RwAllows", "RwIface"]),
          ];
          (int Line, int Column)[] propertySites =
             [(14, 42), (15, 43), (16, 76), (17, 76), (18, 78), (18, 84), (18, 102), (19, 41), (20, 41), (21, 45), (21, 52), (22, 56)];
@@ -5012,7 +5014,9 @@ public static class Uses
    /// The sites in the base-access and hidden-interface fixtures where find_callers lists each member, each as the
    /// calling member, the line and the column. A use through base counts only for the member it binds to. A call on a
    /// member that hides an implementation counts for neither the hidden member nor its interface member, unless an
-   /// override of the hiding member implements the interface member again. BaseCallSpot.ToString also has the call of
+   /// override of the hiding member implements the interface member again. A call of the interface member then also
+   /// counts for the hiding member, as HiddenRelayPlug.Plug implements IHiddenPlug.Plug and overrides
+   /// HiddenRelaySocket.Plug. BaseCallSpot.ToString also has the call of
    /// object.ToString in SiblingThroughMetadataCalls.cs, as it overrides object.ToString through ValueType.ToString.
    /// </summary>
    private static readonly Dictionary<string, (string Caller, int Line, int Column)[]> BaseAndHidingSites = new()
@@ -5032,7 +5036,7 @@ public static class Uses
       ["HiddenSocket.Plug"] = [("HiddenUses.Run", 37, 12)],
       ["HiddenNewSocket.Plug"] = [("HiddenUses.Run", 38, 14)],
       ["HiddenInheritedBase.Plug"] = [("HiddenUses.Run", 37, 12), ("HiddenUses.Run", 39, 13)],
-      ["HiddenRelaySocket.Plug"] = [("HiddenRelayUses.Run", 59, 61)],
+      ["HiddenRelaySocket.Plug"] = [("HiddenUses.Run", 37, 12), ("HiddenRelayUses.Run", 59, 61)],
       ["HiddenRelayPlug.Plug"] = [("HiddenUses.Run", 37, 12), ("HiddenRelayUses.Run", 59, 61)],
    };
 
@@ -5164,15 +5168,14 @@ public static class U
    }
 
    /// <summary>
-   /// Pool.Dispose overrides PoolBase.Dispose and implements IDisposable.Dispose. find_callers follows the hierarchy one
-   /// way from the searched member, so under PoolBase.Dispose it lists neither the using of an IDisposable nor the
-   /// explicit call of IDisposable.Dispose, as Roslyn's caller search does. A rename of either Dispose changes both, so
-   /// find_references lists them.
+   /// Pool.Dispose overrides PoolBase.Dispose and implements IDisposable.Dispose. So find_callers on PoolBase.Dispose
+   /// lists the using of an IDisposable and the explicit call of IDisposable.Dispose, through the member that Pool.Dispose
+   /// shares. A rename of either Dispose changes both, so find_references lists them.
    /// </summary>
    [Theory]
-   [InlineData("PoolBase", new[] { "9:14" })]
-   [InlineData("Pool", new[] { "9:14", "10:9", "12:33" })]
-   public async Task FindReferencesAndFindCallers_UsingThroughTheInterfaceThatAnOverrideImplements_ReachesEachMemberOfTheOverride(string type, string[] callerSites)
+   [InlineData("PoolBase")]
+   [InlineData("Pool")]
+   public async Task FindReferencesAndFindCallers_UsingThroughTheInterfaceThatAnOverrideImplements_ReachesEachMemberOfTheOverride(string type)
    {
       using var workspace = new AdhocWorkspace();
       var solution = AddInterfaceOfAnOverride(workspace.CurrentSolution, out _);
@@ -5183,7 +5186,7 @@ public static class U
       var callers = await FindCallerSitesAsync(member, solution);
 
       Assert.Equivalent(new[] { "9:14", "10:9", "12:33" }, references.Select(site => $"{site.Line}:{site.Column}"), strict: true);
-      Assert.Equivalent(callerSites, callers.Select(site => $"{site.Line}:{site.Column}"), strict: true);
+      Assert.Equivalent(new[] { "9:14", "10:9", "12:33" }, callers.Select(site => $"{site.Line}:{site.Column}"), strict: true);
    }
 
    /// <summary>
@@ -5206,15 +5209,311 @@ public static class U
       string[] referenceSites = ["9:14", "10:9", "12:33"];
       Assert.Equivalent(referenceSites, (references.Data.References ?? throw new InvalidOperationException("Compact verbosity lists references")).Select(site => $"{site.Line}:{site.Column}"), strict: true);
       Assert.Equal(3, references.Data.TotalReferences);
-      Assert.Equivalent(
-         new[] { "Release@9:14" },
-         (callers.Data.Callers ?? throw new InvalidOperationException("Compact verbosity lists callers")).Select(caller => $"{caller.CallingSymbol?.Name}@{caller.Location.Line}:{caller.Location.Column}"),
-         strict: true);
-      Assert.Equal(1, callers.Data.TotalCallers);
+      Assert.Equal(
+         ["Release@9:14 through Pool.Dispose", "Release@10:9 through System.IDisposable.Dispose", "Release@12:33 through System.IDisposable.Dispose"],
+         (callers.Data.Callers ?? throw new InvalidOperationException("Compact verbosity lists callers"))
+            .Select(caller => $"{caller.CallingSymbol?.Name}@{caller.Location.Line}:{caller.Location.Column}{(caller.Through is { } through ? $" through {through.ContainingType}.{through.Name}" : "")}"));
+      Assert.Equal(3, callers.Data.TotalCallers);
       Assert.Equivalent(referenceSites, (impact.Data.ImpactedLocations ?? throw new InvalidOperationException("Compact verbosity lists locations")).Select(site => $"{site.Line}:{site.Column}"), strict: true);
       Assert.Equal(3, impact.Data.ReferenceCount);
       Assert.Equivalent(referenceSites, (analysis.Data.Callers ?? throw new InvalidOperationException("Compact verbosity lists callers")).Select(site => $"{site.Line}:{site.Column}"), strict: true);
       Assert.Equal(3, analysis.Data.CallerCount);
+   }
+
+   /// <summary>
+   /// The using of an IDisposable and the explicit call of IDisposable.Dispose bind to IDisposable.Dispose, which
+   /// Pool.Dispose implements beside overriding PoolBase.Dispose. So they are listed under PoolBase.Dispose too, as
+   /// find_callers on PoolBase.Dispose lists them.
+   /// </summary>
+   [Fact]
+   public async Task OutgoingCalls_UsingThroughTheInterfaceThatAnOverrideImplements_ListTheBaseMemberThroughTheInterface()
+   {
+      using var workspace = new AdhocWorkspace();
+      var solution = AddInterfaceOfAnOverride(workspace.CurrentSolution, out var document);
+      var view = FakeWorkspace(solution, document);
+      var lookup = new LookupByName { Name = "U.Release" };
+      var method = (await new SymbolLookupService(view).FindSingleAsync<IMethodSymbol>(lookup, LookupFilters.CallableMethod, CT)).Symbol;
+
+      var calls = await OutgoingCalls.FindAsync(method, solution, CT);
+      var callees = await new GetOutgoingCallsTool(view, new SymbolLookupService(view)).GetOutgoingCallsAsync(lookup, cancellationToken: CT);
+      var analysis = await new AnalyzeMethodTool(view, new SymbolLookupService(view)).AnalyzeMethodAsync(lookup, IncludeCalls.Outgoing, cancellationToken: CT);
+
+      const string Interface = "System.IDisposable.Dispose";
+      (string Callee, int Line, int Column, OutgoingCallKind Kind, string? Through)[] expected =
+      [
+         ("Pool.Dispose", 9, 14, OutgoingCallKind.Explicit, null),
+         ("PoolBase.Dispose", 9, 14, OutgoingCallKind.Explicit, "Pool.Dispose"),
+         (Interface, 10, 9, OutgoingCallKind.Using, null),
+         ("Handle.Dispose", 11, 9, OutgoingCallKind.Using, null),
+         (Interface, 12, 33, OutgoingCallKind.Explicit, null),
+         ("Handle.Dispose", 10, 9, OutgoingCallKind.Using, Interface),
+         ("Pool.Dispose", 10, 9, OutgoingCallKind.Using, Interface),
+         ("PoolBase.Dispose", 10, 9, OutgoingCallKind.Using, Interface),
+         ("Handle.Dispose", 12, 33, OutgoingCallKind.Explicit, Interface),
+         ("Pool.Dispose", 12, 33, OutgoingCallKind.Explicit, Interface),
+         ("PoolBase.Dispose", 12, 33, OutgoingCallKind.Explicit, Interface),
+      ];
+      Assert.Equal(expected, calls.Select(call => (Name(call.Callee), Line(call.Location), Column(call.Location), call.Kind, call.Through is { } through ? Name(through) : null)));
+      Assert.Equal(
+         [
+            ("Pool.Dispose", Kinds(OutgoingCallKind.Explicit), null),
+            ("PoolBase.Dispose", Kinds(OutgoingCallKind.Explicit), "Pool.Dispose"),
+            (Interface, Kinds(OutgoingCallKind.Explicit, OutgoingCallKind.Using), null),
+            ("Handle.Dispose", Kinds(OutgoingCallKind.Using), null),
+            ("Handle.Dispose", Kinds(OutgoingCallKind.Explicit, OutgoingCallKind.Using), Interface),
+            ("Pool.Dispose", Kinds(OutgoingCallKind.Explicit, OutgoingCallKind.Using), Interface),
+            ("PoolBase.Dispose", Kinds(OutgoingCallKind.Explicit, OutgoingCallKind.Using), Interface),
+         ],
+         CalleesWithThrough(callees));
+      Assert.Equal(7, callees.Data.OutgoingCallCount);
+      Assert.Equal(
+         expected,
+         (analysis.Data.OutgoingCalls ?? throw new InvalidOperationException("Compact verbosity lists outgoing calls"))
+            .Select(call => (Describe(call.Symbol), call.CallSite.Line, call.CallSite.Column, call.Kind, call.Through is { } through ? Describe(through) : null)));
+      Assert.Equal(11, analysis.Data.OutgoingCallCount);
+      await AssertEachCallListedByFindCallersAsync(solution, method, calls);
+   }
+
+   /// <summary>
+   /// Leaf's members override Root's and implement the interfaces, so find_callers on each of Root's members and accessors
+   /// lists the uses through the interface members, and on IClose.Close the call through Root.Close. The call through
+   /// base in Leaf.Close runs only Root.Close, so IClose.Close does not list it.
+   /// </summary>
+   [Fact]
+   public async Task FindCallersAndOutgoingCalls_MembersThatAnOverrideShares_ListEachUseThroughTheSharedMember()
+   {
+      var code = """
+using System;
+public interface ICount { int Count { get; set; } }
+public interface IChanged { event EventHandler Changed; }
+public interface IGrid { int this[int i] { get; } }
+public interface IClose { void Close(); }
+public class Root
+{
+    public virtual int Count { get; set; }
+    public virtual event EventHandler? Changed;
+    public virtual int this[int i] => i;
+    public virtual void Close() { }
+}
+public sealed class Leaf : Root, ICount, IChanged, IGrid, IClose
+{
+    public override int Count { get; set; }
+    public override event EventHandler? Changed;
+    public override int this[int i] => i;
+    public override void Close() { base.Close(); }
+}
+public static class Uses
+{
+    public static void Run(ICount count, IChanged changed, IGrid? grid, IClose close, Root root, EventHandler handler)
+    {
+        var read = count.Count;
+        count.Count = 2;
+        changed.Changed += handler;
+        changed.Changed -= handler;
+        var item = grid?[0];
+        close.Close();
+        root.Close();
+    }
+}
+""";
+      using var workspace = new AdhocWorkspace();
+      var (solution, projectId) = AddProject(workspace.CurrentSolution, "Shared", "Shared", [], [("Shared.cs", code)]);
+      await AssertNoErrorsAsync(solution);
+      var compilation = await (solution.GetProject(projectId) ?? throw new InvalidOperationException("The solution holds the project")).GetCompilationAsync(CT)
+         ?? throw new InvalidOperationException("The project compiles");
+      var root = compilation.GetTypeByMetadataName("Root") ?? throw new InvalidOperationException("The project declares Root");
+      var count = Assert.Single(root.GetMembers("Count").OfType<IPropertySymbol>());
+      var changed = Assert.Single(root.GetMembers("Changed").OfType<IEventSymbol>());
+      var indexer = Assert.Single(root.GetMembers().OfType<IPropertySymbol>(), property => property.IsIndexer);
+      var close = Assert.Single(root.GetMembers("Close"));
+      var interfaceClose = Assert.Single(compilation.GetTypeByMetadataName("IClose")?.GetMembers("Close") ?? []);
+      var searched = new (string Name, ISymbol Member)[]
+      {
+         ("Root.Count", count),
+         ("Root.Count.get", count.GetMethod ?? throw new InvalidOperationException("Count has a getter")),
+         ("Root.Count.set", count.SetMethod ?? throw new InvalidOperationException("Count has a setter")),
+         ("Root.Changed.add", changed.AddMethod ?? throw new InvalidOperationException("Changed has an add accessor")),
+         ("Root.Changed.remove", changed.RemoveMethod ?? throw new InvalidOperationException("Changed has a remove accessor")),
+         ("Root.this[].get", indexer.GetMethod ?? throw new InvalidOperationException("The indexer has a getter")),
+         ("Root.Close", close),
+         ("IClose.Close", interfaceClose),
+      };
+      var callers = new List<(string Searched, string? Caller, int Line, int Column, string? Through)>();
+      foreach (var (name, member) in searched)
+      {
+         callers.AddRange((await ReferenceSearch.FindCallersAsync(member, solution, CT))
+            .SelectMany(caller => caller.Sites.Select(site => (name, caller.CallingSymbol?.Name, Line(site.Location), Column(site.Location), site.Through is { } through ? Name(through) : null))));
+      }
+
+      var run = Assert.Single(compilation.GetTypeByMetadataName("Uses")?.GetMembers("Run").OfType<IMethodSymbol>() ?? []);
+      var calls = await OutgoingCalls.FindAsync(run, solution, CT);
+
+      Assert.Equivalent(
+         new (string, string?, int, int, string?)[]
+         {
+            ("Root.Count", "Run", 24, 26, "ICount.Count"),
+            ("Root.Count", "Run", 25, 15, "ICount.Count"),
+            ("Root.Count.get", "Run", 24, 26, "ICount.Count.get"),
+            ("Root.Count.set", "Run", 25, 15, "ICount.Count.set"),
+            ("Root.Changed.add", "Run", 26, 17, "IChanged.Changed.add"),
+            ("Root.Changed.remove", "Run", 27, 17, "IChanged.Changed.remove"),
+            ("Root.this[].get", "Run", 28, 25, "IGrid.this[int].get"),
+            ("Root.Close", "Close", 18, 41, null),
+            ("Root.Close", "Run", 29, 15, "IClose.Close"),
+            ("Root.Close", "Run", 30, 14, null),
+            ("IClose.Close", "Run", 29, 15, null),
+            ("IClose.Close", "Run", 30, 14, "Root.Close"),
+         },
+         callers,
+         strict: true);
+      Assert.Equal(
+         [
+            ("ICount.Count", 24, 26, OutgoingCallKind.Explicit, null),
+            ("ICount.Count", 25, 15, OutgoingCallKind.Explicit, null),
+            ("IChanged.Changed", 26, 17, OutgoingCallKind.Explicit, null),
+            ("IChanged.Changed", 27, 17, OutgoingCallKind.Explicit, null),
+            ("IGrid.this[int]", 28, 25, OutgoingCallKind.Explicit, null),
+            ("IClose.Close", 29, 15, OutgoingCallKind.Explicit, null),
+            ("Root.Close", 30, 14, OutgoingCallKind.Explicit, null),
+            ("Leaf.Count", 24, 26, OutgoingCallKind.Explicit, "ICount.Count"),
+            ("Root.Count", 24, 26, OutgoingCallKind.Explicit, "ICount.Count"),
+            ("Leaf.Count", 25, 15, OutgoingCallKind.Explicit, "ICount.Count"),
+            ("Root.Count", 25, 15, OutgoingCallKind.Explicit, "ICount.Count"),
+            ("Leaf.Changed", 26, 17, OutgoingCallKind.Explicit, "IChanged.Changed"),
+            ("Root.Changed", 26, 17, OutgoingCallKind.Explicit, "IChanged.Changed"),
+            ("Leaf.Changed", 27, 17, OutgoingCallKind.Explicit, "IChanged.Changed"),
+            ("Root.Changed", 27, 17, OutgoingCallKind.Explicit, "IChanged.Changed"),
+            ("Leaf.this[int]", 28, 25, OutgoingCallKind.Explicit, "IGrid.this[int]"),
+            ("Root.this[int]", 28, 25, OutgoingCallKind.Explicit, "IGrid.this[int]"),
+            ("Leaf.Close", 29, 15, OutgoingCallKind.Explicit, "IClose.Close"),
+            ("Root.Close", 29, 15, OutgoingCallKind.Explicit, "IClose.Close"),
+            ("IClose.Close", 30, 14, OutgoingCallKind.Explicit, "Root.Close"),
+            ("Leaf.Close", 30, 14, OutgoingCallKind.Explicit, "Root.Close"),
+         ],
+         calls.Select(call => (Name(call.Callee), Line(call.Location), Column(call.Location), call.Kind, call.Through is { } through ? Name(through) : null)));
+      await AssertEachCallListedByFindCallersAsync(solution, run, calls);
+   }
+
+   /// <summary>
+   /// Each loop, spread and using disposes a value of a class, so the compiler's Dispose or DisposeAsync call runs that
+   /// class's implementation, and the Re types derived from it re-implement the interface member. AsyncCursor implements
+   /// DisposeAsync explicitly, so await foreach calls it through IAsyncDisposable. The written call
+   /// <c>res.Dispose()</c> runs Res.Dispose alone.
+   /// </summary>
+   [Fact]
+   public async Task FindCallersAndOutgoingCalls_InsertedDisposeOnATypeThatADerivedTypeReimplements_ListTheReimplementation()
+   {
+      var code = """
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+public class Res : IDisposable { public void Dispose() { } }
+public sealed class ReRes : Res, IDisposable { void IDisposable.Dispose() { } }
+public class Cursor : IEnumerator<int>
+{
+    public int Current => 0;
+    object IEnumerator.Current => Current;
+    public bool MoveNext() => false;
+    public void Reset() { }
+    public void Dispose() { }
+}
+public sealed class ReCursor : Cursor, IDisposable { void IDisposable.Dispose() { } }
+public sealed class Items { public Cursor GetEnumerator() => new ReCursor(); }
+public class AsyncCursor : IAsyncEnumerator<int>
+{
+    public int Current => 0;
+    public ValueTask<bool> MoveNextAsync() => default;
+    ValueTask IAsyncDisposable.DisposeAsync() => default;
+}
+public sealed class ReAsyncCursor : AsyncCursor, IAsyncDisposable { ValueTask IAsyncDisposable.DisposeAsync() => default; }
+public sealed class AsyncItems { public AsyncCursor GetAsyncEnumerator() => new ReAsyncCursor(); }
+public static class Uses
+{
+    public static async Task Run(Res res, Items items, AsyncItems asyncItems)
+    {
+        using (res) { }
+        foreach (var item in items) { }
+        await foreach (var item in asyncItems) { }
+        int[] all = [.. items];
+        res.Dispose();
+    }
+}
+""";
+      using var workspace = new AdhocWorkspace();
+      var (solution, projectId) = AddProject(workspace.CurrentSolution, "Reimplemented", "Reimplemented", [], [("Reimplemented.cs", code)]);
+      await AssertNoErrorsAsync(solution);
+      var compilation = await (solution.GetProject(projectId) ?? throw new InvalidOperationException("The solution holds the project")).GetCompilationAsync(CT)
+         ?? throw new InvalidOperationException("The project compiles");
+      var searched = new (string Type, string Member)[]
+      {
+         ("Res", "Dispose"),
+         ("ReRes", "System.IDisposable.Dispose"),
+         ("Cursor", "Dispose"),
+         ("ReCursor", "System.IDisposable.Dispose"),
+         ("AsyncCursor", "System.IAsyncDisposable.DisposeAsync"),
+         ("ReAsyncCursor", "System.IAsyncDisposable.DisposeAsync"),
+      };
+      var callers = new List<(string Searched, string? Caller, int Line, int Column, string? Through)>();
+      foreach (var (type, name) in searched)
+      {
+         var member = await GetMemberAsync(solution, projectId, type, name);
+         callers.AddRange((await ReferenceSearch.FindCallersAsync(member, solution, CT))
+            .SelectMany(caller => caller.Sites.Select(site => (type, caller.CallingSymbol?.Name, Line(site.Location), Column(site.Location), site.Through is { } through ? Name(through) : null))));
+      }
+
+      var run = Assert.Single(compilation.GetTypeByMetadataName("Uses")?.GetMembers("Run").OfType<IMethodSymbol>() ?? []);
+      var calls = await OutgoingCalls.FindAsync(run, solution, CT);
+
+      const string Dispose = "System.IDisposable.Dispose";
+      const string DisposeAsync = "System.IAsyncDisposable.DisposeAsync";
+      Assert.Equivalent(
+         new (string, string?, int, int, string?)[]
+         {
+            ("Res", "Run", 29, 9, null),
+            ("Res", "Run", 33, 13, null),
+            ("ReRes", "Run", 29, 9, Dispose),
+            ("Cursor", "Run", 30, 9, null),
+            ("Cursor", "Run", 32, 22, null),
+            ("ReCursor", "Run", 30, 9, Dispose),
+            ("ReCursor", "Run", 32, 22, Dispose),
+            ("AsyncCursor", "Run", 31, 9, null),
+            ("ReAsyncCursor", "Run", 31, 9, DisposeAsync),
+         },
+         callers,
+         strict: true);
+      Assert.Equal(
+         [
+            ("Res.Dispose", 29, 9, OutgoingCallKind.Using, null),
+            ("Cursor.Dispose", 30, 9, OutgoingCallKind.ForEach, null),
+            ("AsyncCursor.System.IAsyncDisposable.DisposeAsync", 31, 9, OutgoingCallKind.ForEach, null),
+            ("Cursor.Dispose", 32, 22, OutgoingCallKind.Spread, null),
+            ("Res.Dispose", 33, 13, OutgoingCallKind.Explicit, null),
+            ("ReRes.System.IDisposable.Dispose", 29, 9, OutgoingCallKind.Using, Dispose),
+            ("ReCursor.System.IDisposable.Dispose", 30, 9, OutgoingCallKind.ForEach, Dispose),
+            ("ReAsyncCursor.System.IAsyncDisposable.DisposeAsync", 31, 9, OutgoingCallKind.ForEach, DisposeAsync),
+            ("ReCursor.System.IDisposable.Dispose", 32, 22, OutgoingCallKind.Spread, Dispose),
+         ],
+         calls
+            .Where(call => call.Callee.Name.Contains("Dispose", StringComparison.Ordinal))
+            .Select(call => (Name(call.Callee), Line(call.Location), Column(call.Location), call.Kind, call.Through is { } through ? Name(through) : null)));
+      await AssertEachCallListedByFindCallersAsync(solution, run, calls);
+   }
+
+   /// <summary>
+   /// Asserts that find_callers on each callee of <paramref name="calls"/> lists the call's site under
+   /// <paramref name="method"/> with the same through.
+   /// </summary>
+   private static async Task AssertEachCallListedByFindCallersAsync(Solution solution, IMethodSymbol method, IEnumerable<OutgoingCall> calls)
+   {
+      foreach (var call in calls)
+      {
+         var callers = await ReferenceSearch.FindCallersAsync(call.Callee, solution, CT);
+         Assert.True(
+            callers.Any(caller => IsDeclaredIn(caller.CallingSymbol, method)
+               && caller.Sites.Any(site => IsAt(site.Location, call.Location) && site.Through?.ToDisplayString() == call.Through?.ToDisplayString())),
+            $"find_callers on {call.Callee.ToDisplayString()} does not list {method.Name} at {Line(call.Location)}:{Column(call.Location)} through {call.Through?.ToDisplayString()}");
+      }
    }
 
    /// <summary>
@@ -5538,11 +5837,12 @@ public static class ThirdUses
 
    /// <summary>
    /// The solution of <see cref="AddSameNamedInterfacesAsync"/>. find_callers lists only the calls that can run the
-   /// searched member.
+   /// searched member. Both.Clear implements both IClear.Clear, so each interface's Clear also lists the call of the
+   /// other's.
    /// </summary>
    [Theory]
-   [InlineData("First", "IClear", new[] { "9:11", "11:14", "12:11", "14:12" })]
-   [InlineData("Second", "IClear", new[] { "10:11", "11:14", "13:11", "15:12" })]
+   [InlineData("First", "IClear", new[] { "9:11", "11:14", "12:11", "14:12", "15:12" })]
+   [InlineData("Second", "IClear", new[] { "10:11", "11:14", "13:11", "14:12", "15:12" })]
    [InlineData("Third", "Both", new[] { "11:14", "14:12", "15:12" })]
    public async Task FindReferences_SiblingThroughMetadataMember_FollowsEachOfTwoSameNamedInterfacesThatOneClassImplements(
       string project, string type, string[] callerSites)

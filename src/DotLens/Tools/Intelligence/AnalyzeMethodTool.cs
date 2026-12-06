@@ -26,7 +26,7 @@ public class AnalyzeMethodTool
       Get comprehensive method analysis in ONE CALL: signature + callers + outgoing calls + location.
       Outgoing calls are those that get_outgoing_calls lists, one entry per call, with its kind.
       A method group, a method handed over as a delegate or function pointer, has an entry of kind methodGroup.
-      A call, method group or call that the compiler inserts also has an entry of its own kind, with `through` naming the member it binds to, for each member in the solution that the bound member overrides or implements and each override or implementation of it, abstract ones included, so the entries match where find_callers lists the call. A call through base has only the entry of the member it names, and a call of a member that only hides another has none for that other.
+      A call, method group or call that the compiler inserts also has an entry of its own kind, with `through` naming the member it binds to, for each member in the solution that the bound member overrides or implements, each override or implementation of it, abstract ones included, and each other member that such an override or implementation in the solution overrides or implements, so the entries match where find_callers lists the call. A Dispose or DisposeAsync that the compiler calls on a class through an interface also has an entry, through the interface member, for each re-implementation of that member in a derived class. A call through base has only the entry of the member it names, and a call of a member that only hides another has none for that other.
       The entries under the overrides and implementations of bound members come after all others, so maxOutgoingCalls cuts them first.
       """)]
    public async Task<ToolResult<AnalyzeMethodResponse>> AnalyzeMethodAsync(
@@ -205,8 +205,9 @@ public record OutgoingCallInfo
    public required OutgoingCallKind Kind { get; init; }
 
    [Description("""
-      The member that the call binds to when it is not this one: a member that this one overrides or implements, or an
-      override or implementation of this one. Absent for a direct call.
+      The member that the call binds to when it is not this one: a member that this one overrides or implements, an
+      override or implementation of this one, or a member that shares one of its overrides or implementations. Absent
+      for a direct call.
       """)]
    public SymbolResponse? Through { get; init; }
 }

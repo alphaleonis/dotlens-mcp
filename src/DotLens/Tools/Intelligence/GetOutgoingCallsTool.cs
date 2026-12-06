@@ -32,8 +32,9 @@ public record OutgoingCalleeInfo
    public required IReadOnlyList<OutgoingCallKind> CallKinds { get; init; }
 
    [Description("""
-      The member that the calls bind to when it is not this one: a member that this one overrides or implements, or an
-      override or implementation of this one. Absent for a direct call.
+      The member that the calls bind to when it is not this one: a member that this one overrides or implements, an
+      override or implementation of this one, or a member that shares one of its overrides or implementations. Absent
+      for a direct call.
       """)]
    public SymbolResponse? Through { get; init; }
 }
@@ -56,10 +57,10 @@ public class GetOutgoingCallsTool
    [McpServerTool(Name = "get_outgoing_calls", ReadOnly = true, Idempotent = true, OpenWorld = false)]
    [Description("""
       Get the members that a method calls, its lambdas and local functions included, each with the kinds of its calls.
-      A call that names its callee (invocation, object creation, member or element access, constructor initializer) is listed whatever declares the callee, as the member it binds to. It is also listed, with the same kind and with `through` naming the bound member, under each member declared in the solution that the bound member overrides or implements and each override or implementation of it, abstract ones included, so a method lists X exactly where find_callers on X lists the call. A call through base is listed only under the member it names, and a call of a member that only hides another is not listed under that other.
+      A call that names its callee (invocation, object creation, member or element access, constructor initializer) is listed whatever declares the callee, as the member it binds to. It is also listed, with the same kind and with `through` naming the bound member, under each member declared in the solution that the bound member overrides or implements, each override or implementation of it, abstract ones included, and each other member that such an override or implementation in the solution overrides or implements, so a method lists X exactly where find_callers on X lists the call. A call through base is listed only under the member it names, and a call of a member that only hides another is not listed under that other.
       An entry is one callee with one `through`, so a callee that the method calls both directly and through another member has an entry for each. Entries come in the order of their first call, those under the overrides and implementations of bound members last, so maxResults cuts those first.
       A method group, a method that code hands over as a delegate or function pointer without calling it (list.Select(Parse), Func<int> f = Compute, button.Click += OnClick, &M), is listed under the same members as a call that names that method, with the kind methodGroup in place of explicit.
-      A call made without naming the callee (operator, conversion, delegate invocation without Invoke, foreach, using, await, deconstruction, pattern, collection expression or initializer, spread, query, interpolated string handler, async method builder and the like) is listed by the same rule as a call that names the member the compiler binds it to, with the kind of its construct.
+      A call made without naming the callee (operator, conversion, delegate invocation without Invoke, foreach, using, await, deconstruction, pattern, collection expression or initializer, spread, query, interpolated string handler, async method builder and the like) is listed by the same rule as a call that names the member the compiler binds it to, with the kind of its construct. A Dispose or DisposeAsync that the compiler calls on a class through an interface is also listed under each re-implementation of that interface member in a derived class, with `through` naming the interface member.
       Not listed: nameof operands, attributes, and for a constructor, field initializers and the implicit base constructor call.
       """)]
    public async Task<ToolResult<OutgoingCallsResponse>> GetOutgoingCallsAsync(

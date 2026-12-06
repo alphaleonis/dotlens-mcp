@@ -193,7 +193,9 @@ internal static class ReferenceSearch
 
    /// <summary>
    /// Finds the members in source, other than the one a call binds to, whose find-callers search lists the call: the
-   /// members that the bound member overrides or implements, and its overrides and implementations.
+   /// members that the bound member overrides or implements, its overrides and implementations, the members that share
+   /// one of those with it, and for an inserted Dispose or DisposeAsync call, the re-implementations of the interface
+   /// member.
    /// </summary>
    /// <remarks>
    /// A member counts when <see cref="CallRules"/> for it counts the call, as find-callers decides. One finder keeps the
@@ -202,8 +204,10 @@ internal static class ReferenceSearch
    internal sealed class CallTargets(Solution solution)
    {
       private readonly Dictionary<ISymbol, List<ISymbol>> _hierarchies = new(SymbolEqualityComparer.Default);
-      private readonly Dictionary<ISymbol, List<ISymbol>> _baseMembers = new(SymbolEqualityComparer.Default);
+      private readonly BaseMemberCache _baseMembers = new();
       private readonly Dictionary<ISymbol, CallRules> _rules = new(SymbolEqualityComparer.Default);
+      private readonly Dictionary<ISymbol, List<ISymbol>> _shared = new(SymbolEqualityComparer.Default);
+      private readonly Reimplementations _reimplementations = new(solution);
 
       /// <summary>
       /// Returns the members in source that override or implement <paramref name="member"/>, and their overrides in
@@ -218,13 +222,10 @@ internal static class ReferenceSearch
       {
          // CallRules counts a call through base for none of these members, so the search is skipped.
          var called = GetMemberTarget(member.OriginalDefinition);
-         if (called is not ({ IsVirtual: true } or { IsAbstract: true } or { IsOverride: true, IsSealed: false })
-            || await IsThroughBaseAsync(location, cancellationToken))
+         if (!CanBeOverridden(called) || await IsThroughBaseAsync(location, cancellationToken))
             return [];
 
-         if (!_hierarchies.TryGetValue(called, out var hierarchy))
-            _hierarchies[called] = hierarchy = await FindHierarchyMembersAsync(called, solution, cancellationToken);
-
+         var hierarchy = await GetHierarchyAsync(called, cancellationToken);
          var listed = new List<ISymbol>();
          var seen = new HashSet<ISymbol>(DeclarationComparer.Instance) { called };
          foreach (var candidate in hierarchy.Where(candidate => candidate.Locations.Any(site => site.IsInSource) && seen.Add(candidate)))
@@ -260,6 +261,63 @@ internal static class ReferenceSearch
          }
 
          return listed;
+      }
+
+      /// <summary>
+      /// Returns the members in source that share an override or implementation with <paramref name="member"/>, see
+      /// <see cref="FindSharedMembersAsync"/>, whose find-callers search lists the call at <paramref name="location"/>.
+      /// </summary>
+      /// <param name="member">The member that the call binds to.</param>
+      /// <param name="location">Where find-callers reports the call.</param>
+      /// <param name="cancellationToken">The token to cancel the search.</param>
+      /// <returns>The members, or an empty list when nothing can override or implement the member, or the call is made
+      /// through base.</returns>
+      public async Task<List<ISymbol>> FindSharingMembersAsync(ISymbol member, Location location, CancellationToken cancellationToken)
+      {
+         var called = GetMemberTarget(member.OriginalDefinition);
+         if (!CanBeOverridden(called) || await IsThroughBaseAsync(location, cancellationToken))
+            return [];
+
+         if (!_shared.TryGetValue(called, out var shared))
+            _shared[called] = shared = await FindSharedMembersAsync(called, await GetHierarchyAsync(called, cancellationToken), _baseMembers, solution, cancellationToken);
+
+         var listed = new List<ISymbol>();
+         foreach (var candidate in shared.Where(IsInSource))
+         {
+            if (await ListsCallUnderAsync(candidate, member, location, cancellationToken))
+               listed.Add(candidate);
+         }
+
+         return listed;
+      }
+
+      /// <summary>
+      /// Returns the members of <see cref="Reimplementations.FindAsync"/> for an inserted Dispose or DisposeAsync call
+      /// whose find-callers search lists the call at <paramref name="location"/>.
+      /// </summary>
+      /// <param name="interfaceMember">The interface member that the compiler calls.</param>
+      /// <param name="receiver">The static type of the value that the call disposes.</param>
+      /// <param name="location">Where find-callers reports the call.</param>
+      /// <param name="cancellationToken">The token to cancel the search.</param>
+      public async Task<List<ISymbol>> FindReimplementationsAsync(
+         IMethodSymbol interfaceMember, ITypeSymbol? receiver, Location location, CancellationToken cancellationToken)
+      {
+         var listed = new List<ISymbol>();
+         foreach (var candidate in await _reimplementations.FindAsync(interfaceMember, receiver, cancellationToken))
+         {
+            if (await ListsCallUnderAsync(candidate, interfaceMember, location, cancellationToken))
+               listed.Add(candidate);
+         }
+
+         return listed;
+      }
+
+      private async Task<List<ISymbol>> GetHierarchyAsync(ISymbol called, CancellationToken cancellationToken)
+      {
+         if (!_hierarchies.TryGetValue(called, out var hierarchy))
+            _hierarchies[called] = hierarchy = await FindHierarchyMembersAsync(called, solution, cancellationToken);
+
+         return hierarchy;
       }
 
       private async Task<bool> ListsCallUnderAsync(ISymbol candidate, ISymbol member, Location location, CancellationToken cancellationToken)
@@ -391,6 +449,105 @@ internal static class ReferenceSearch
       return [.. members.Select(member => GetMemberTarget(member))];
    }
 
+   private static bool CanBeOverridden(ISymbol member) =>
+      member is { IsVirtual: true } or { IsAbstract: true } or { IsOverride: true, IsSealed: false };
+
+   /// <summary>
+   /// Returns the members outside the hierarchy of <paramref name="target"/> that an override or implementation of it in
+   /// source also overrides or implements, each as <see cref="GetMemberTarget"/> gives it.
+   /// </summary>
+   /// <param name="target">The member, as <see cref="GetMemberTarget"/> gives it.</param>
+   /// <param name="hierarchy">The members of <see cref="FindHierarchyMembersAsync"/> for <paramref name="target"/>.</param>
+   /// <param name="baseMembers">The cache of <see cref="GetBaseMembersAsync"/>.</param>
+   /// <param name="solution">The solution to search.</param>
+   /// <param name="cancellationToken">The token to cancel the search.</param>
+   /// <remarks>
+   /// A call that binds to such a member runs the shared override or implementation on a value of its type, so
+   /// find-callers on <paramref name="target"/> lists the call, and find-callers on the member lists the calls that bind
+   /// to <paramref name="target"/>. As <c>Pool : PoolBase, IDisposable</c> overrides PoolBase.Dispose with the
+   /// Dispose that implements IDisposable.Dispose, PoolBase.Dispose and IDisposable.Dispose share it. The members
+   /// that <paramref name="target"/> overrides or implements, and those in <paramref name="hierarchy"/>, are its own.
+   /// </remarks>
+   private static async Task<List<ISymbol>> FindSharedMembersAsync(
+      ISymbol target, List<ISymbol> hierarchy, BaseMemberCache baseMembers, Solution solution, CancellationToken cancellationToken)
+   {
+      List<ISymbol> own = [.. hierarchy, .. await GetBaseMembersAsync(target, baseMembers, solution, cancellationToken)];
+
+      // IsAmong compares documentation comment IDs once symbol equality fails, so the set settles most lookups first.
+      var ownDefinitions = new HashSet<ISymbol>(own.Select(member => member.OriginalDefinition), SymbolEqualityComparer.Default);
+      var shared = new List<ISymbol>();
+      foreach (var member in hierarchy.Where(member => IsInSource(member) && !IsSameSymbol(member, target)))
+      {
+         foreach (var baseMember in await GetBaseMembersAsync(member, baseMembers, solution, cancellationToken))
+         {
+            var candidate = GetMemberTarget(baseMember.OriginalDefinition);
+            if (!ownDefinitions.Contains(candidate.OriginalDefinition) && !IsAmong(candidate, own) && !IsAmong(candidate, shared))
+               shared.Add(candidate);
+         }
+      }
+
+      return shared;
+   }
+
+   /// <summary>
+   /// Finds the members that the classes in source derived from a class map an interface member to, when that class's
+   /// own implementation differs: the members that re-implement it. Each search is kept by class and interface member.
+   /// </summary>
+   /// <remarks>
+   /// An inserted Dispose or DisposeAsync call on a value of a class binds to the class's implementation, see
+   /// <see cref="ImplicitCalls.BindDispose"/>. Through the interface member, the call runs a re-implementation when the
+   /// value is of the derived class, so find-callers on the re-implementation lists the call. A written call of the
+   /// class's member names that member and runs no re-implementation.
+   /// </remarks>
+   internal sealed class Reimplementations(Solution solution)
+   {
+      private readonly Dictionary<ISymbol, Dictionary<ISymbol, List<ISymbol>>> _byType = new(SymbolEqualityComparer.Default);
+
+      /// <summary>
+      /// Returns the members in source that a class derived from <paramref name="receiver"/> maps
+      /// <paramref name="interfaceMember"/> to, other than the implementation of <paramref name="receiver"/> itself.
+      /// </summary>
+      /// <returns>The members' original definitions, or an empty list when the receiver is no class.</returns>
+      public async Task<List<ISymbol>> FindAsync(IMethodSymbol interfaceMember, ITypeSymbol? receiver, CancellationToken cancellationToken)
+      {
+         if (receiver is not INamedTypeSymbol { TypeKind: TypeKind.Class } type)
+            return [];
+
+         if (!_byType.TryGetValue(type.OriginalDefinition, out var byMember))
+            _byType[type.OriginalDefinition] = byMember = new Dictionary<ISymbol, List<ISymbol>>(SymbolEqualityComparer.Default);
+
+         if (!byMember.TryGetValue(interfaceMember.OriginalDefinition, out var found))
+            byMember[interfaceMember.OriginalDefinition] = found = await SearchAsync(interfaceMember, type, cancellationToken);
+
+         return found;
+      }
+
+      private async Task<List<ISymbol>> SearchAsync(IMethodSymbol interfaceMember, INamedTypeSymbol type, CancellationToken cancellationToken)
+      {
+         var own = type.FindImplementationForInterfaceMember(interfaceMember);
+         var found = new List<ISymbol>();
+         foreach (var derived in await SymbolFinder.FindDerivedClassesAsync(type.OriginalDefinition, solution, transitive: true, cancellationToken: cancellationToken))
+         {
+            var mapped = derived.AllInterfaces
+               .Where(contract => IsSameSymbol(contract, interfaceMember.ContainingType))
+               .SelectMany(contract => contract.GetMembers(interfaceMember.Name))
+               .Where(candidate => IsSameSymbol(candidate, interfaceMember))
+               .Select(derived.FindImplementationForInterfaceMember)
+               .OfType<ISymbol>();
+            foreach (var implementation in mapped)
+            {
+               if (IsInSource(derived)
+                  && IsInSource(implementation)
+                  && (own is null || !IsSameSymbol(implementation, own))
+                  && !IsAmong(implementation, found))
+                  found.Add(implementation.OriginalDefinition);
+            }
+         }
+
+         return found;
+      }
+   }
+
    /// <summary>
    /// Returns the names in source of the members that a rename of <paramref name="symbol"/> reaches: those that it must
    /// leave alone, the members of <see cref="FindHidingOnlyMembersAsync"/>, and those that it changes.
@@ -434,7 +591,7 @@ internal static class ReferenceSearch
    /// <returns>The first such member in the order of <see cref="GetBaseMembersAsync"/>, which also follows the members in
    /// source, or null when every member that it overrides or implements is in source.</returns>
    public static async Task<ISymbol?> FindMetadataBaseMemberAsync(ISymbol member, Solution solution, CancellationToken cancellationToken) =>
-      (await GetBaseMembersAsync(member, new Dictionary<ISymbol, List<ISymbol>>(SymbolEqualityComparer.Default), solution, cancellationToken))
+      (await GetBaseMembersAsync(member, new BaseMemberCache(), solution, cancellationToken))
          .FirstOrDefault(baseMember => !baseMember.Locations.Any(location => location.IsInSource));
 
    /// <summary>
@@ -469,7 +626,7 @@ internal static class ReferenceSearch
             outside.Add(member);
       }
 
-      var baseMembers = new Dictionary<ISymbol, List<ISymbol>>(SymbolEqualityComparer.Default);
+      var baseMembers = new BaseMemberCache();
       var family = await TakeRelatedAsync([searched], outside, baseMembers, solution, cancellationToken);
       List<ISymbol> hiding = [.. outside.Where(member => member is IMethodSymbol { MethodKind: MethodKind.Ordinary } or IPropertySymbol or IEventSymbol
          && family.Any(relative => HidesOrIsHiddenBy(member, relative)))];
@@ -524,7 +681,7 @@ internal static class ReferenceSearch
    /// or that they override or implement, transitively. It removes the members it returns from <paramref name="candidates"/>.
    /// </summary>
    private static async Task<List<ISymbol>> TakeRelatedAsync(
-      List<ISymbol> seeds, List<ISymbol> candidates, Dictionary<ISymbol, List<ISymbol>> baseMembers, Solution solution, CancellationToken cancellationToken)
+      List<ISymbol> seeds, List<ISymbol> candidates, BaseMemberCache baseMembers, Solution solution, CancellationToken cancellationToken)
    {
       var related = new List<ISymbol>(seeds);
       for (var index = 0; index < related.Count; index++)
@@ -592,7 +749,7 @@ internal static class ReferenceSearch
       if (outside.All(IsInSource))
          return [];
 
-      var baseMembers = new Dictionary<ISymbol, List<ISymbol>>(SymbolEqualityComparer.Default);
+      var baseMembers = new BaseMemberCache();
       var linked = new List<ISymbol>(searched);
       for (var index = 0; index < linked.Count; index++)
       {
@@ -730,7 +887,7 @@ internal static class ReferenceSearch
    /// only when it binds to the searched member. A call of a member that only hides the searched member, or that the
    /// searched member only hides, counts for neither. A call that binds to a static member always counts.
    /// </remarks>
-   private sealed class CallRules(ISymbol symbol, Solution solution, Dictionary<ISymbol, List<ISymbol>> baseMembers)
+   private sealed class CallRules(ISymbol symbol, Solution solution, BaseMemberCache baseMembers)
    {
       private readonly Dictionary<ISymbol, bool> _hidingOnly = new(SymbolEqualityComparer.Default);
 
@@ -888,9 +1045,11 @@ internal static class ReferenceSearch
    private static ISymbol GetCallTarget(ISymbol symbol) => symbol is IMethodSymbol method ? GetImplementation(method) : symbol;
 
    /// <summary>
-   /// A call that the compiler inserts, with the document and the semantic model that hold it.
+   /// A call that the compiler inserts, with the document and the semantic model that hold it, see
+   /// <see cref="ImplicitCallSite"/>.
    /// </summary>
-   private sealed record ImplicitCall(Document Document, SemanticModel Model, Location Location, ISymbol Member);
+   private sealed record ImplicitCall(
+      Document Document, SemanticModel Model, Location Location, ISymbol Member, IMethodSymbol? InterfaceMember, ITypeSymbol? Receiver);
 
    /// <summary>
    /// Returns the calls of the given shapes that the compiler inserts, in the projects whose code can refer to
@@ -915,7 +1074,7 @@ internal static class ReferenceSearch
                continue;
 
             foreach (var site in ImplicitCalls.Find(model, root, candidates, shapes, cancellationToken))
-               calls.Add(new ImplicitCall(document, model, site.Location, site.Member));
+               calls.Add(new ImplicitCall(document, model, site.Location, site.Member, site.InterfaceMember, site.Receiver));
          }
       }
 
@@ -985,11 +1144,14 @@ internal static class ReferenceSearch
    /// </summary>
    /// <remarks>
    /// The search follows the inheritance hierarchy one way from <paramref name="symbol"/>, to the members it overrides
-   /// or implements and to the members that override or implement it. A use of one of those members counts as
+   /// or implements and to the members that override or implement it, and also to the members that share an override or
+   /// implementation with it, see <see cref="FindSharedMembersAsync"/>. A use of one of those members counts as
    /// <see cref="CallRules"/> says, and carries that member as <see cref="CallSite.Through"/>, see
    /// <see cref="GetDirectForms"/>. A use that the compiler inserts counts as a written call to the member it binds to,
-   /// see <see cref="FindInsertedCallsInHierarchyAsync"/>. So does the Dispose call of a
-   /// using, which find-references can report under another member, see <see cref="IsAtUsingAsync"/>.
+   /// see <see cref="FindInsertedCallsInHierarchyAsync"/>. So does the Dispose call of a using, which find-references
+   /// can report under another member, see <see cref="IsAtUsingAsync"/>. An inserted Dispose or DisposeAsync call that
+   /// binds to a class's implementation also counts for a re-implementation of the interface member, see
+   /// <see cref="Reimplementations"/>.
    /// Code that names a type counts only as <see cref="CountsAsCallAsync"/> says.
    /// For an accessor, a reference counts only when it gets or sets the value with that accessor, or adds or removes a
    /// handler with it.
@@ -1009,7 +1171,19 @@ internal static class ReferenceSearch
       foreach (var searched in WithExtensionBlockMember(searchedMember))
          callerInfos.AddRange(await SymbolFinder.FindCallersAsync(searched, solution, cancellationToken));
 
-      var baseMembers = new Dictionary<ISymbol, List<ISymbol>>(SymbolEqualityComparer.Default);
+      var baseMembers = new BaseMemberCache();
+      var target = GetMemberTarget(searchedMember.OriginalDefinition);
+      var shared = CanBeOverridden(target)
+         ? await FindSharedMembersAsync(target, await FindHierarchyMembersAsync(target, solution, cancellationToken), baseMembers, solution, cancellationToken)
+         : [];
+      foreach (var member in shared)
+      {
+         // SymbolFinder also reports the calls of the shared member's overrides and implementations, which run no member
+         // of the searched member's hierarchy unless they are shared members too, searched on their own.
+         if (GetSharedSearchForm(searchedMember, member) is { } form)
+            callerInfos.AddRange((await SymbolFinder.FindCallersAsync(form, solution, cancellationToken)).Where(callerInfo => IsSameMember(callerInfo.CalledSymbol, member)));
+      }
+
       var rules = new CallRules(searchedMember, solution, baseMembers);
       var directForms = GetDirectForms(symbol);
       var callers = new CallerList();
@@ -1043,9 +1217,11 @@ internal static class ReferenceSearch
       if (GetIndexer(symbol.OriginalDefinition) is { } indexer)
       {
          var indexerBases = await GetBaseMembersAsync(indexer, baseMembers, solution, cancellationToken);
-         foreach (var binding in await FindIndexerBindingsAsync(solution, [indexer, .. indexerBases], cancellationToken))
+         List<IPropertySymbol> sharedIndexers = [.. shared.Select(GetIndexer).OfType<IPropertySymbol>()];
+         foreach (var binding in await FindIndexerBindingsAsync(solution, [indexer, .. indexerBases, .. sharedIndexers], cancellationToken))
          {
-            var bound = await FindCalledMemberAsync(binding.Indexers, indexer, baseMembers, solution, cancellationToken);
+            var bound = await FindCalledMemberAsync(binding.Indexers, indexer, baseMembers, solution, cancellationToken)
+               ?? binding.Indexers.FirstOrDefault(candidate => IsAmong(candidate, sharedIndexers));
             if (bound is null
                || (symbol is IMethodSymbol accessor && !UsesAccessor(binding.Syntax, bound, accessor))
                || !await rules.CountsAsync(bound, binding.Location, cancellationToken)
@@ -1064,10 +1240,10 @@ internal static class ReferenceSearch
             callers.Add(callingSymbol, [new CallSite(location, Through: null)]);
       }
 
-      foreach (var (call, bound) in await FindInsertedCallsInHierarchyAsync(symbol, baseMembers, solution, cancellationToken))
+      foreach (var (call, called, bound) in await FindInsertedCallsInHierarchyAsync(symbol, shared, baseMembers, solution, cancellationToken))
       {
          // A site makes several calls, so one that the rules drop leaves the site to the others.
-         if (sites.Contains(call.Location) || !await rules.CountsAsync(call.Member, call.Location, cancellationToken))
+         if (sites.Contains(call.Location) || !await rules.CountsAsync(called, call.Location, cancellationToken))
             continue;
 
          sites.Add(call.Location);
@@ -1079,34 +1255,70 @@ internal static class ReferenceSearch
    }
 
    /// <summary>
-   /// Returns the calls that the compiler inserts and that bind to a member of the hierarchy of
-   /// <paramref name="symbol"/>, each with that member as <see cref="GetMemberTarget"/> gives it.
+   /// Returns the calls that the compiler inserts and that find-callers on <paramref name="symbol"/> follows, each with
+   /// the member that the rules of <see cref="CallRules"/> compare and the member that the call goes through, as
+   /// <see cref="GetMemberTarget"/> gives it.
    /// </summary>
+   /// <param name="symbol">The searched member.</param>
+   /// <param name="shared">The members of <see cref="FindSharedMembersAsync"/> for the searched member.</param>
+   /// <param name="baseMembers">The cache of <see cref="GetBaseMembersAsync"/>.</param>
+   /// <param name="solution">The solution to search.</param>
+   /// <param name="cancellationToken">The token to cancel the search.</param>
    /// <remarks>
-   /// The hierarchy is what find-callers follows for a written call: the symbol, the members it overrides or
-   /// implements, and the members that override or implement it, see <see cref="FindCalledMemberAsync"/>. The scan
-   /// covers the shapes of the symbol and of each member it overrides or implements, as the shapes follow the names
-   /// that the compiler looks members up by, and the members below the symbol share those names, see
-   /// <see cref="GetInsertedCallShapesAsync"/>.
+   /// The calls are those that bind to the members find-callers follows for a written call: the symbol, the members it
+   /// overrides or implements, the members that override or implement it, see <see cref="FindCalledMemberAsync"/>, and
+   /// the members of <paramref name="shared"/>. A Dispose or DisposeAsync call that binds to a type's implementation
+   /// also counts through the interface member when the symbol re-implements that member, see
+   /// <see cref="Reimplementations"/>. The scan covers the shapes of the symbol, of each member it overrides or
+   /// implements and of the shared members, as the shapes follow the names that the compiler looks members up by, and
+   /// the members below the symbol share those names, see <see cref="GetInsertedCallShapesAsync"/>.
    /// </remarks>
-   private static async Task<List<(ImplicitCall Call, ISymbol Bound)>> FindInsertedCallsInHierarchyAsync(
-      ISymbol symbol, Dictionary<ISymbol, List<ISymbol>> baseMembers, Solution solution, CancellationToken cancellationToken)
+   private static async Task<List<(ImplicitCall Call, ISymbol Called, ISymbol Bound)>> FindInsertedCallsInHierarchyAsync(
+      ISymbol symbol, List<ISymbol> shared, BaseMemberCache baseMembers, Solution solution, CancellationToken cancellationToken)
    {
       var target = GetMemberTarget(symbol.OriginalDefinition);
-      List<ISymbol> members = [target, .. await GetBaseMembersAsync(target, baseMembers, solution, cancellationToken)];
+      List<ISymbol> members = [target, .. await GetBaseMembersAsync(target, baseMembers, solution, cancellationToken), .. shared];
       var shapes = await GetInsertedCallShapesAsync(members, solution, cancellationToken);
       if (shapes == ImplicitCallShapes.None)
          return [];
 
-      var calls = new List<(ImplicitCall Call, ISymbol Bound)>();
+      var reimplementations = new Reimplementations(solution);
+      var calls = new List<(ImplicitCall Call, ISymbol Called, ISymbol Bound)>();
       foreach (var call in await FindImplicitCallsAsync(solution, members, shapes, cancellationToken))
       {
-         if (await FindCalledMemberAsync([GetMemberTarget(call.Member)], target, baseMembers, solution, cancellationToken) is { } bound)
-            calls.Add((call, bound));
+         var called = GetMemberTarget(call.Member);
+         if (await FindCalledMemberAsync([called], target, baseMembers, solution, cancellationToken) is { } bound)
+            calls.Add((call, call.Member, bound));
+         else if (shared.FirstOrDefault(member => IsSameSymbol(member, called)) is { } sharedMember)
+            calls.Add((call, call.Member, sharedMember));
+         else if (call.InterfaceMember is { } interfaceMember
+            && MapsFrom(target, interfaceMember)
+            && IsAmong(target, await reimplementations.FindAsync(interfaceMember, call.Receiver, cancellationToken)))
+            calls.Add((call, interfaceMember, interfaceMember));
       }
 
       return calls;
+
+      // A member that a type maps an interface member to has its name or implements it explicitly.
+      static bool MapsFrom(ISymbol member, IMethodSymbol interfaceMember) =>
+         member is IMethodSymbol method
+         && (method.Name == interfaceMember.Name || method.ExplicitInterfaceImplementations.Any(implemented => IsSameSymbol(implemented, interfaceMember)));
    }
+
+   /// <summary>
+   /// Returns the symbol to search for the calls of <paramref name="shared"/>, a member of
+   /// <see cref="FindSharedMembersAsync"/>: its get accessor in a search for a get accessor, or the member itself.
+   /// </summary>
+   /// <returns>The symbol, or null when the shared property has no get accessor.</returns>
+   private static ISymbol? GetSharedSearchForm(ISymbol searchedMember, ISymbol shared) =>
+      searchedMember is IMethodSymbol { MethodKind: MethodKind.PropertyGet } && shared is IPropertySymbol property ? property.GetMethod : shared;
+
+   /// <summary>
+   /// Returns whether a call that binds to <paramref name="called"/> binds to <paramref name="member"/>, with an accessor
+   /// matching its property, as <see cref="CallRules"/> compares members.
+   /// </summary>
+   private static bool IsSameMember(ISymbol called, ISymbol member) =>
+      IsSameSymbol(GetMemberTarget(GetAccessorOwner(called.OriginalDefinition)), GetMemberTarget(GetAccessorOwner(member.OriginalDefinition)));
 
    /// <summary>
    /// Returns the forms of <paramref name="symbol"/> that a direct call of it binds to: the symbol, the extension block
@@ -1670,7 +1882,7 @@ internal static class ReferenceSearch
    private static async Task<T?> FindCalledMemberAsync<T>(
       IEnumerable<T> candidates,
       ISymbol target,
-      Dictionary<ISymbol, List<ISymbol>> baseMembers,
+      BaseMemberCache baseMembers,
       Solution solution,
       CancellationToken cancellationToken)
       where T : class, ISymbol
@@ -1691,23 +1903,27 @@ internal static class ReferenceSearch
 
    /// <summary>
    /// Returns the members that <paramref name="member"/> overrides or implements, and theirs in turn, with each
-   /// result kept in <paramref name="cache"/> by original definition.
+   /// result kept in <paramref name="cache"/>.
    /// </summary>
    /// <returns>The members nearest first, each step taking the overridden member before the interface members. It lists
    /// the members that <see cref="IsSameSymbol"/> matches once, as callers compare with that method.</returns>
    private static async Task<List<ISymbol>> GetBaseMembersAsync(
-      ISymbol member, Dictionary<ISymbol, List<ISymbol>> cache, Solution solution, CancellationToken cancellationToken)
+      ISymbol member, BaseMemberCache cache, Solution solution, CancellationToken cancellationToken)
    {
       var key = member.OriginalDefinition;
-      if (cache.TryGetValue(key, out var cached))
+      if (cache.Bases.TryGetValue(key, out var cached))
          return cached;
 
       var bases = new List<ISymbol>();
       var pending = new Queue<ISymbol>([key]);
       while (pending.TryDequeue(out var current))
       {
-         List<ISymbol> direct = GetOverriddenMember(current) is { } overridden ? [overridden] : [];
-         direct.AddRange(await SymbolFinder.FindImplementedInterfaceMembersAsync(current, solution, cancellationToken: cancellationToken));
+         if (!cache.Direct.TryGetValue(current, out var direct))
+         {
+            direct = GetOverriddenMember(current) is { } overridden ? [overridden] : [];
+            direct.AddRange(await SymbolFinder.FindImplementedInterfaceMembersAsync(current, solution, cancellationToken: cancellationToken));
+            cache.Direct[current] = direct;
+         }
 
          foreach (var baseMember in direct.Where(baseMember => !bases.Any(known => IsSameSymbol(known, baseMember))))
          {
@@ -1716,8 +1932,30 @@ internal static class ReferenceSearch
          }
       }
 
-      cache[key] = bases;
+      cache.Bases[key] = bases;
       return bases;
+   }
+
+   /// <summary>
+   /// The results of <see cref="GetBaseMembersAsync"/> within one query.
+   /// </summary>
+   /// <remarks>
+   /// Every override of a member walks that member's bases too, so each member's search for the interface members it
+   /// implements runs once per query. Roslyn's search for a public member of a class also searches each class derived
+   /// from it, so the search for a member of object covers every class, see
+   /// https://github.com/dotnet/roslyn/blob/60137637498c2fa681e6ad0cb79417bce5b03300/src/Workspaces/Core/Portable/FindSymbols/SymbolFinder_Hierarchy.cs#L141-L220.
+   /// </remarks>
+   private sealed class BaseMemberCache
+   {
+      /// <summary>
+      /// The members that each member overrides or implements, and theirs in turn, by original definition.
+      /// </summary>
+      public Dictionary<ISymbol, List<ISymbol>> Bases { get; } = new(SymbolEqualityComparer.Default);
+
+      /// <summary>
+      /// The members that each member overrides or implements directly.
+      /// </summary>
+      public Dictionary<ISymbol, List<ISymbol>> Direct { get; } = new(SymbolEqualityComparer.Default);
    }
 
    /// <summary>

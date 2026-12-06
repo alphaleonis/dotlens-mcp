@@ -1,5 +1,6 @@
 using DotLens.Infrastructure;
 using DotLens.Infrastructure.SymbolLookup;
+using DotLens.Tools.Intelligence;
 using DotLens.Tools.Navigation;
 using DotLens.Tools.Shared;
 using Microsoft.CodeAnalysis;
@@ -500,6 +501,11 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
    /// through an interface member that the member implements counts as a written call through it does, whatever
    /// implementations the value it is made on can hold.
    /// </summary>
+   /// <remarks>
+   /// find_callers on DispatchReimplementingEnumerator's IDisposable.Dispose also lists the loop over
+   /// DispatchBaseSequence, whose enumerator type it derives from and re-implements IDisposable for. find_references
+   /// does not list that loop.
+   /// </remarks>
    [Theory]
    [InlineData("DispatchGenericEnumerator.Dispose")]
    [InlineData("DispatchAsyncEnumerator.MoveNextAsync")]
@@ -548,8 +554,37 @@ public class ImplicitCallTests : IClassFixture<ReferenceSearchFixtureWorkspace>
       var lookup = new LookupByPosition { FilePath = _fixture.GetPath(CompilerInsertedDispatch), Line = reached.Line, Column = reached.Column };
       var kind = member == "DispatchList.Count" ? ReferenceKind.Read : ReferenceKind.Call;
 
+      (string Caller, string File, int Line, int Column)[] reimplementedLoop = member == "DispatchReimplementingEnumerator.Dispose"
+         ? [("Method Loops", CompilerInsertedDispatch, 201, 7)]
+         : [];
+
       await AssertReferencesAsync(lookup, [.. reached.Sites.Select(site => (site.File, site.Line, site.Column, kind))]);
-      await AssertCallersInAsync(lookup, reached.Sites);
+      await AssertCallersInAsync(lookup, [.. reimplementedLoop, .. reached.Sites]);
+   }
+
+   /// <summary>
+   /// The loop over DispatchBaseSequence disposes a DispatchBaseEnumerator, which DispatchReimplementingEnumerator derives
+   /// from and re-implements IDisposable for.
+   /// </summary>
+   [Fact]
+   public async Task OutgoingCalls_LoopOnATypeThatADerivedTypeReimplements_ListsTheReimplementationThroughIDisposable()
+   {
+      var lookup = new LookupByName { Name = "DispatchUses.Loops" };
+      var method = (await new SymbolLookupService(_fixture.Workspace).FindSingleAsync<IMethodSymbol>(lookup, LookupFilters.CallableMethod, CT)).Symbol;
+
+      var calls = await OutgoingCalls.FindAsync(method, _fixture.Workspace.EnsureSolutionLoaded(), CT);
+
+      Assert.Equal(
+         [
+            ("DispatchBaseEnumerator.Current", OutgoingCallKind.ForEach, null),
+            ("DispatchBaseEnumerator.Dispose()", OutgoingCallKind.ForEach, null),
+            ("DispatchBaseEnumerator.MoveNext()", OutgoingCallKind.ForEach, null),
+            ("DispatchBaseSequence.GetEnumerator()", OutgoingCallKind.ForEach, null),
+            ("DispatchReimplementingEnumerator.System.IDisposable.Dispose()", OutgoingCallKind.ForEach, "System.IDisposable.Dispose()"),
+         ],
+         calls
+            .Where(call => PositionInFile(call.Location) == (CompilerInsertedDispatch, 201, 7))
+            .Select(call => (call.Callee.ToDisplayString().Replace("ReferenceSearchTestProject.", "", StringComparison.Ordinal), call.Kind, call.Through?.ToDisplayString())));
    }
 
    /// <summary>

@@ -97,7 +97,11 @@ internal enum ImplicitCallShapes
 /// <param name="Receiver">The static type of the value that the call is made on, or null when the call has no such
 /// value or its type is not known.</param>
 /// <param name="Shape">The kind of code that makes the call.</param>
-internal sealed record ImplicitCallSite(Location Location, ISymbol Member, ITypeSymbol? Receiver, ImplicitCallShapes Shape);
+/// <param name="InterfaceMember">The interface member that the compiler calls when <paramref name="Member"/> is the
+/// receiver type's implementation of it, see <see cref="ImplicitCalls.BindDispose"/>, or null when the call binds to the
+/// member that the compiler calls.</param>
+internal sealed record ImplicitCallSite(
+   Location Location, ISymbol Member, ITypeSymbol? Receiver, ImplicitCallShapes Shape, IMethodSymbol? InterfaceMember = null);
 
 /// <summary>
 /// Finds the calls that the compiler inserts, each with the member it calls.
@@ -421,10 +425,19 @@ internal static class ImplicitCalls
    {
       public List<ImplicitCallSite> Sites { get; } = [];
 
-      public void Add(ImplicitCallShapes shape, SyntaxNodeOrToken site, ISymbol? member, ITypeSymbol? receiver = null)
+      public void Add(ImplicitCallShapes shape, SyntaxNodeOrToken site, ISymbol? member, ITypeSymbol? receiver = null, IMethodSymbol? interfaceMember = null)
       {
          if (member is not null && site.GetLocation() is { } location)
-            Sites.Add(new ImplicitCallSite(location, member, receiver, shape));
+            Sites.Add(new ImplicitCallSite(location, member, receiver, shape, interfaceMember));
+      }
+
+      /// <summary>
+      /// Adds a Dispose or DisposeAsync call under the member of <see cref="BindDispose"/>.
+      /// </summary>
+      public void AddDispose(ImplicitCallShapes shape, SyntaxNodeOrToken site, IMethodSymbol? method, ITypeSymbol? receiver)
+      {
+         var bound = BindDispose(method, receiver);
+         Add(shape, site, bound, receiver, SymbolEqualityComparer.Default.Equals(bound, method) ? null : method);
       }
    }
 
@@ -603,7 +616,7 @@ internal static class ImplicitCalls
          add.Add(ImplicitCallShapes.AsyncForEach, forEach.AwaitKeyword, info.GetEnumeratorMethod, collection);
          add.Add(ImplicitCallShapes.AsyncForEach, forEach.AwaitKeyword, info.MoveNextMethod, enumerator);
          add.Add(ImplicitCallShapes.ForEach, forEach.AwaitKeyword, info.CurrentProperty, enumerator);
-         add.Add(ImplicitCallShapes.AsyncForEach, forEach.AwaitKeyword, BindDispose(info.DisposeMethod, enumerator), enumerator);
+         add.AddDispose(ImplicitCallShapes.AsyncForEach, forEach.AwaitKeyword, info.DisposeMethod, enumerator);
          AddAwaiterCalls(model, info.MoveNextAwaitableInfo, forEach.AwaitKeyword, add);
          AddAwaiterCalls(model, info.DisposeAwaitableInfo, forEach.AwaitKeyword, add);
       }
@@ -613,7 +626,7 @@ internal static class ImplicitCalls
          add.Add(ImplicitCallShapes.ForEach, forEach.ForEachKeyword, info.MoveNextMethod, enumerator);
          add.Add(ImplicitCallShapes.ForEach, forEach.ForEachKeyword, info.CurrentProperty, enumerator);
          if (!loopsByIndex)
-            add.Add(ImplicitCallShapes.ForEachDispose, forEach.ForEachKeyword, BindDispose(info.DisposeMethod, enumerator), enumerator);
+            add.AddDispose(ImplicitCallShapes.ForEachDispose, forEach.ForEachKeyword, info.DisposeMethod, enumerator);
       }
 
       if (forEach is ForEachVariableStatementSyntax deconstructing)
@@ -702,7 +715,7 @@ internal static class ImplicitCalls
          add.Add(ImplicitCallShapes.Spread, spread.OperatorToken, info.GetEnumeratorMethod, operand);
          add.Add(ImplicitCallShapes.Spread, spread.OperatorToken, info.MoveNextMethod, enumerator);
          add.Add(ImplicitCallShapes.Spread, spread.OperatorToken, info.CurrentProperty, enumerator);
-         add.Add(ImplicitCallShapes.Spread, spread.OperatorToken, BindDispose(info.DisposeMethod, enumerator), enumerator);
+         add.AddDispose(ImplicitCallShapes.Spread, spread.OperatorToken, info.DisposeMethod, enumerator);
       }
 
       return [.. add.Sites];
@@ -860,7 +873,7 @@ internal static class ImplicitCalls
       foreach (var invocation in invocations.Where(invocation => resources.Contains(invocation.Syntax)))
       {
          var receiver = GetReceiverType(invocation.Instance);
-         add.Add(shape, site, BindDispose(invocation.TargetMethod, receiver), receiver);
+         add.AddDispose(shape, site, invocation.TargetMethod, receiver);
       }
    }
 
