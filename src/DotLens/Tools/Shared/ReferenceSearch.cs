@@ -1268,7 +1268,7 @@ internal static class ReferenceSearch
    /// <see cref="ImplicitCallSite"/>.
    /// </summary>
    private sealed record ImplicitCall(
-      Document Document, SemanticModel Model, Location Location, ISymbol Member, IMethodSymbol? InterfaceMember, ITypeSymbol? Receiver);
+      Document Document, SemanticModel Model, Location Location, ISymbol Member, IMethodSymbol? InterfaceMember, ITypeSymbol? Receiver, bool IsRun);
 
    /// <summary>
    /// Returns the calls of the given shapes that the compiler inserts, in the projects whose code can refer to
@@ -1293,7 +1293,7 @@ internal static class ReferenceSearch
                continue;
 
             foreach (var site in ImplicitCalls.Find(model, root, candidates, shapes, cancellationToken))
-               calls.Add(new ImplicitCall(document, model, site.Location, site.Member, site.InterfaceMember, site.Receiver));
+               calls.Add(new ImplicitCall(document, model, site.Location, site.Member, site.InterfaceMember, site.Receiver, site.IsRun));
          }
       }
 
@@ -1370,7 +1370,8 @@ internal static class ReferenceSearch
    /// see <see cref="FindInsertedCallsInHierarchyAsync"/>. So does the Dispose call of a using, which find-references
    /// can report under another member, see <see cref="IsAtUsingAsync"/>. An inserted Dispose or DisposeAsync call that
    /// binds to a class's implementation also counts for a re-implementation of the interface member, see
-   /// <see cref="Reimplementations"/>.
+   /// <see cref="Reimplementations"/>. A foreach that the compiler runs by index counts as no call of the enumerator
+   /// members it binds to, see <see cref="ImplicitCalls.LoopsByIndex"/>.
    /// Code that names a type counts only as <see cref="CountsAsCallAsync"/> says. A delegate's constructor also has the
    /// creations with a target-typed new, see <see cref="FindTargetTypedDelegateCreationsAsync"/>, and a class's
    /// constructor the base calls of derived classes, see <see cref="FindBaseConstructorCallsAsync"/>.
@@ -1424,6 +1425,7 @@ internal static class ReferenceSearch
                || !await CountsAsCallAsync(symbol, callerInfo.CalledSymbol, location, cancellationToken)
                || (isIndexer && await IsAtBindingAsync(location, cancellationToken))
                || (eventAccessor is not null && !await RunsEventAccessorAsync(solution, callerInfo.CallingSymbol, location, eventAccessor, models, cancellationToken))
+               || await IsAtLoopByIndexAsync(solution, callerInfo.CallingSymbol, callerInfo.CalledSymbol, location, models, cancellationToken)
                || !await rules.CountsAsync(callerInfo.CalledSymbol, location, cancellationToken))
                continue;
 
@@ -1508,7 +1510,7 @@ internal static class ReferenceSearch
 
       var reimplementations = new Reimplementations(solution);
       var calls = new List<(ImplicitCall Call, ISymbol Called, ISymbol Bound)>();
-      foreach (var call in await FindImplicitCallsAsync(solution, members, shapes, cancellationToken))
+      foreach (var call in (await FindImplicitCallsAsync(solution, members, shapes, cancellationToken)).Where(call => call.IsRun))
       {
          var called = GetMemberTarget(call.Member);
          if (await FindCalledMemberAsync([called], target, baseMembers, solution, cancellationToken) is { } bound)
@@ -1600,22 +1602,81 @@ internal static class ReferenceSearch
       Location location,
       IMethodSymbol accessor,
       Dictionary<SyntaxTree, SemanticModel> models,
-      CancellationToken cancellationToken)
+      CancellationToken cancellationToken) =>
+      location.SourceTree is { } tree
+      && await GetModelAsync(solution, callingSymbol, tree, models, cancellationToken) is { } model
+      && RunsEventAccessor(model, await tree.GetRootAsync(cancellationToken), location, accessor, cancellationToken);
+
+   /// <summary>
+   /// Returns whether <paramref name="location"/> is the foreach keyword of a loop that binds to
+   /// <paramref name="referenced"/> but makes no call of it, see <see cref="IsUnrunEnumeratorMember"/>.
+   /// </summary>
+   internal static async Task<bool> IsAtLoopByIndexAsync(
+      Document document, Location location, ISymbol referenced, CancellationToken cancellationToken) =>
+      await FindForEachAtAsync(location, cancellationToken) is { } forEach
+      && await document.GetSemanticModelAsync(cancellationToken) is { } model
+      && model.SyntaxTree == forEach.SyntaxTree
+      && IsUnrunEnumeratorMember(model, forEach, referenced);
+
+   /// <summary>
+   /// Returns whether <paramref name="location"/> is the foreach keyword of a loop that binds to
+   /// <paramref name="called"/> but makes no call of it, see <see cref="IsUnrunEnumeratorMember"/>.
+   /// </summary>
+   private static async Task<bool> IsAtLoopByIndexAsync(
+      Solution solution,
+      ISymbol callingSymbol,
+      ISymbol called,
+      Location location,
+      Dictionary<SyntaxTree, SemanticModel> models,
+      CancellationToken cancellationToken) =>
+      await FindForEachAtAsync(location, cancellationToken) is { } forEach
+      && await GetModelAsync(solution, callingSymbol, forEach.SyntaxTree, models, cancellationToken) is { } model
+      && IsUnrunEnumeratorMember(model, forEach, called);
+
+   /// <summary>
+   /// Returns the foreach statement whose foreach keyword <paramref name="location"/> is, or null.
+   /// </summary>
+   private static async Task<CommonForEachStatementSyntax?> FindForEachAtAsync(Location location, CancellationToken cancellationToken)
    {
       if (location.SourceTree is not { } tree)
-         return false;
+         return null;
 
-      if (!models.TryGetValue(tree, out var model))
-      {
-         if (solution.GetProject(callingSymbol.ContainingAssembly, cancellationToken) is not { } project
-            || await project.GetCompilationAsync(cancellationToken) is not { } compilation
-            || !compilation.ContainsSyntaxTree(tree))
-            return false;
+      var token = (await tree.GetRootAsync(cancellationToken)).FindToken(location.SourceSpan.Start);
+      return token.IsKind(SyntaxKind.ForEachKeyword) && token.Span == location.SourceSpan ? token.Parent as CommonForEachStatementSyntax : null;
+   }
 
-         models[tree] = model = compilation.GetSemanticModel(tree);
-      }
+   /// <summary>
+   /// Returns whether <paramref name="forEach"/> binds to <paramref name="referenced"/> but makes no call of it, see
+   /// <see cref="ImplicitCalls.GetUnrunEnumeratorMembers"/>.
+   /// </summary>
+   /// <remarks>
+   /// An accessor counts as its property. SymbolFinder can report a loop in a file that several projects compile under
+   /// the member of another project's target framework, so <see cref="IsSameSymbol"/> compares the members.
+   /// </remarks>
+   private static bool IsUnrunEnumeratorMember(SemanticModel model, CommonForEachStatementSyntax forEach, ISymbol referenced) =>
+      ImplicitCalls.GetUnrunEnumeratorMembers(model, forEach).Any(member => IsSameSymbol(member, GetAccessorOwner(referenced)));
 
-      return RunsEventAccessor(model, await tree.GetRootAsync(cancellationToken), location, accessor, cancellationToken);
+   /// <summary>
+   /// Returns the semantic model of <paramref name="tree"/> in the compilation of <paramref name="callingSymbol"/>, from
+   /// <paramref name="models"/> or added to it.
+   /// </summary>
+   /// <returns>The model, or null when that compilation does not hold the tree.</returns>
+   private static async Task<SemanticModel?> GetModelAsync(
+      Solution solution, ISymbol callingSymbol, SyntaxTree tree, Dictionary<SyntaxTree, SemanticModel> models, CancellationToken cancellationToken)
+   {
+      if (models.TryGetValue(tree, out var model))
+         return model;
+
+      if (solution.GetProject(callingSymbol.ContainingAssembly, cancellationToken) is not { } project
+         || await project.GetCompilationAsync(cancellationToken) is not { } compilation
+         || !compilation.ContainsSyntaxTree(tree))
+         return null;
+
+      // The document's model keeps the method bodies it has bound for the next search.
+      return models[tree] = await FindDocumentAsync(project, tree, cancellationToken) is { } document
+         && await document.GetSemanticModelAsync(cancellationToken) is { } documentModel
+            ? documentModel
+            : compilation.GetSemanticModel(tree);
    }
 
    /// <summary>

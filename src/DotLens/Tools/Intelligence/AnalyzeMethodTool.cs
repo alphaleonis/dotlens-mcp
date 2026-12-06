@@ -93,7 +93,8 @@ public class AnalyzeMethodTool
       var allLocations = new List<SourceReference>();
       foreach (var reference in await ReferenceSearch.FindReferencesAsync(method, solution, cancellationToken))
       {
-         if (await ReferenceSearch.CountsAsCallAsync(method, reference.Definition, reference.Location, cancellationToken))
+         if (await ReferenceSearch.CountsAsCallAsync(method, reference.Definition, reference.Location, cancellationToken)
+            && !await ReferenceSearch.IsAtLoopByIndexAsync(reference.Document, reference.Location, reference.Definition, cancellationToken))
             allLocations.Add(reference);
       }
 

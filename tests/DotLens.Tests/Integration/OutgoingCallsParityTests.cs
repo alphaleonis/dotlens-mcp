@@ -3755,23 +3755,8 @@ public static class Uses
       [
          ("Fill", "CompilerInsertedAnonymousCollections.cs", 137, 49),
          ("Loops", "CompilerInsertedBoundaries.cs", 61, 7),
-         ("Convert", "CompilerInsertedCalls.cs", 301, 7),
-         ("Loop", "DeconstructionCalls.cs", 82, 7),
-         ("TypedLoop", "DeconstructionCalls.cs", 90, 7),
-         ("Loop", "DeconstructionCalls.cs", 149, 7),
-         ("TypedLoop", "DeconstructionCalls.cs", 157, 7),
-         ("Loop", "DeconstructionCalls.cs", 230, 7),
-         ("TypedLoop", "DeconstructionCalls.cs", 238, 7),
-         ("Loop", "DeconstructionCalls.cs", 314, 7),
-         ("TypedLoop", "DeconstructionCalls.cs", 322, 7),
-         ("Loop", "GenericBlockDeconstruction.cs", 33, 7),
          ("Sum", "CompilerInsertedGenericReceivers.cs", 49, 7),
          ("Rows", "CompilerInsertedGenericReceivers.cs", 85, 7),
-         ("Looped", "CompilerInsertedSpreadInitializers.cs", 37, 60),
-         ("Items", "CompilerInsertedSpreadInitializers.cs", 39, 90),
-         ("Property", "CompilerInsertedSpreadInitializers.cs", 41, 61),
-         ("Split", "CompilerInsertedTuples.cs", 89, 7),
-         ("Split", "CompilerInsertedTuples.cs", 93, 7),
          ("NoEnumerator", Fixture, 537, 7),
          ("TwoEnumerators", Fixture, 551, 7),
          ("IntFeed", Fixture, 878, 7),
@@ -3810,11 +3795,40 @@ public static class Uses
       ],
    };
 
+   /// <summary>
+   /// The loops over arrays in the fixture project that bind to IEnumerator.MoveNext, which find_references lists under
+   /// each member of <see cref="ReachingSites"/> that implements it, and find_callers does not, see
+   /// ImplicitCalls.LoopsByIndex.
+   /// </summary>
+   private static readonly Dictionary<string, (string Caller, string File, int Line, int Column)[]> LoopByIndexSites = new()
+   {
+      ["ParityOneCursor.MoveNext"] =
+      [
+         ("Convert", "CompilerInsertedCalls.cs", 301, 7),
+         ("Loop", "DeconstructionCalls.cs", 82, 7),
+         ("TypedLoop", "DeconstructionCalls.cs", 90, 7),
+         ("Loop", "DeconstructionCalls.cs", 149, 7),
+         ("TypedLoop", "DeconstructionCalls.cs", 157, 7),
+         ("Loop", "DeconstructionCalls.cs", 230, 7),
+         ("TypedLoop", "DeconstructionCalls.cs", 238, 7),
+         ("Loop", "DeconstructionCalls.cs", 314, 7),
+         ("TypedLoop", "DeconstructionCalls.cs", 322, 7),
+         ("Loop", "GenericBlockDeconstruction.cs", 33, 7),
+         ("Looped", "CompilerInsertedSpreadInitializers.cs", 37, 60),
+         ("Items", "CompilerInsertedSpreadInitializers.cs", 39, 90),
+         ("Property", "CompilerInsertedSpreadInitializers.cs", 41, 61),
+         ("Split", "CompilerInsertedTuples.cs", 89, 7),
+         ("Split", "CompilerInsertedTuples.cs", 93, 7),
+      ],
+      ["ParityOneCursor.Current"] = [],
+      ["ParityDerivedResource.Dispose"] = [],
+   };
+
    [Theory]
    [InlineData("ParityOneCursor.MoveNext")]
    [InlineData("ParityOneCursor.Current")]
    [InlineData("ParityDerivedResource.Dispose")]
-   public async Task FindCallersAndFindReferences_InsertedCallThroughABaseOrInterfaceMember_ListTheSameInsertedSites(string member)
+   public async Task FindCallersAndFindReferences_InsertedCallThroughABaseOrInterfaceMember_ListTheSameInsertedSitesExceptLoopsByIndex(string member)
    {
       var solution = _fixture.Workspace.EnsureSolutionLoaded();
       var compilation = await solution.Projects.First().GetCompilationAsync(CT) ?? throw new InvalidOperationException("The fixture project compiles");
@@ -3829,7 +3843,7 @@ public static class Uses
          strict: true);
       Assert.Equivalent(
          ReachingSites[member].Where(site => site.IsImplicit).Select(site => (site.File, site.Line, site.Column))
-            .Concat(ThroughInterfaceSites[member].Select(site => (site.File, site.Line, site.Column))),
+            .Concat(ThroughInterfaceSites[member].Concat(LoopByIndexSites[member]).Select(site => (site.File, site.Line, site.Column))),
          references.Where(reference => reference.IsImplicit).Select(reference => (FileName(reference.Location), Line(reference.Location), Column(reference.Location))),
          strict: true);
    }

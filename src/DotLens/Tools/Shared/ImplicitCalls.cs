@@ -100,8 +100,11 @@ internal enum ImplicitCallShapes
 /// <param name="InterfaceMember">The interface member that the compiler calls when <paramref name="Member"/> is the
 /// receiver type's implementation of it, see <see cref="ImplicitCalls.BindDispose"/>, or null when the call binds to the
 /// member that the compiler calls.</param>
+/// <param name="IsRun">Whether the compiled code makes the call. A foreach that the compiler runs by index binds to
+/// enumerator members that it never calls, see <see cref="ImplicitCalls.LoopsByIndex"/>. Find-references lists such a
+/// call, and the call tools do not.</param>
 internal sealed record ImplicitCallSite(
-   Location Location, ISymbol Member, ITypeSymbol? Receiver, ImplicitCallShapes Shape, IMethodSymbol? InterfaceMember = null);
+   Location Location, ISymbol Member, ITypeSymbol? Receiver, ImplicitCallShapes Shape, IMethodSymbol? InterfaceMember = null, bool IsRun = true);
 
 /// <summary>
 /// A base constructor call that the compiler inserts, see <see cref="ImplicitCalls.FindImplicitBaseCall"/>.
@@ -434,19 +437,20 @@ internal static class ImplicitCalls
    {
       public List<ImplicitCallSite> Sites { get; } = [];
 
-      public void Add(ImplicitCallShapes shape, SyntaxNodeOrToken site, ISymbol? member, ITypeSymbol? receiver = null, IMethodSymbol? interfaceMember = null)
+      public void Add(
+         ImplicitCallShapes shape, SyntaxNodeOrToken site, ISymbol? member, ITypeSymbol? receiver = null, IMethodSymbol? interfaceMember = null, bool isRun = true)
       {
          if (member is not null && site.GetLocation() is { } location)
-            Sites.Add(new ImplicitCallSite(location, member, receiver, shape, interfaceMember));
+            Sites.Add(new ImplicitCallSite(location, member, receiver, shape, interfaceMember, isRun));
       }
 
       /// <summary>
       /// Adds a Dispose or DisposeAsync call under the member of <see cref="BindDispose"/>.
       /// </summary>
-      public void AddDispose(ImplicitCallShapes shape, SyntaxNodeOrToken site, IMethodSymbol? method, ITypeSymbol? receiver)
+      public void AddDispose(ImplicitCallShapes shape, SyntaxNodeOrToken site, IMethodSymbol? method, ITypeSymbol? receiver, bool isRun = true)
       {
          var bound = BindDispose(method, receiver);
-         Add(shape, site, bound, receiver, SymbolEqualityComparer.Default.Equals(bound, method) ? null : method);
+         Add(shape, site, bound, receiver, SymbolEqualityComparer.Default.Equals(bound, method) ? null : method, isRun);
       }
    }
 
@@ -612,14 +616,16 @@ internal static class ImplicitCalls
    /// foreach, GetEnumerator, MoveNext, Current and Dispose for foreach, the Deconstruct calls of a deconstructing foreach,
    /// and the user-defined conversion of each element.
    /// </summary>
+   /// <remarks>
+   /// The enumerator calls of a loop by index are not run, see <see cref="LoopsByIndex"/>. Such a loop over an array or
+   /// a string has no Dispose call listed at all.
+   /// </remarks>
    private static void AddForEachCalls(SemanticModel model, CommonForEachStatementSyntax forEach, CallSites add)
    {
       var info = model.GetForEachStatementInfo(forEach);
       var collection = model.GetTypeInfo(forEach.Expression).Type;
       var enumerator = info.GetEnumeratorMethod?.ReturnType;
-
-      // The compiler loops over an array or a string by index, without an enumerator to dispose.
-      var loopsByIndex = collection is IArrayTypeSymbol or { SpecialType: SpecialType.System_String };
+      var loopsByIndex = LoopsByIndex(model, forEach, info);
       if (forEach.AwaitKeyword.IsKind(SyntaxKind.AwaitKeyword))
       {
          add.Add(ImplicitCallShapes.AsyncForEach, forEach.AwaitKeyword, info.GetEnumeratorMethod, collection);
@@ -631,11 +637,11 @@ internal static class ImplicitCalls
       }
       else
       {
-         add.Add(ImplicitCallShapes.ForEach, forEach.ForEachKeyword, info.GetEnumeratorMethod, collection);
-         add.Add(ImplicitCallShapes.ForEach, forEach.ForEachKeyword, info.MoveNextMethod, enumerator);
-         add.Add(ImplicitCallShapes.ForEach, forEach.ForEachKeyword, info.CurrentProperty, enumerator);
-         if (!loopsByIndex)
-            add.AddDispose(ImplicitCallShapes.ForEachDispose, forEach.ForEachKeyword, info.DisposeMethod, enumerator);
+         add.Add(ImplicitCallShapes.ForEach, forEach.ForEachKeyword, info.GetEnumeratorMethod, collection, isRun: !loopsByIndex);
+         add.Add(ImplicitCallShapes.ForEach, forEach.ForEachKeyword, info.MoveNextMethod, enumerator, isRun: !loopsByIndex);
+         add.Add(ImplicitCallShapes.ForEach, forEach.ForEachKeyword, info.CurrentProperty, enumerator, isRun: !loopsByIndex);
+         if (collection is not (IArrayTypeSymbol or { SpecialType: SpecialType.System_String }))
+            add.AddDispose(ImplicitCallShapes.ForEachDispose, forEach.ForEachKeyword, info.DisposeMethod, enumerator, isRun: !loopsByIndex);
       }
 
       if (forEach is ForEachVariableStatementSyntax deconstructing)
@@ -658,6 +664,62 @@ internal static class ImplicitCalls
          default:
             throw new InvalidOperationException($"Unexpected foreach: {forEach.Kind()}");
       }
+   }
+
+   /// <summary>
+   /// Returns whether the compiler runs the foreach by index, without calling the GetEnumerator, MoveNext, Current or
+   /// Dispose that it binds to: a loop over an array, a string, a Span&lt;T&gt; or a ReadOnlySpan&lt;T&gt;, or over an inline
+   /// array, which binds to a span's enumerator members.
+   /// </summary>
+   /// <remarks>
+   /// See <see href="https://github.com/dotnet/roslyn/blob/1324e1d34a0490454837a22370e75bbaeecffb87/src/Compilers/CSharp/Portable/Lowering/LocalRewriter/LocalRewriter_ForEachStatement.cs#L34-L101">VisitForEachStatement</see>.
+   /// A span counts when it is the type GetTypeByMetadataName returns and has an int Length and an int indexer returning
+   /// by ref or ref readonly. A loop over an inline array binds to the enumerator members of the span it runs over, see
+   /// LoopByIndexTests.
+   /// </remarks>
+   private static bool LoopsByIndex(SemanticModel model, CommonForEachStatementSyntax forEach, ForEachStatementInfo info)
+   {
+      if (forEach.AwaitKeyword.IsKind(SyntaxKind.AwaitKeyword))
+         return false;
+
+      var collection = model.GetTypeInfo(forEach.Expression).Type;
+      return collection is IArrayTypeSymbol or { SpecialType: SpecialType.System_String }
+         || (collection?.OriginalDefinition is INamedTypeSymbol type && IsIndexedSpan(model.Compilation, type))
+         || (collection is not null
+            && collection.GetAttributes().Any(attribute => IsSameType(attribute.AttributeClass, model.Compilation.GetTypeByMetadataName("System.Runtime.CompilerServices.InlineArrayAttribute")))
+            && info.GetEnumeratorMethod?.ContainingType.OriginalDefinition is { } enumerable
+            && (IsSameType(enumerable, model.Compilation.GetTypeByMetadataName("System.Span`1"))
+               || IsSameType(enumerable, model.Compilation.GetTypeByMetadataName("System.ReadOnlySpan`1"))));
+   }
+
+   /// <summary>
+   /// Returns whether <paramref name="type"/> is a span with the Length and indexer that the compiler indexes it with.
+   /// </summary>
+   private static bool IsIndexedSpan(Compilation compilation, INamedTypeSymbol type) =>
+      (IsSameType(type, compilation.GetTypeByMetadataName("System.Span`1")) || IsSameType(type, compilation.GetTypeByMetadataName("System.ReadOnlySpan`1")))
+      && type.GetMembers("Length").Any(member => member is IPropertySymbol
+      {
+         IsStatic: false, DeclaredAccessibility: Accessibility.Public, Type.SpecialType: SpecialType.System_Int32, GetMethod: not null, Parameters: [],
+      })
+      && type.GetMembers(WellKnownMemberNames.Indexer).Any(member => member is IPropertySymbol
+      {
+         IsStatic: false, DeclaredAccessibility: Accessibility.Public, RefKind: RefKind.Ref or RefKind.RefReadOnly, GetMethod: not null,
+         Parameters: [{ RefKind: RefKind.None, Type.SpecialType: SpecialType.System_Int32 }],
+      } indexer && IsSameType(indexer.Type, type.TypeParameters[0]));
+
+   private static bool IsSameType(ITypeSymbol? type, ITypeSymbol? other) => type is not null && SymbolEqualityComparer.Default.Equals(type, other);
+
+   /// <summary>
+   /// Returns the GetEnumerator, MoveNext, Current and Dispose that the foreach binds to but makes no call of, see
+   /// <see cref="LoopsByIndex"/>.
+   /// </summary>
+   /// <returns>The members, or none when the loop calls them.</returns>
+   public static IEnumerable<ISymbol> GetUnrunEnumeratorMembers(SemanticModel model, CommonForEachStatementSyntax forEach)
+   {
+      var info = model.GetForEachStatementInfo(forEach);
+      return LoopsByIndex(model, forEach, info)
+         ? new ISymbol?[] { info.GetEnumeratorMethod, info.MoveNextMethod, info.CurrentProperty, info.DisposeMethod }.OfType<ISymbol>()
+         : [];
    }
 
    /// <summary>

@@ -118,7 +118,9 @@ internal static class OutgoingCalls
    /// a call of object's constructor, which find_callers does not list. The calls of that base call's params collection
    /// are listed.
    /// The operand of nameof and an attribute name a member without calling it, so neither is listed. A method group is
-   /// listed with the kind <see cref="OutgoingCallKind.MethodGroup"/>, though handing it over calls nothing.
+   /// listed with the kind <see cref="OutgoingCallKind.MethodGroup"/>, though handing it over calls nothing. A foreach
+   /// that the compiler runs by index lists none of the enumerator members it binds to, see
+   /// <see cref="ImplicitCalls.LoopsByIndex"/>.
    /// </remarks>
    public static async Task<List<OutgoingCall>> FindAsync(IMethodSymbol method, Solution solution, CancellationToken cancellationToken)
    {
@@ -138,12 +140,12 @@ internal static class OutgoingCalls
                AddOperationCalls(model, operation, calls);
 
             var candidates = root.DescendantNodesAndSelf().Where(node => ImplicitCalls.IsCandidate(node, AllShapes));
-            foreach (var site in ImplicitCalls.Find(model, root, candidates, AllShapes, cancellationToken))
+            foreach (var site in ImplicitCalls.Find(model, root, candidates, AllShapes, cancellationToken).Where(site => site.IsRun))
                calls.Add(model, site, GetKind(site.Shape));
          }
 
          // An implicit base call's params collection has no operation, so the declaration's own nodes hold it.
-         foreach (var site in ImplicitCalls.Find(model, declaration, ownCandidates, ImplicitCallShapes.CollectionExpression, cancellationToken))
+         foreach (var site in ImplicitCalls.Find(model, declaration, ownCandidates, ImplicitCallShapes.CollectionExpression, cancellationToken).Where(site => site.IsRun))
             calls.Add(model, site, GetKind(site.Shape));
 
          if (callsBaseImplicitly && ImplicitCalls.FindImplicitBaseCall(model, declaration, cancellationToken) is { } baseCall)
