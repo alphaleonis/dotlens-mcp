@@ -3050,8 +3050,10 @@ public class CSharp15FixtureTests : IClassFixture<CSharp15FixtureWorkspace>
 
       Assert.Equal("extension(Grid)", result.Data.SymbolName);
       Assert.False(result.Data.IsSafe);
-      Assert.Equal("An extension block has no name to rename", result.Data.BreakingChangeReason);
-      Assert.Equal(["Rename the block's receiver parameter or its members instead"], result.Data.Suggestions);
+      Assert.Equal(
+         "extension(Grid) is an extension block, which has no name to rename. Rename its receiver parameter or its members instead.",
+         result.Data.BreakingChangeReason);
+      Assert.Equal<string>([], result.Data.Suggestions);
    }
 
    [Fact]

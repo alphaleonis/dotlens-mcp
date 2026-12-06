@@ -1,7 +1,12 @@
 using DotLens.Infrastructure;
 using DotLens.Infrastructure.SymbolLookup;
 using DotLens.Tools.Intelligence;
+using DotLens.Tools.Refactoring;
 using DotLens.Tools.Shared;
+using FakeItEasy;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.Text;
 using Xunit;
 
 namespace DotLens.Tests.Intelligence;
@@ -279,6 +284,149 @@ public class AnalyzeChangeImpactToolTests : TestFixtureTestBase
       var referenceCount = locations.Count(loc => loc.GetBool("isDefinition") == false);
       Assert.True(referenceCount > 0,
          "Expected some locations to be marked as references (IsDefinition = false)");
+   }
+
+   #endregion
+
+   #region Rename Refusals
+
+   [Theory]
+   [InlineData(
+      """
+      public class Point
+      {
+          public override string ToString() => "point";
+      }
+      """,
+      "Point.ToString",
+      "Cannot rename Point.ToString(): it overrides object.ToString(), which is declared in metadata and keeps its name. Under another name, Point.ToString() would no longer override object.ToString(), so the code would not compile. Nothing was renamed.")]
+   [InlineData(
+      """
+      public sealed class Resource : System.IDisposable
+      {
+          public void Dispose() { }
+      }
+      """,
+      "Resource.Dispose",
+      "Cannot rename Resource.Dispose(): it implements System.IDisposable.Dispose(), which is declared in metadata and keeps its name. Under another name, Resource.Dispose() would no longer implement System.IDisposable.Dispose(). Nothing was renamed.")]
+   [InlineData(
+      """
+      public class Money
+      {
+          public long Cents { get; set; }
+      }
+      """,
+      "Money.get_Cents",
+      "get_Cents is an accessor of Cents, which takes its name from it. Rename Cents instead.")]
+   [InlineData(
+      """
+      public class Siren
+      {
+          public event System.Action? Rang { add { } remove { } }
+      }
+      """,
+      "Siren.add_Rang",
+      "add_Rang is an accessor of Rang, which takes its name from it. Rename Rang instead.")]
+   [InlineData(
+      """
+      public sealed class Grid;
+      public static class GridExtensions
+      {
+          extension(Grid grid)
+          {
+              public int Size => 0;
+          }
+      }
+      """,
+      "extension(Grid)",
+      "extension(Grid) is an extension block, which has no name to rename. Rename its receiver parameter or its members instead.")]
+   public async Task AnalyzeChangeImpact_RenameThatRenameSymbolRefuses_IsNotSafeForTheSameReason(string source, string name, string expectedReason)
+   {
+      await AssertRefusedByBothAsync(FakeWorkspace(CreateSolution(source)), new LookupByName { Name = name }, ErrorCodes.NotSupported, expectedReason);
+   }
+
+   /// <summary>
+   /// ArgumentException.Message also overrides Exception.Message, a member from metadata, which rename_symbol's lookup
+   /// refuses first.
+   /// </summary>
+   [Theory]
+   [InlineData("System.String.IsNullOrEmpty")]
+   [InlineData("System.ArgumentException.Message")]
+   public async Task AnalyzeChangeImpact_RenameOfAMemberFromMetadataByName_IsNotSafeForTheSameReason(string name)
+   {
+      await AssertRefusedByBothAsync(
+         FakeWorkspace(CreateSolution("public static class Uses;")),
+         new LookupByName { Name = name },
+         ErrorCodes.SymbolInMetadata,
+         "Symbol is defined in metadata, not source code");
+   }
+
+   private async Task AssertRefusedByBothAsync(IWorkspace workspace, SymbolLookup target, string expectedCode, string expectedReason)
+   {
+      var result = await new AnalyzeChangeImpactTool(workspace, new SymbolLookupService(workspace))
+         .AnalyzeChangeImpactAsync(target, ChangeType.Rename, "Renamed", cancellationToken: CT);
+      var refusal = await Assert.ThrowsAsync<ToolException>(() => new RenameSymbolTool(workspace, new SymbolLookupService(workspace))
+         .RenameSymbolAsync(target, "Renamed", cancellationToken: CT));
+
+      Assert.False(result.Data.IsSafe);
+      Assert.Equal(expectedReason, result.Data.BreakingChangeReason);
+      Assert.Equal(expectedReason, refusal.Message);
+      Assert.Equal(expectedCode, refusal.Code);
+      Assert.Equal<string>([], result.Data.Suggestions);
+   }
+
+   [Fact]
+   public async Task AnalyzeChangeImpact_RenameOfAPlainMethod_IsSafe()
+   {
+      const string source = """
+         public class Calculator
+         {
+             public int Add(int a, int b) => a + b;
+         }
+         """;
+      var workspace = FakeWorkspace(CreateSolution(source));
+
+      var result = await new AnalyzeChangeImpactTool(workspace, new SymbolLookupService(workspace))
+         .AnalyzeChangeImpactAsync(new LookupByName { Name = "Calculator.Add" }, ChangeType.Rename, "Sum", cancellationToken: CT);
+
+      Assert.True(result.Data.IsSafe);
+      Assert.Null(result.Data.BreakingChangeReason);
+      Assert.Equal(["Use rename_symbol for safe cross-solution rename"], result.Data.Suggestions);
+   }
+
+   private static IWorkspace FakeWorkspace(Solution solution)
+   {
+      var workspace = A.Fake<IWorkspace>();
+      A.CallTo(() => workspace.WriteLock).Returns(new AsyncLock());
+      A.CallTo(() => workspace.Solution).Returns(solution);
+      A.CallTo(() => workspace.EnsureSolutionLoaded()).Returns(solution);
+      A.CallTo(() => workspace.IsSolutionLoaded).Returns(true);
+      A.CallTo(() => workspace.UseAbsolutePaths).Returns(true);
+      A.CallTo(() => workspace.FormatPath(A<string?>._)).ReturnsLazily((string? path) => path ?? "");
+      return workspace;
+   }
+
+   /// <summary>
+   /// Returns a solution with one project that compiles <paramref name="source"/> as App.cs.
+   /// </summary>
+   private static Solution CreateSolution(string source)
+   {
+      var projectId = ProjectId.CreateNewId();
+      return new AdhocWorkspace().CurrentSolution
+         .AddProject(ProjectInfo.Create(
+            projectId,
+            VersionStamp.Create(),
+            "App",
+            "App",
+            LanguageNames.CSharp,
+            compilationOptions: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable),
+            parseOptions: new CSharpParseOptions(LanguageVersion.Preview),
+            metadataReferences: TestHelpers.CoreReferences))
+         .AddDocument(
+            DocumentId.CreateNewId(projectId),
+            "App.cs",
+            SourceText.From(source),
+            filePath: Path.Combine(Path.GetTempPath(), "AnalyzeChangeImpactRename", "App", "App.cs"));
    }
 
    #endregion

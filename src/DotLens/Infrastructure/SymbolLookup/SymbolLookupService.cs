@@ -17,6 +17,11 @@ public class SymbolLookupService
    public const string AmbiguityHint =
       "Look up one candidate by the name listed, without its parameter list (an indexer's name is this[]). Pass the listed parameter types as parameterTypes and a listed return type as returnType. Where a location is listed, use position mode with it instead. Where a project is listed, pass it as project";
 
+   /// <summary>
+   /// The message of the error for a lookup that requires a source symbol and matches only symbols from metadata.
+   /// </summary>
+   public const string InMetadataMessage = "Symbol is defined in metadata, not source code";
+
    private readonly IReadOnlyWorkspace _workspaceManager;
 
    /// <summary>
@@ -403,7 +408,7 @@ public class SymbolLookupService
 
          throw new ToolException(
             ErrorCodes.SymbolInMetadata,
-            $"Symbol is defined in metadata, not source code",
+            InMetadataMessage,
             assemblies.Count == 1
                ? $"Symbol is from assembly '{assemblies[0]}'"
                : $"Symbol is from assemblies: {string.Join(", ", assemblies)}");

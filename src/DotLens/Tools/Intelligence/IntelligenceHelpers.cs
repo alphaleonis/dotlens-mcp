@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using DotLens.Infrastructure.SymbolLookup;
 using DotLens.Tools.Shared;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -44,19 +45,19 @@ internal static class IntelligenceHelpers
       return "None";
    }
 
-   public static (bool IsSafe, string? BreakingChangeReason, List<string> Suggestions) AnalyzeImpact(
-      ISymbol symbol, ChangeType changeType, string? newValue, int referenceCount)
+   public static async Task<(bool IsSafe, string? BreakingChangeReason, List<string> Suggestions)> AnalyzeImpactAsync(
+      SymbolLookupResult<ISymbol> target, ChangeType changeType, string? newValue, int referenceCount, Solution solution, CancellationToken cancellationToken)
    {
+      var symbol = target.Symbol;
       var suggestions = new List<string>();
 
       switch (changeType)
       {
          case ChangeType.Rename:
-            if (symbol is INamedTypeSymbol { IsExtension: true })
-            {
-               suggestions.Add("Rename the block's receiver parameter or its members instead");
-               return (false, "An extension block has no name to rename", suggestions);
-            }
+            // A rename that rename_symbol refuses is unsafe, with rename_symbol's message as the reason.
+            if (await RenameRefusal.FindAsync(target, solution, cancellationToken) is { } refusal)
+               return (false, refusal, suggestions);
+
             suggestions.Add("Use rename_symbol for safe cross-solution rename");
             return (true, null, suggestions);
 

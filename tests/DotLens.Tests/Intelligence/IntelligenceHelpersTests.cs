@@ -1,3 +1,4 @@
+using DotLens.Infrastructure.SymbolLookup;
 using DotLens.Tools.Intelligence;
 using DotLens.Tools.Shared;
 using Microsoft.CodeAnalysis;
@@ -219,7 +220,7 @@ public class Test
          var method = testType!.GetMembers("Method").FirstOrDefault();
          Assert.NotNull(method);
 
-         var (isSafe, _, _) = IntelligenceHelpers.AnalyzeImpact(method!, changeType, null, referenceCount);
+         var (isSafe, _, _) = await IntelligenceHelpers.AnalyzeImpactAsync(new SourceSymbolResult<ISymbol> { Symbol = method!, Compilation = compilation, Document = document }, changeType, null, referenceCount, document.Project.Solution, TestContext.Current.CancellationToken);
          Assert.Equal(expectedSafe, isSafe);
       }
       finally
@@ -246,7 +247,7 @@ public class Test
          var testType = compilation.GetTypeByMetadataName("Test");
          var method = testType!.GetMembers("Method").FirstOrDefault();
 
-         var (_, breakingReason, suggestions) = IntelligenceHelpers.AnalyzeImpact(method!, ChangeType.AddParameter, null, 5);
+         var (_, breakingReason, suggestions) = await IntelligenceHelpers.AnalyzeImpactAsync(new SourceSymbolResult<ISymbol> { Symbol = method!, Compilation = compilation, Document = document }, ChangeType.AddParameter, null, 5, document.Project.Solution, TestContext.Current.CancellationToken);
 
          Assert.NotNull(breakingReason);
          Assert.NotEmpty(suggestions);

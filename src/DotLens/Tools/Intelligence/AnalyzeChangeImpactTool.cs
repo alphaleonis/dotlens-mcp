@@ -67,7 +67,7 @@ public class AnalyzeChangeImpactTool
          .ToList();
 
       var totalCount = impactedLocations.Count;
-      var impactAnalysis = IntelligenceHelpers.AnalyzeImpact(symbol, changeType, newValue, totalCount);
+      var impactAnalysis = await IntelligenceHelpers.AnalyzeImpactAsync(lookupResult, changeType, newValue, totalCount, solution, cancellationToken);
 
       // Build response based on verbosity
       List<ImpactLocation>? locations = null;
