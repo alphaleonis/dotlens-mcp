@@ -400,6 +400,8 @@ public class SymbolLookupService
    /// <summary>
    /// Returns the one source symbol among <paramref name="allResults"/>, the results of a lookup.
    /// </summary>
+   /// <param name="allResults">The results of <see cref="FindAtLeastOneAsync{TSymbol}"/>, at least one.</param>
+   /// <exception cref="ArgumentException">Thrown when <paramref name="allResults"/> is empty.</exception>
    /// <exception cref="ToolException">
    /// Thrown with SYMBOL_IN_METADATA when every result is from metadata, or AMBIGUOUS_SYMBOL when more than one is from
    /// source.
@@ -408,6 +410,9 @@ public class SymbolLookupService
       IReadOnlyList<SymbolLookupResult<TSymbol>> allResults,
       CancellationToken cancellationToken) where TSymbol : ISymbol
    {
+      if (allResults.Count == 0)
+         throw new ArgumentException("A lookup that found nothing has no source symbol to select.", nameof(allResults));
+
       var sourceResults = allResults.OfType<SourceSymbolResult<TSymbol>>().ToList();
 
       if (sourceResults.Count == 0)

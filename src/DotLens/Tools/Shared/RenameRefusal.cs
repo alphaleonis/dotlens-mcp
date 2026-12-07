@@ -23,13 +23,13 @@ internal static class RenameRefusal
       if (FindWithoutDeclaration(target.Symbol) is { } withoutDeclaration)
          return withoutDeclaration;
 
-      if (FindImplicit(target.Symbol) is { } implicitSymbol)
-         return implicitSymbol;
-
       if (target is MetadataSymbolResult<ISymbol>)
          return SymbolLookupService.InMetadataMessage;
 
       var symbol = target.Symbol;
+      if (FindImplicit(symbol) is { } implicitSymbol)
+         return implicitSymbol;
+
       if (FindOnlyGeneratedFile(symbol, solution) is { } generatedFile)
          return $"{symbol.ToDisplayString()} is declared only in generated code, in {generatedFile}, which a rename does not edit, so its uses would no longer compile. Nothing was renamed.";
 

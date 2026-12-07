@@ -387,6 +387,26 @@ public class AnalyzeChangeImpactToolTests : TestFixtureTestBase
          "Symbol is defined in metadata, not source code");
    }
 
+   [Theory]
+   [InlineData(true)]
+   [InlineData(false)]
+   public async Task AnalyzeChangeImpact_RenameOfAnIndexerFromMetadataByPosition_IsNotSafeForTheSameReason(bool preview)
+   {
+      var solution = InMemorySolution.Create("AnalyzeChangeImpactIndexerFromMetadata", ("App.cs", """
+         public static class Uses
+         {
+             public static int Get(System.Collections.Generic.List<int> list) => list[0];
+         }
+         """));
+
+      await AssertRefusedByBothAsync(
+         InMemorySolution.FakeWorkspace(solution),
+         await InMemorySolution.PositionOfAsync(solution, InMemorySolution.FilePath("AnalyzeChangeImpactIndexerFromMetadata", "App.cs"), "[0]", CT),
+         ErrorCodes.SymbolInMetadata,
+         "Symbol is defined in metadata, not source code",
+         preview);
+   }
+
    /// <summary>
    /// The lookup gives a discard and dynamic as symbols from metadata, so the refusal must not say they are from metadata.
    /// </summary>

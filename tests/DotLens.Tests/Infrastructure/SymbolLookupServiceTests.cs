@@ -573,4 +573,12 @@ public class SymbolLookupServiceTests : TestFixtureTestBase
       Assert.Equal([14, source.LastIndexOf("P {", StringComparison.Ordinal)], type.Locations.Select(l => l.SourceSpan.Start).Order());
       Assert.Equal("WORK/P.CS:14", declaration);
    }
+
+   [Fact]
+   public async Task SelectSingleSourceSymbolAsync_EmptyResults_ThrowsArgumentException()
+   {
+      var exception = await Assert.ThrowsAsync<ArgumentException>(() => _service.SelectSingleSourceSymbolAsync<ISymbol>([], CT));
+
+      Assert.Equal("allResults", exception.ParamName);
+   }
 }
