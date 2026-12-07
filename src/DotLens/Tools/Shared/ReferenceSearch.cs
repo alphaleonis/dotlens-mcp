@@ -2351,7 +2351,7 @@ internal static class ReferenceSearch
    /// Returns whether the two symbols are declared at the same span of one file path.
    /// </summary>
    /// <remarks>
-   /// Paths compare by <see cref="PathUtils.NameSameFile"/>.
+   /// Paths compare by <see cref="PathUtils.NameSameFile(SyntaxTree, SyntaxTree)"/>.
    /// </remarks>
    internal static bool HaveSameDeclaration(ISymbol first, ISymbol second) =>
       first.Locations.Any(location =>

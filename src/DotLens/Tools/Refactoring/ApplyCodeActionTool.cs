@@ -207,11 +207,13 @@ public class ApplyCodeActionTool
          throw new ToolException(ErrorCodes.AnalysisFailed, "Code action did not produce any changes");
       }
 
-      var changedFiles = await RefactoringHelpers.GetChangedFilesAsync(solution, changedSolution, preview, cancellationToken);
+      var movePlan = await FileMovePlan.CreateAsync(solution, changedSolution, cancellationToken);
+      var changedFiles = await RefactoringHelpers.GetChangedFilesAsync(solution, movePlan.Solution, preview, cancellationToken);
 
       if (!preview)
       {
-         if (!_workspaceManager.ApplyChanges(changedSolution, cancellationToken))
+         movePlan.ThrowIfUnsafe(_workspaceManager.FormatPath);
+         if (!_workspaceManager.ApplyChanges(movePlan.Solution, cancellationToken))
          {
             throw new ToolException(ErrorCodes.ApplyChangesFailed, "Failed to apply code action changes to workspace");
          }

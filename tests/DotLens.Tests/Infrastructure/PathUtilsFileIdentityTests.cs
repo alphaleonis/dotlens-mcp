@@ -6,8 +6,8 @@ using Xunit;
 namespace DotLens.Tests.Infrastructure;
 
 /// <summary>
-/// Covers how <see cref="PathUtils.NameSameFile"/> decides whether two paths that differ only in letter case name
-/// one file, and the spelling lookup it reads the disk with.
+/// Covers how <see cref="PathUtils.NameSameFile(SyntaxTree, SyntaxTree)"/> decides whether two paths that differ
+/// only in letter case name one file, and the spelling lookup it reads the disk with.
 /// </summary>
 public class PathUtilsFileIdentityTests
 {

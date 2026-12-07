@@ -1,4 +1,5 @@
 using System.Xml;
+using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
 
 namespace DotLens.Infrastructure;
@@ -352,15 +353,15 @@ internal sealed class DocumentChangePlan
       /// Takes the planned items out of the project file that the workspace wrote.
       /// </summary>
       /// <remarks>
-      /// When the workspace's only edits were the duplicate items, the result is the original text, which is then
-      /// written in the original bytes, because the workspace also adds a byte order mark when it saves.
+      /// When the workspace's only edits were the duplicate items, the result is the original text in the original
+      /// bytes, because the workspace also changes white space and adds a byte order mark when it saves.
       /// </remarks>
       public void Write()
       {
          var written = ProjectFileCompileItems.Read(ProjectPath);
          var text = written.TextWithout([.. RemovedFiles, .. DuplicateFiles], ListedOnceFiles);
          var originalText = Original.TextWithout(RemovedFiles);
-         var bytes = text == originalText ? Original.Encode(originalText) : written.Encode(text);
+         var bytes = XNode.DeepEquals(XDocument.Parse(text), XDocument.Parse(originalText)) ? Original.Encode(originalText) : written.Encode(text);
          if (!bytes.AsSpan().SequenceEqual(written.OriginalBytes))
             File.WriteAllBytes(ProjectPath, bytes);
       }

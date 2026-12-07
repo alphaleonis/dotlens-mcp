@@ -40,7 +40,16 @@ public static class PathUtils
          && string.Equals(GetFileIdentity(first), GetFileIdentity(second), StringComparison.Ordinal));
 
    /// <summary>
-   /// Returns a key that two syntax trees share exactly when <see cref="NameSameFile"/> says their paths name one file.
+   /// Returns whether two full paths name one file, as <see cref="NameSameFile(SyntaxTree, SyntaxTree)"/> decides it.
+   /// </summary>
+   public static bool NameSameFile(string first, string second) =>
+      string.Equals(first, second, StringComparison.Ordinal)
+      || (string.Equals(first, second, StringComparison.OrdinalIgnoreCase)
+         && string.Equals(GetFileIdentity(first), GetFileIdentity(second), StringComparison.Ordinal));
+
+   /// <summary>
+   /// Returns a key that two syntax trees share exactly when <see cref="NameSameFile(SyntaxTree, SyntaxTree)"/> says
+   /// their paths name one file.
    /// </summary>
    /// <remarks>
    /// The key lives as long as the tree, so a reload of the solution, which parses new trees, reads the disk again.
