@@ -319,3 +319,8 @@
 - Before dispatch, check every acceptance filter for a mid-pattern wildcard (xUnit v3 matches `*` only at the ends); rewording it in the item first saved a round.
 - A rule keyed on a framework type by name or metadata name also matches a source polyfill; decide by what the compiler requires (members, ref kinds), and test a polyfill both ways.
 - Semantic checks repeated per reference site should use the document's cached semantic model; a fresh compilation model per site made warm find_callers 3–4x slower.
+
+## 2026-12-07 — group dotlens-nu10 + j5vb + z8tp
+- `git stash push -- <path>` still records the whole index; popping it after the soft-reset round trip conflicted on every staged file. To set the trail aside during a review, copy it out of the tree instead of stashing it.
+- A refusal ordered before the metadata-result check also fires for metadata symbols of the same shape (an indexer from metadata), so the two tools disagreed. When adding a shape check ahead of a "from metadata" branch, ask for a metadata instance of the same shape as a test case.
+- Three exploration agents for three small items in one function overlapped heavily; one explorer over the shared function would have done.

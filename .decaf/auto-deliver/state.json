@@ -5,8 +5,8 @@
   "current_phase": null,
   "step": "SELECT",
   "review_spec": "bugs",
-  "exit": "complete",
-  "started_at": "2026-12-06T18:47:14Z",
-  "updated_at": "2026-12-06T23:14:47Z",
-  "note": "Run on milestone nh23 (v1.2.0): six refined leaf items, no phases. Plan: jr7f alone (find_references/rename across projects), 50fn alone (analyze_change_impact rename refusals), then the call-analysis group nlxu+ic89, then n48n, then 8g07. Series agents; one bugs review per unit; full suite once per unit in VERIFY; commit per item. deliver/dotlens-nh23 existed from an earlier run, fully merged into main; moved to main's tip. jr7f done (f477800, trail 993f3bc); follow-up draft dotlens-6l7t filed after 50fn. 50fn done (7c4028e, trail e831d80); draft dotlens-ajnf filed after 6l7t. Group nlxu+ic89 next (reordered before n48n), one implementer, commit per item, review over the group. Group nlxu+ic89 done (e8e4833, cc3e98f, trail 8ad02cf). n48n next, then 8g07. n48n done (dddbc57, trail c54f89c). 8g07 next, last ready item. 8g07 done (b8c1f9b, trail de06654). Plan complete; open questions filed as dotlens-xlx6."
+  "exit": "",
+  "started_at": "2026-12-07T15:22:38Z",
+  "updated_at": "2026-12-07T15:58:52Z",
+  "note": "Third run on nh23: five refined rename bugs became ready (nu10, j5vb, z8tp, ra4w, wtfc). deliver/dotlens-nh23 fast-forwarded to work/ajnf-6l7t-rename-metadata-refusals (3be6340), which they build on. Plan: group nu10+j5vb+z8tp (RenameRefusal cases, one implementer, commit per item), then ra4w, then wtfc. Group nu10+j5vb+z8tp in EXECUTE (current_phase names the group's first item). Group commits: nu10 23f80be, j5vb 9a1bdfe, z8tp f503b19; soft-reset to tag batch-nh23-group-nu10 for the bugs review (restore with git reset --soft f503b19 after). Group done (23f80be, 9a1bdfe, f503b19, review fixes 09185fb). Draft dotlens-b31b filed after wtfc. ra4w next, then wtfc."
 }
