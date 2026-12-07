@@ -48,6 +48,13 @@ internal sealed class FileSnapshot
    }
 
    /// <summary>
+   /// Returns the bytes that a file of the snapshot had.
+   /// </summary>
+   /// <exception cref="IOException">The file did not exist.</exception>
+   public byte[] BytesOf(string filePath) =>
+      _files[Path.GetFullPath(filePath)] ?? throw new IOException($"The file {filePath} did not exist");
+
+   /// <summary>
    /// Writes back each file that differs from the snapshot, and deletes each file and empty directory that did not exist.
    /// </summary>
    /// <remarks>

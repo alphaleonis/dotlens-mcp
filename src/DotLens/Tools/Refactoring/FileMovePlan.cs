@@ -16,11 +16,13 @@ namespace DotLens.Tools.Refactoring;
 internal sealed class FileMovePlan
 {
    private readonly List<FileMove> _moves;
+   private readonly List<string> _otherAddedPaths;
 
-   private FileMovePlan(Solution solution, List<FileMove> moves)
+   private FileMovePlan(Solution solution, List<FileMove> moves, List<string> otherAddedPaths)
    {
       Solution = solution;
       _moves = moves;
+      _otherAddedPaths = otherAddedPaths;
    }
 
    /// <summary>
@@ -40,6 +42,7 @@ internal sealed class FileMovePlan
    {
       var solution = newSolution;
       var moves = new List<FileMove>();
+      var movedDocumentIds = new HashSet<DocumentId>();
       foreach (var changes in newSolution.GetChanges(oldSolution).GetProjectChanges())
       {
          foreach (var (oldDocument, newDocument) in RenamedDocuments(changes).Concat(await MovedDocumentsAsync(changes, cancellationToken)))
@@ -48,40 +51,62 @@ internal sealed class FileMovePlan
                continue;
 
             var oldPath = Path.GetFullPath(documentPath);
+            var projectPath = newDocument.Project.FilePath;
+            var newPath = projectPath is null ? null : DocumentChangePlan.WorkspaceAddedPath(newDocument, projectPath);
+            solution = RemoveFromEveryTargetFramework(solution, oldSolution, oldDocument, oldPath);
+
+            // One new document is enough, because DocumentChangePlan finds every target framework that compiles the file.
+            if (moves.Any(move => move.IsSameAs(projectPath, oldPath, newPath)))
+            {
+               if (solution.ContainsDocument(newDocument.Id))
+                  solution = solution.RemoveDocument(newDocument.Id);
+               continue;
+            }
+
             var text = await TextWithEncodingOfFileAsync(oldPath, oldDocument, newDocument, cancellationToken);
             var isRename = oldDocument.Id == newDocument.Id;
+            var newId = isRename ? DocumentId.CreateNewId(newDocument.Project.Id) : newDocument.Id;
             if (isRename)
             {
                // The new document has no file path, as Roslyn's move leaves it. A case-only rename would otherwise
                // match the removed path, because GetDocumentIdsWithFilePath ignores case.
-               var newId = DocumentId.CreateNewId(newDocument.Project.Id);
-               solution = solution.RemoveDocument(oldDocument.Id).AddDocument(newId, newDocument.Name, text, newDocument.Folders);
+               solution = solution.AddDocument(newId, newDocument.Name, text, newDocument.Folders);
             }
             else
             {
-               solution = solution.WithDocumentText(newDocument.Id, text);
+               solution = solution.WithDocumentText(newId, text);
             }
 
-            solution = RemoveFromEveryTargetFramework(solution, oldDocument.Project, oldPath);
-            if (newDocument.Project.FilePath is { } projectPath && DocumentChangePlan.WorkspaceAddedPath(newDocument, projectPath) is { } newPath)
-               moves.Add(new FileMove(oldPath, newPath, isRename));
+            movedDocumentIds.Add(newId);
+            if (projectPath is not null && newPath is not null)
+               moves.Add(new FileMove(projectPath, oldPath, newPath, isRename));
          }
       }
 
-      return new FileMovePlan(solution, moves);
+      var otherAddedPaths =
+         from changes in solution.GetChanges(oldSolution).GetProjectChanges()
+         from id in changes.GetAddedDocuments()
+         where !movedDocumentIds.Contains(id)
+         let document = changes.NewProject.GetDocument(id)
+         let path = document is { Project.FilePath: { } projectPath } ? DocumentChangePlan.WorkspaceAddedPath(document, projectPath) : null
+         where path is not null
+         select path;
+      return new FileMovePlan(solution, moves, [.. otherAddedPaths]);
    }
 
    /// <summary>
-   /// Refuses a rename or move that would overwrite a file, and a rename that would put the file in another directory.
+   /// Refuses a rename or move that would overwrite a file or another file of the action, and a rename that would put
+   /// the file in another directory.
    /// </summary>
    /// <exception cref="ToolException">A rename or move is refused.</exception>
    public void ThrowIfUnsafe(Func<string?, string> formatPath)
    {
-      foreach (var (oldPath, newPath, isRename) in _moves)
+      foreach (var move in _moves)
       {
+         var (_, oldPath, newPath, isRename) = move;
          ToolException Refuse(string reason, string hint) => new(
             ErrorCodes.ApplyChangesFailed,
-            $"Cannot {(isRename ? "rename" : "move")} {formatPath(oldPath)} to {formatPath(newPath)}: {reason}.",
+            $"Cannot {move.Verb} {formatPath(oldPath)} to {formatPath(newPath)}: {reason}.",
             hint);
 
          if (isRename && !PathUtils.PathComparer.Equals(Path.GetDirectoryName(oldPath), Path.GetDirectoryName(newPath)))
@@ -91,12 +116,18 @@ internal sealed class FileMovePlan
                "Rename the file on disk, edit the project file and call reload_solution.");
          }
 
-         if (!Path.Exists(newPath))
-            continue;
+         if (Path.Exists(newPath))
+         {
+            throw PathUtils.NameSameFile(oldPath, newPath)
+               ? Refuse("the file system ignores letter case, so both paths name one file", "Rename the file on disk and call reload_solution.")
+               : Refuse($"{formatPath(newPath)} already exists", "Rename or delete that file first.");
+         }
 
-         throw PathUtils.NameSameFile(oldPath, newPath)
-            ? Refuse("the file system ignores letter case, so both paths name one file", "Rename the file on disk and call reload_solution.")
-            : Refuse($"{formatPath(newPath)} already exists", "Rename or delete that file first.");
+         const string OnePathHint = "Rename or move the files on disk and call reload_solution.";
+         if (_moves.FirstOrDefault(other => !PathUtils.NameSameFile(other.OldPath, oldPath) && PathUtils.NameSameFile(other.NewPath, newPath)) is { } conflict)
+            throw Refuse($"the action also {conflict.Verb}s {formatPath(conflict.OldPath)} to that path", OnePathHint);
+         if (_otherAddedPaths.Any(path => PathUtils.NameSameFile(path, newPath)))
+            throw Refuse("the action also adds a file at that path", OnePathHint);
       }
    }
 
@@ -125,15 +156,15 @@ internal sealed class FileMovePlan
       return [.. pairs.Where(pair => pairs.Count(other => other.Old == pair.Old || other.New == pair.New) == 1)];
    }
 
-   private static Solution RemoveFromEveryTargetFramework(Solution solution, Project project, string filePath)
+   private static Solution RemoveFromEveryTargetFramework(Solution solution, Solution oldSolution, Document oldDocument, string filePath)
    {
-      if (project.FilePath is null)
-         return solution;
-
+      var project = oldDocument.Project;
       var copies = solution.Projects
-         .Where(other => PathUtils.PathComparer.Equals(other.FilePath, project.FilePath))
+         .Where(other => other.Id == project.Id || (project.FilePath is not null && PathUtils.PathComparer.Equals(other.FilePath, project.FilePath)))
          .SelectMany(other => other.Documents)
-         .Where(document => document.FilePath is { } path && PathUtils.PathComparer.Equals(Path.GetFullPath(path), filePath));
+         .Where(document => oldSolution.ContainsDocument(document.Id))
+         .Where(document => document.Id == oldDocument.Id
+            || (document.FilePath is { } path && PathUtils.PathComparer.Equals(Path.GetFullPath(path), filePath)));
       return solution.RemoveDocuments([.. copies.Select(document => document.Id)]);
    }
 
@@ -187,8 +218,17 @@ internal sealed class FileMovePlan
    /// <summary>
    /// A file that the action renames or moves.
    /// </summary>
+   /// <param name="ProjectPath">The full path of the project file.</param>
    /// <param name="OldPath">The full path of the file.</param>
    /// <param name="NewPath">The full path where the workspace writes the new file.</param>
    /// <param name="IsRename">Whether the action renames the file. It moves the file otherwise.</param>
-   private sealed record FileMove(string OldPath, string NewPath, bool IsRename);
+   private sealed record FileMove(string ProjectPath, string OldPath, string NewPath, bool IsRename)
+   {
+      public string Verb => IsRename ? "rename" : "move";
+
+      public bool IsSameAs(string? projectPath, string oldPath, string? newPath) =>
+         PathUtils.PathComparer.Equals(ProjectPath, projectPath)
+         && PathUtils.PathComparer.Equals(OldPath, oldPath)
+         && PathUtils.PathComparer.Equals(NewPath, newPath);
+   }
 }

@@ -30,6 +30,8 @@ public sealed class ApplyCodeActionFileMoveTests : IDisposable
 
    private const string MoveTitle = "Move file to 'Sub'";
 
+   private const string OnePathHint = "Rename or move the files on disk and call reload_solution.";
+
    private const string WrittenHint = "Rename or delete that file first.";
 
    private readonly TempDirectory _directory = new();
@@ -122,6 +124,64 @@ public sealed class ApplyCodeActionFileMoveTests : IDisposable
 
       Assert.Equal(projectBytes, await File.ReadAllBytesAsync(FullPath("App/App.csproj"), CT));
       Assert.Equal([("App/App.csproj", projectText), ("App/Other.cs", RenamedText)], FilesOnDisk());
+      await AssertSameAsAfterReloadAsync();
+   }
+
+   /// <summary>
+   /// MSBuild puts the Compile item of an added file in an item group that has no elements.
+   /// </summary>
+   [Theory]
+   [InlineData(OneFramework, "<!-- Keep. -->")]
+   [InlineData(TwoFrameworks, "<!-- Keep. -->")]
+   [InlineData(TwoFrameworks, "")]
+   public async Task RenamesOrMovesAFile_OfAProjectWithAnItemGroupWithoutElements_KeepsTheProjectFilesBytes(string frameworks, string content)
+   {
+      var projectText = ProjectText(frameworks, content.Length > 0 ? content : "\n");
+      await LoadAsync(projectText, ("App/Two.cs", RenamedText));
+
+      await RenameAsync(TwoPath, preview: false);
+
+      Assert.Equal(Encoding.UTF8.GetBytes(projectText), await File.ReadAllBytesAsync(FullPath("App/App.csproj"), CT));
+      Assert.Equal([("App/App.csproj", projectText), ("App/Other.cs", RenamedText)], FilesOnDisk());
+      await AssertSameAsAfterReloadAsync();
+   }
+
+   /// <summary>
+   /// The project file needs an edit, because it lists the renamed file.
+   /// </summary>
+   [Fact]
+   public async Task RenamesOrMovesAFile_OfAProjectThatListsItsFilesAndHasAnItemGroupWithoutElements_KeepsTheGroup()
+   {
+      var projectText = ProjectText(TwoFrameworks + ListsFiles, """<Compile Include="Two.cs" />""")
+         .Replace("</Project>\n", "  <ItemGroup>\n    <!-- Keep. -->\n  </ItemGroup>\n</Project>", StringComparison.Ordinal);
+      await LoadAsync(projectText, ("App/Two.cs", RenamedText));
+
+      await RenameAsync(TwoPath, preview: false);
+
+      Assert.Equal(
+         [("App/App.csproj", projectText.Replace("Two.cs", "Other.cs", StringComparison.Ordinal)), ("App/Other.cs", RenamedText)],
+         FilesOnDisk());
+      await AssertSameAsAfterReloadAsync();
+   }
+
+   /// <summary>
+   /// The project file needs an edit for the project reference, and none for the added file.
+   /// </summary>
+   [Fact]
+   public async Task RenamesOrMovesAFile_WithAProjectReferenceAndAnItemGroupWithoutElements_KeepsTheGroup()
+   {
+      await LoadAsync(
+         ProjectText(OneFramework, "<!-- Keep. -->"), ("App/Two.cs", RenamedText), ("Lib/Lib.csproj", ProjectText(OneFramework)));
+      var solution = _workspace.EnsureSolutionLoaded();
+      var two = Assert.Single(DocumentsAt(TwoPath));
+      var lib = Assert.Single(solution.Projects, project => project.Name == "Lib");
+
+      await ApplyAsync(solution.WithDocumentName(two.Id, "Other.cs").AddProjectReference(two.Project.Id, new ProjectReference(lib.Id)));
+
+      var (_, projectText) = FilesOnDisk()[0];
+      Assert.Contains("<!-- Keep. -->", projectText);
+      Assert.Contains("<ProjectReference", projectText);
+      Assert.DoesNotContain("<Compile", projectText);
       await AssertSameAsAfterReloadAsync();
    }
 
@@ -219,6 +279,113 @@ public sealed class ApplyCodeActionFileMoveTests : IDisposable
 
       Assert.Equal($"Cannot {(renames ? "rename" : "move")} App/Two.cs to {newPath}: {newPath} already exists.", ex.Message);
       Assert.Equal(WrittenHint, ex.Hint);
+   }
+
+   [Theory]
+   [InlineData("Third.cs", "Third.cs", OneFramework)]
+   [InlineData("Third.cs", "Third.cs", TwoFrameworks)]
+   [InlineData("Third.cs", "THIRD.cs", OneFramework)]
+   public async Task RenamesOrMovesAFile_TwoFilesToOnePath_IsRefused(string firstName, string secondName, string frameworks)
+   {
+      await LoadAsync(ProjectText(frameworks), ("App/Two.cs", RenamedText), ("App/Use.cs", "class Use;\n"));
+      var changed = _workspace.EnsureSolutionLoaded()
+         .WithDocumentName(DocumentsAt(TwoPath)[0].Id, firstName)
+         .WithDocumentName(DocumentsAt(FullPath("App/Use.cs"))[0].Id, secondName);
+
+      var ex = await AssertRefusedAsync(() => ApplyAsync(changed));
+
+      Assert.Equal($"Cannot rename App/Two.cs to App/{firstName}: the action also renames App/Use.cs to that path.", ex.Message);
+      Assert.Equal(OnePathHint, ex.Hint);
+   }
+
+   [Fact]
+   public async Task RenamesOrMovesAFile_TwoMovesToOnePath_IsRefused()
+   {
+      await LoadAsync(ProjectText(OneFramework), ("App/A/Two.cs", "class A;\n"), ("App/B/Two.cs", "class B;\n"));
+      var changed = _workspace.EnsureSolutionLoaded();
+      foreach (var document in new[] { Assert.Single(DocumentsAt(FullPath("App/A/Two.cs"))), Assert.Single(DocumentsAt(FullPath("App/B/Two.cs"))) })
+      {
+         changed = changed.RemoveDocument(document.Id)
+            .AddDocument(DocumentId.CreateNewId(document.Project.Id), "Two.cs", await document.GetTextAsync(CT));
+      }
+
+      var ex = await AssertRefusedAsync(() => ApplyAsync(changed));
+
+      Assert.Equal("Cannot move App/A/Two.cs to App/Two.cs: the action also moves App/B/Two.cs to that path.", ex.Message);
+      Assert.Equal(OnePathHint, ex.Hint);
+   }
+
+   [Fact]
+   public async Task RenamesOrMovesAFile_ToThePathOfAFileThatTheActionAdds_IsRefused()
+   {
+      await LoadAsync(ProjectText(OneFramework), ("App/Two.cs", RenamedText));
+      var two = Assert.Single(DocumentsAt(TwoPath));
+      var changed = _workspace.EnsureSolutionLoaded()
+         .WithDocumentName(two.Id, "Other.cs")
+         .AddDocument(DocumentId.CreateNewId(two.Project.Id), "Other.cs", "class Added;\n");
+
+      var ex = await AssertRefusedAsync(() => ApplyAsync(changed));
+
+      Assert.Equal("Cannot rename App/Two.cs to App/Other.cs: the action also adds a file at that path.", ex.Message);
+      Assert.Equal(OnePathHint, ex.Hint);
+   }
+
+   [Fact]
+   public async Task RenamesOrMovesAFile_WithAnotherRenameAndAnAddedFileAtOtherPaths_WritesEach()
+   {
+      await LoadAsync(ProjectText(TwoFrameworks), ("App/Two.cs", RenamedText), ("App/Use.cs", "class Use;\n"));
+      var two = DocumentsAt(TwoPath)[0];
+
+      await ApplyAsync(_workspace.EnsureSolutionLoaded()
+         .WithDocumentName(two.Id, "Other.cs")
+         .WithDocumentName(DocumentsAt(FullPath("App/Use.cs"))[0].Id, "Third.cs")
+         .AddDocument(DocumentId.CreateNewId(two.Project.Id), "Added.cs", SourceText.From("class Added;\n", new UTF8Encoding(false))));
+
+      Assert.Equal(
+         [
+            ("App/Added.cs", "class Added;\n"),
+            ("App/App.csproj", ProjectText(TwoFrameworks)),
+            ("App/Other.cs", RenamedText),
+            ("App/Third.cs", "class Use;\n"),
+         ],
+         FilesOnDisk());
+      await AssertSameAsAfterReloadAsync();
+   }
+
+   /// <summary>
+   /// The action renames or moves every copy itself. In the second case net11.0 excludes the new path.
+   /// </summary>
+   [Theory]
+   [InlineData(true, "", "App(net10.0);App(net11.0)")]
+   [InlineData(true, """<Compile Remove="Other.cs" Condition="'$(TargetFramework)' == 'net11.0'" />""", "App(net10.0)")]
+   [InlineData(false, "", "App(net10.0);App(net11.0)")]
+   [InlineData(false, """<Compile Remove="Sub/Two.cs" Condition="'$(TargetFramework)' == 'net11.0'" />""", "App(net10.0)")]
+   public async Task RenamesOrMovesAFile_InEveryFrameworkItself_GivesTheResultOfOneCopy(bool renames, string item, string holders)
+   {
+      var projectText = ProjectText(TwoFrameworks, item);
+      var newPath = renames ? "App/Other.cs" : "App/Sub/Two.cs";
+      await LoadAsync(projectText, ("App/Two.cs", RenamedText), ("App/Use.cs", "class Use;\n"));
+      var solution = _workspace.EnsureSolutionLoaded();
+      var changed = solution;
+      var copies = DocumentsAt(TwoPath);
+      Assert.Equal(2, copies.Count);
+      foreach (var copy in copies)
+      {
+         changed = renames
+            ? changed.WithDocumentName(copy.Id, "Other.cs")
+            : changed.RemoveDocument(copy.Id).AddDocument(DocumentId.CreateNewId(copy.Project.Id), "Two.cs", await copy.GetTextAsync(CT), ["Sub"]);
+      }
+
+      var listed = await RefactoringHelpers.GetChangedFilesAsync(
+         solution, (await FileMovePlan.CreateAsync(solution, changed, CT)).Solution, includeText: true, CT);
+      await ApplyAsync(changed);
+
+      Assert.Equal(
+         [(FileChangeType.Added, newPath, RenamedText), (FileChangeType.Removed, "App/Two.cs", null)],
+         listed.Select(file => (file.ChangeType, _workspace.FormatPath(file.FilePath), file.NewText)));
+      Assert.Equal([("App/App.csproj", projectText), (newPath, RenamedText), ("App/Use.cs", "class Use;\n")], FilesOnDisk());
+      AssertHeldBy(newPath, holders.Split(';'));
+      await AssertSameAsAfterReloadAsync();
    }
 
    /// <summary>
@@ -371,13 +538,7 @@ public sealed class ApplyCodeActionFileMoveTests : IDisposable
          ? solution.WithDocumentName(two.Id, "Other.cs")
          : solution.RemoveDocument(two.Id).AddDocument(DocumentId.CreateNewId(two.Project.Id), "Two.cs", await two.GetTextAsync(CT), ["Sub"]);
 
-      var ex = await AssertRefusedAsync(async () =>
-      {
-         var plan = await FileMovePlan.CreateAsync(solution, changed, CT);
-         plan.ThrowIfUnsafe(_workspace.FormatPath);
-         using (await _workspace.WriteLock.AcquireAsync(CT))
-            _workspace.ApplyChanges(plan.Solution, CT);
-      });
+      var ex = await AssertRefusedAsync(() => ApplyAsync(changed));
 
       Assert.Equal(
          $"Cannot remove App/Two.cs from project {refusingProject}: the project includes it by a wildcard, and project Lib still compiles it.", ex.Message);
@@ -421,6 +582,17 @@ public sealed class ApplyCodeActionFileMoveTests : IDisposable
          new PositionTarget { FilePath = filePath, Line = line, Column = column }, new TitleSelection { Title = title }, preview, CT);
       Assert.Equal((title, !preview), (result.Data.ActionTitle, result.Data.Applied));
       return result.Data;
+   }
+
+   /// <summary>
+   /// Applies an action's solution as apply_code_action does.
+   /// </summary>
+   private async Task ApplyAsync(Solution changed)
+   {
+      var plan = await FileMovePlan.CreateAsync(_workspace.EnsureSolutionLoaded(), changed, CT);
+      plan.ThrowIfUnsafe(_workspace.FormatPath);
+      using (await _workspace.WriteLock.AcquireAsync(CT))
+         Assert.True(_workspace.ApplyChanges(plan.Solution, CT));
    }
 
    /// <summary>

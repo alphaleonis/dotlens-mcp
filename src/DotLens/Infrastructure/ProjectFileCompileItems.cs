@@ -19,10 +19,8 @@ internal sealed partial class ProjectFileCompileItems
    private readonly byte[] _preamble;
    private readonly List<ItemGroup> _itemGroups;
 
-   private ProjectFileCompileItems(
-      string projectPath, byte[] originalBytes, string text, Encoding encoding, byte[] preamble, List<ItemGroup> itemGroups)
+   private ProjectFileCompileItems(string projectPath, string text, Encoding encoding, byte[] preamble, List<ItemGroup> itemGroups)
    {
-      OriginalBytes = originalBytes;
       _projectDirectory = Path.GetDirectoryName(projectPath) ?? throw new ArgumentException("The project path has no directory", nameof(projectPath));
       _text = text;
       _encoding = encoding;
@@ -38,9 +36,11 @@ internal sealed partial class ProjectFileCompileItems
    /// <exception cref="XmlException">
    /// The project file is not well-formed XML, or its encoding cannot write its text back to the same bytes.
    /// </exception>
-   public static ProjectFileCompileItems Read(string projectPath)
+   public static ProjectFileCompileItems Read(string projectPath) => Parse(projectPath, File.ReadAllBytes(projectPath));
+
+   /// <inheritdoc cref="Read"/>
+   public static ProjectFileCompileItems Parse(string projectPath, byte[] bytes)
    {
-      var bytes = File.ReadAllBytes(projectPath);
       var encoding = DetectEncoding(bytes);
       var preamble = encoding.GetPreamble();
       if (preamble.Length == 0 || !bytes.AsSpan().StartsWith(preamble))
@@ -50,13 +50,8 @@ internal sealed partial class ProjectFileCompileItems
       if (!encoding.GetBytes(text).AsSpan().SequenceEqual(bytes.AsSpan(preamble.Length)))
          throw new XmlException($"The project file's bytes do not round-trip through its encoding {encoding.WebName}");
 
-      return new ProjectFileCompileItems(projectPath, bytes, text, encoding, preamble, ParseItemGroups(text));
+      return new ProjectFileCompileItems(projectPath, text, encoding, preamble, ParseItemGroups(text));
    }
-
-   /// <summary>
-   /// The project file's bytes when it was read.
-   /// </summary>
-   public byte[] OriginalBytes { get; }
 
    /// <summary>
    /// Returns how the project file's Compile items list the file. An entry with a wildcard does not count.

@@ -1,5 +1,4 @@
 using System.Xml;
-using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
 
 namespace DotLens.Infrastructure;
@@ -181,6 +180,12 @@ internal sealed class DocumentChangePlan
          PlanAdditions(newSolution, additions.Key, [.. additions], edit, evaluatedItems, projectsCompilingAddedDocuments, formatPath, Refuse);
       }
 
+      foreach (var changes in projectChanges.Where(ChangesReferences))
+      {
+         if (changes.NewProject.FilePath is { } projectPath && projectFileEdits.TryGetValue(projectPath, out var edit))
+            edit.HasReferenceChanges = true;
+      }
+
       return new DocumentChangePlan(removedDocumentIds, projectsCompilingAddedDocuments, projectFileEdits, filesToDelete, formatPath);
    }
 
@@ -190,14 +195,15 @@ internal sealed class DocumentChangePlan
    /// <remarks>
    /// Every write runs even when an earlier one fails, so the result names each file that could not be written.
    /// </remarks>
+   /// <param name="snapshot">The files before the workspace applied the change.</param>
    /// <returns>
    /// Each file that could not be written, as the formatPath of <see cref="Create"/> formats it, with the reason.
    /// </returns>
-   public List<string> Apply()
+   public List<string> Apply(FileSnapshot snapshot)
    {
       var failures = new List<string>();
       foreach (var edit in _projectFileEdits.Values)
-         Try(edit.ProjectPath, edit.Write);
+         Try(edit.ProjectPath, () => edit.Write(snapshot.BytesOf(edit.ProjectPath)));
       foreach (var filePath in _filesToDelete)
          Try(filePath, () => File.Delete(filePath));
 
@@ -291,6 +297,14 @@ internal sealed class DocumentChangePlan
    }
 
    /// <summary>
+   /// Returns whether the change adds or removes a reference, which MSBuildWorkspace writes to the project file.
+   /// </summary>
+   internal static bool ChangesReferences(ProjectChanges changes) =>
+      changes.GetAddedMetadataReferences().Any() || changes.GetRemovedMetadataReferences().Any()
+      || changes.GetAddedProjectReferences().Any() || changes.GetRemovedProjectReferences().Any()
+      || changes.GetAddedAnalyzerReferences().Any() || changes.GetRemovedAnalyzerReferences().Any();
+
+   /// <summary>
    /// Returns the full path where MSBuildWorkspace writes an added document, or null for a language that it does not
    /// add files for. MSBuildWorkspace builds the path from the document's folders and name, and ignores its file path.
    /// </summary>
@@ -350,19 +364,26 @@ internal sealed class DocumentChangePlan
       public List<string> ListedOnceFiles { get; } = [];
 
       /// <summary>
-      /// Takes the planned items out of the project file that the workspace wrote.
+      /// Whether the change adds or removes references of the project.
+      /// </summary>
+      public bool HasReferenceChanges { get; set; }
+
+      /// <summary>
+      /// Takes the planned items out of the project file.
       /// </summary>
       /// <remarks>
-      /// When the workspace's only edits were the duplicate items, the result is the original text in the original
-      /// bytes, because the workspace also changes white space and adds a byte order mark when it saves.
+      /// The workspace reformats a project file that it saves, which it does for an added file or a changed reference.
+      /// When the duplicate items are its only edits, the planned items are taken out of the bytes before that save.
       /// </remarks>
-      public void Write()
+      /// <param name="bytesBeforeWorkspace">The project file's bytes before the workspace applied the change.</param>
+      public void Write(byte[] bytesBeforeWorkspace)
       {
-         var written = ProjectFileCompileItems.Read(ProjectPath);
-         var text = written.TextWithout([.. RemovedFiles, .. DuplicateFiles], ListedOnceFiles);
-         var originalText = Original.TextWithout(RemovedFiles);
-         var bytes = XNode.DeepEquals(XDocument.Parse(text), XDocument.Parse(originalText)) ? Original.Encode(originalText) : written.Encode(text);
-         if (!bytes.AsSpan().SequenceEqual(written.OriginalBytes))
+         var currentBytes = File.ReadAllBytes(ProjectPath);
+         var undoesWorkspaceSave = DuplicateFiles.Count > 0 && ListedOnceFiles.Count == 0 && !HasReferenceChanges;
+         var items = ProjectFileCompileItems.Parse(ProjectPath, undoesWorkspaceSave ? bytesBeforeWorkspace : currentBytes);
+         var text = undoesWorkspaceSave ? items.TextWithout(RemovedFiles) : items.TextWithout([.. RemovedFiles, .. DuplicateFiles], ListedOnceFiles);
+         var bytes = items.Encode(text);
+         if (!bytes.AsSpan().SequenceEqual(currentBytes))
             File.WriteAllBytes(ProjectPath, bytes);
       }
    }

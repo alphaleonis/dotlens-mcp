@@ -439,6 +439,73 @@ public sealed class ApplyChangesDocumentFilesTests : IAsyncLifetime
       Assert.Equal(brokenProjectText, await File.ReadAllTextAsync(LibProjectPath, CT));
    }
 
+   /// <summary>
+   /// The project file is edited after the plan read it, and before the workspace writes.
+   /// </summary>
+   [Fact]
+   public async Task ApplyChanges_AddDocument_ProjectFileEditedAfterThePlan_KeepsTheEdit()
+   {
+      var solution = Workspace.EnsureSolutionLoaded();
+      var lib = Assert.Single(solution.Projects, p => p.Name == "Lib");
+      var plan = DocumentChangePlan.Create(
+         solution, solution.AddDocument(DocumentId.CreateNewId(lib.Id), "Added.cs", ClassText("Lib", "Added")), Workspace.FormatPath, TimeSpan.FromMinutes(1), CT);
+      var editedText = LibProjectText.Replace("</PropertyGroup>", "  <Nullable>enable</Nullable>\n  </PropertyGroup>", StringComparison.Ordinal);
+      await File.WriteAllTextAsync(LibProjectPath, editedText, CT);
+
+      var failures = plan.Apply(FileSnapshot.Take(plan.FilesItWrites));
+
+      Assert.Empty(failures);
+      Assert.Equal(editedText, await File.ReadAllTextAsync(LibProjectPath, CT));
+   }
+
+   /// <summary>
+   /// The workspace does not save the project file when a change only removes documents.
+   /// </summary>
+   [Fact]
+   public async Task ApplyChanges_RemoveDocument_ProjectFileEditedAfterTheSnapshot_KeepsTheEdit()
+   {
+      var solution = Workspace.EnsureSolutionLoaded();
+      var appSharedId = Assert.Single(solution.GetDocumentIdsWithFilePath(SharedPath), id => solution.GetProject(id.ProjectId)?.Name == "App");
+      var plan = DocumentChangePlan.Create(solution, solution.RemoveDocument(appSharedId), Workspace.FormatPath, TimeSpan.FromMinutes(1), CT);
+      var snapshot = FileSnapshot.Take(plan.FilesItWrites);
+      await File.WriteAllTextAsync(AppProjectPath, WithNullable(AppProjectText), CT);
+
+      var failures = plan.Apply(snapshot);
+
+      Assert.Empty(failures);
+      Assert.Equal(WithNullable(AppProjectTextWithoutLink), await File.ReadAllTextAsync(AppProjectPath, CT));
+   }
+
+   /// <summary>
+   /// The project file is also an additional file of the project, and the change edits it.
+   /// </summary>
+   [Fact]
+   public async Task ApplyChanges_RemoveDocument_ProjectFileEditedAsAdditionalDocument_KeepsTheEdit()
+   {
+      static string WithAdditionalFile(string projectText) => projectText.Replace(
+         "</Project>", "  <ItemGroup>\n    <AdditionalFiles Include=\"App.csproj\" />\n  </ItemGroup>\n</Project>", StringComparison.Ordinal);
+      var projectText = WithAdditionalFile(AppProjectText);
+      await File.WriteAllTextAsync(AppProjectPath, projectText, CT);
+      await Workspace.LoadSolutionAsync(SolutionPath, CT);
+      var solution = Workspace.EnsureSolutionLoaded();
+      var app = Assert.Single(solution.Projects, p => p.Name == "App");
+      var projectFileId = Assert.Single(app.AdditionalDocuments, d => d.FilePath == AppProjectPath).Id;
+      var sharedId = Assert.Single(app.Documents, d => d.FilePath == SharedPath).Id;
+
+      bool applied;
+      using (await Workspace.WriteLock.AcquireAsync(CT))
+      {
+         applied = Workspace.ApplyChanges(
+            solution.WithAdditionalDocumentText(projectFileId, SourceText.From(WithNullable(projectText))).RemoveDocument(sharedId), CT);
+      }
+
+      Assert.True(applied);
+      Assert.Equal(WithNullable(WithAdditionalFile(AppProjectTextWithoutLink)), await File.ReadAllTextAsync(AppProjectPath, CT));
+   }
+
+   private static string WithNullable(string projectText) =>
+      projectText.Replace("  </PropertyGroup>", "    <Nullable>enable</Nullable>\n  </PropertyGroup>", StringComparison.Ordinal);
+
    private async Task<bool> ApplyAdditionAsync(string projectName, string name, string[] folders, string path, string text)
    {
       var solution = Workspace.EnsureSolutionLoaded();

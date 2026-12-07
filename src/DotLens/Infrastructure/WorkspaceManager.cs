@@ -547,7 +547,7 @@ public sealed class WorkspaceManager : IWorkspace, IDisposable
          Exception? planException = null;
          try
          {
-            planFailures = plan.Apply();
+            planFailures = plan.Apply(snapshot);
          }
          catch (Exception ex)
          {
@@ -684,13 +684,8 @@ public sealed class WorkspaceManager : IWorkspace, IDisposable
             }
          }
 
-         if (changes.GetAddedDocuments().Any() || changes.GetRemovedDocuments().Any()
-            || changes.GetAddedMetadataReferences().Any() || changes.GetRemovedMetadataReferences().Any()
-            || changes.GetAddedProjectReferences().Any() || changes.GetRemovedProjectReferences().Any()
-            || changes.GetAddedAnalyzerReferences().Any() || changes.GetRemovedAnalyzerReferences().Any())
-         {
+         if (changes.GetAddedDocuments().Any() || changes.GetRemovedDocuments().Any() || DocumentChangePlan.ChangesReferences(changes))
             yield return projectPath;
-         }
       }
    }
 
