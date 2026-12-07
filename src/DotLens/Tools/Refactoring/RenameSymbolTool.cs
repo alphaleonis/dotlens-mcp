@@ -69,6 +69,8 @@ public class RenameSymbolTool
       }
 
       var newSolution = await RenameAsync(solution, symbol, newName, cancellationToken);
+      if (await RenameRefusal.FindKeptByGeneratorAsync(symbol, newName, solution, () => Task.FromResult(newSolution), cancellationToken) is { } kept)
+         throw new ToolException(ErrorCodes.NotSupported, kept);
 
       // Collect changes
       var changes = new List<RenameFileChange>();
@@ -159,7 +161,7 @@ public class RenameSymbolTool
    /// </remarks>
    /// <exception cref="ToolException">The rename cannot keep the names or merge the copies of a file. Nothing is renamed
    /// then.</exception>
-   private static async Task<Solution> RenameAsync(Solution solution, ISymbol symbol, string newName, CancellationToken cancellationToken)
+   internal static async Task<Solution> RenameAsync(Solution solution, ISymbol symbol, string newName, CancellationToken cancellationToken)
    {
       var options = new SymbolRenameOptions();
       var kept = await FindKeptNamesAsync(solution, symbol, cancellationToken);

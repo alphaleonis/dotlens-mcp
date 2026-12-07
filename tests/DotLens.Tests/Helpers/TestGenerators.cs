@@ -33,8 +33,10 @@ public static class TestGenerators
 #pragma warning disable RS1036, RS1038, RS1041
 /// <summary>
 /// Writes, under fixed names, Generated.g.cs, which declares the class Generated with the method Run, Gen.g.cs, which
-/// declares the method Extra in the partial class Gen, and Hooks.g.cs, which declares the definitions of the partial
-/// method OnChanged, property Size and event Changed in the partial class Hooks.
+/// declares the method Extra in the partial class Gen, Hooks.g.cs, which declares the definitions of the partial
+/// method OnChanged, property Size and event Changed in the partial class Hooks, Fixed.g.cs, which declares the
+/// implementations of the partial method Fx and property Prop in the partial class Fixed, and Zone.g.cs, which declares
+/// the class ZoneHelper in the namespace Zone.
 /// </summary>
 /// <remarks>
 /// It writes them only in a compilation that declares the class GeneratedUses.
@@ -54,6 +56,8 @@ internal sealed class FixedNameGenerator : IIncrementalGenerator
             output.AddSource("Generated.g.cs", "public static class Generated { public static void Run() { } }");
             output.AddSource("Gen.g.cs", "public partial class Gen { public void Extra() { } }");
             output.AddSource("Hooks.g.cs", "public partial class Hooks { partial void OnChanged(); public partial int Size { get; } public partial event System.Action Changed; }");
+            output.AddSource("Fixed.g.cs", "public partial class Fixed { public partial void Fx() { } public partial int Prop => 2; }");
+            output.AddSource("Zone.g.cs", "namespace Zone { internal static class ZoneHelper { } }");
          });
 }
 

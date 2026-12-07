@@ -1,5 +1,7 @@
 using System.ComponentModel;
+using DotLens.Infrastructure;
 using DotLens.Infrastructure.SymbolLookup;
+using DotLens.Tools.Refactoring;
 using DotLens.Tools.Shared;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -57,6 +59,19 @@ internal static class IntelligenceHelpers
             // A rename that rename_symbol refuses is unsafe, with rename_symbol's message as the reason.
             if (await RenameRefusal.FindAsync(target, solution, cancellationToken) is { } refusal)
                return (false, refusal, suggestions);
+
+            // Without a valid new name, any other name shows whether a generator keeps the old one.
+            var newName = newValue is not null && SyntaxFacts.IsValidIdentifier(newValue) ? newValue : $"{symbol.Name}_{Guid.NewGuid():N}";
+            try
+            {
+               if (await RenameRefusal.FindKeptByGeneratorAsync(symbol, newName, solution, () => RenameSymbolTool.RenameAsync(solution, symbol, newName, cancellationToken), cancellationToken) is { } kept)
+                  return (false, kept, suggestions);
+            }
+            catch (ToolException exception)
+            {
+               // Only the rename throws a ToolException here, and rename_symbol fails with it.
+               return (false, exception.Message, suggestions);
+            }
 
             suggestions.Add("Use rename_symbol for safe cross-solution rename");
             return (true, null, suggestions);
