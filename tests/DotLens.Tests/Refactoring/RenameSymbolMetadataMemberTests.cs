@@ -237,6 +237,71 @@ public static class Uses
    }
 
    /// <summary>
+   /// IClear.Clear has a body, so under another name it becomes C's implementation and the code still compiles.
+   /// </summary>
+   [Theory]
+   [InlineData(true)]
+   [InlineData(false)]
+   public async Task RenameSymbol_InterfaceMemberWithABodyThatAMemberFromMetadataImplements_RefusesTheRename(bool preview)
+   {
+      const string source = """
+using System.Collections.Generic;
+public interface IClear { void Clear() { } }
+public sealed class C : List<int>, IClear { }
+
+""";
+
+      await AssertRefusedAsync(
+         source,
+         new LookupByName { Name = "IClear.Clear" },
+         preview,
+         "Cannot rename IClear.Clear(): System.Collections.Generic.List<int>.Clear() implements it for C. System.Collections.Generic.List<int>.Clear() is declared in metadata and keeps its name. Under another name, a call of IClear.Clear() on a C would run a default implementation of IClear.Clear(), not System.Collections.Generic.List<int>.Clear(). Nothing was renamed.");
+   }
+
+   /// <summary>
+   /// IClearAll implements IClear.Clear with a body, which under another name becomes C's implementation.
+   /// </summary>
+   [Fact]
+   public async Task RenameSymbol_InterfaceMemberWithAnInheritedBodyThatAMemberFromMetadataImplements_RefusesTheRename()
+   {
+      const string source = """
+using System.Collections.Generic;
+public interface IClear { void Clear(); }
+public interface IClearAll : IClear { void IClear.Clear() { } }
+public sealed class C : List<int>, IClearAll { }
+
+""";
+
+      await AssertRefusedAsync(
+         source,
+         new LookupByName { Name = "IClear.Clear" },
+         preview: true,
+         "Cannot rename IClear.Clear(): System.Collections.Generic.List<int>.Clear() implements it for C. System.Collections.Generic.List<int>.Clear() is declared in metadata and keeps its name. Under another name, a call of IClear.Clear() on a C would run a default implementation of IClear.Clear(), not System.Collections.Generic.List<int>.Clear(). Nothing was renamed.");
+   }
+
+   /// <summary>
+   /// Both links IA.Clear to IClear.Clear, which List&lt;int&gt;.Clear implements for C.
+   /// </summary>
+   [Fact]
+   public async Task RenameSymbol_InterfaceMemberLinkedToOneThatAMemberFromMetadataImplements_RefusesTheRename()
+   {
+      const string source = """
+using System.Collections.Generic;
+public interface IA { void Clear(); }
+public interface IClear { void Clear(); }
+public sealed class Both : IA, IClear { public void Clear() { } }
+public sealed class C : List<int>, IClear { }
+
+""";
+
+      await AssertRefusedAsync(
+         source,
+         new LookupByName { Name = "IA.Clear" },
+         preview: true,
+         "Cannot rename IA.Clear(): it would also rename IClear.Clear(), which System.Collections.Generic.List<int>.Clear() implements for C. System.Collections.Generic.List<int>.Clear() is declared in metadata and keeps its name. Under another name, IClear.Clear() would have no implementation in C, so the code would not compile. Nothing was renamed.");
+   }
+
+   /// <summary>
    /// P declares no ToString, so object.ToString implements IText.ToString for it.
    /// </summary>
    [Theory]

@@ -64,7 +64,10 @@ internal static class RenameRefusal
          var tieText = isSymbol
             ? $"{metadataName} implements it for {typeName}."
             : $"it would also rename {memberName}, which {metadataName} implements for {typeName}.";
-         return $"Cannot rename {name}: {tieText} {metadataName} is declared in metadata and keeps its name. Under another name, {memberName} would have no implementation in {typeName}, so the code would not compile. Nothing was renamed.";
+         var reason = HasDefaultImplementation(tie.Member, implementer)
+            ? $"Under another name, a call of {memberName} on a {typeName} would run a default implementation of {memberName}, not {metadataName}."
+            : $"Under another name, {memberName} would have no implementation in {typeName}, so the code would not compile.";
+         return $"Cannot rename {name}: {tieText} {metadataName} is declared in metadata and keeps its name. {reason} Nothing was renamed.";
       }
 
       if (isSymbol)
@@ -73,6 +76,22 @@ internal static class RenameRefusal
       var verb = tie.MetadataMember.ContainingType is { TypeKind: TypeKind.Interface } ? "implements" : "overrides";
       return $"Cannot rename {name}: it would also rename {memberName}, which {verb} {metadataName}. {metadataName} is declared in metadata and keeps its name. {GetReason(tie.Member, tie.MetadataMember)} Nothing was renamed.";
    }
+
+   /// <summary>
+   /// Returns whether <paramref name="interfaceMember"/> has a body, or an interface of <paramref name="type"/> implements
+   /// it with one, which then implements it for <paramref name="type"/> under another name.
+   /// </summary>
+   private static bool HasDefaultImplementation(ISymbol interfaceMember, INamedTypeSymbol type) =>
+      !interfaceMember.IsAbstract
+      || type.AllInterfaces.SelectMany(implemented => implemented.GetMembers()).Any(member => !member.IsAbstract && GetExplicitImplementations(member).Any(implemented => ReferenceSearch.IsSameSymbol(implemented, interfaceMember)));
+
+   private static IEnumerable<ISymbol> GetExplicitImplementations(ISymbol member) => member switch
+   {
+      IMethodSymbol method => method.ExplicitInterfaceImplementations,
+      IPropertySymbol property => property.ExplicitInterfaceImplementations,
+      IEventSymbol @event => @event.ExplicitInterfaceImplementations,
+      _ => [],
+   };
 
    /// <summary>
    /// Returns the message that refuses the rename of <paramref name="symbol"/>, which overrides or implements
