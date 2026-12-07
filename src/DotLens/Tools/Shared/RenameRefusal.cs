@@ -4,8 +4,8 @@ using DotLens.Infrastructure.SymbolLookup;
 namespace DotLens.Tools.Shared;
 
 /// <summary>
-/// Provides the refusals of rename_symbol that follow from the symbol and its lookup alone, which analyze_change_impact
-/// reports as unsafe renames.
+/// Provides the refusals of rename_symbol that follow from the symbol, its lookup and the members its rename reaches,
+/// which analyze_change_impact reports as unsafe renames.
 /// </summary>
 internal static class RenameRefusal
 {
@@ -42,32 +42,68 @@ internal static class RenameRefusal
          return GetMetadataBaseMessage(symbol, metadataMember);
       }
 
+      if (await ReferenceSearch.FindMetadataTieAsync(symbol, solution, cancellationToken) is { } tie)
+         return GetMetadataTieMessage(symbol, tie);
+
       return null;
+   }
+
+   /// <summary>
+   /// Returns the message that refuses the rename of <paramref name="symbol"/>, which also renames the member of
+   /// <paramref name="tie"/>.
+   /// </summary>
+   private static string GetMetadataTieMessage(ISymbol symbol, MetadataTie tie)
+   {
+      var name = symbol.ToDisplayString();
+      var memberName = tie.Member.ToDisplayString();
+      var metadataName = tie.MetadataMember.ToDisplayString();
+      var isSymbol = ReferenceSearch.IsSameSymbol(tie.Member, symbol);
+      if (tie.Implementer is { } implementer)
+      {
+         var typeName = implementer.ToDisplayString();
+         var tieText = isSymbol
+            ? $"{metadataName} implements it for {typeName}."
+            : $"it would also rename {memberName}, which {metadataName} implements for {typeName}.";
+         return $"Cannot rename {name}: {tieText} {metadataName} is declared in metadata and keeps its name. Under another name, {memberName} would have no implementation in {typeName}, so the code would not compile. Nothing was renamed.";
+      }
+
+      if (isSymbol)
+         return GetMetadataBaseMessage(symbol, tie.MetadataMember);
+
+      var verb = tie.MetadataMember.ContainingType is { TypeKind: TypeKind.Interface } ? "implements" : "overrides";
+      return $"Cannot rename {name}: it would also rename {memberName}, which {verb} {metadataName}. {metadataName} is declared in metadata and keeps its name. {GetReason(tie.Member, tie.MetadataMember)} Nothing was renamed.";
    }
 
    /// <summary>
    /// Returns the message that refuses the rename of <paramref name="symbol"/>, which overrides or implements
    /// <paramref name="metadataMember"/>, a member from metadata.
    /// </summary>
-   /// <remarks>
-   /// An implicit implementation can compile under another name, as when its class inherits another implementation of
-   /// the member, so the message for it does not say that the code would not compile.
-   /// </remarks>
    private static string GetMetadataBaseMessage(ISymbol symbol, ISymbol metadataMember)
    {
-      var name = symbol.ToDisplayString();
+      var verb = metadataMember.ContainingType is { TypeKind: TypeKind.Interface } ? "implements" : "overrides";
+      return $"Cannot rename {symbol.ToDisplayString()}: it {verb} {metadataMember.ToDisplayString()}, which is declared in metadata and keeps its name. {GetReason(symbol, metadataMember)} Nothing was renamed.";
+   }
+
+   /// <summary>
+   /// Returns why <paramref name="member"/> breaks under another name, as it overrides or implements
+   /// <paramref name="metadataMember"/>, a member from metadata.
+   /// </summary>
+   /// <remarks>
+   /// An implicit implementation can compile under another name, as when its class inherits another implementation of
+   /// the member, so the reason for it does not say that the code would not compile.
+   /// </remarks>
+   private static string GetReason(ISymbol member, ISymbol metadataMember)
+   {
+      var name = member.ToDisplayString();
       var baseName = metadataMember.ToDisplayString();
-      var isInterfaceMember = metadataMember.ContainingType is { TypeKind: TypeKind.Interface };
-      var reason = symbol switch
+      return member switch
       {
          IMethodSymbol { ExplicitInterfaceImplementations.Length: > 0 }
             or IPropertySymbol { ExplicitInterfaceImplementations.Length: > 0 }
             or IEventSymbol { ExplicitInterfaceImplementations.Length: > 0 } =>
             "An explicit implementation must have the name of the member it implements, so the code would not compile.",
-         _ when isInterfaceMember => $"Under another name, {name} would no longer implement {baseName}.",
+         _ when metadataMember.ContainingType is { TypeKind: TypeKind.Interface } => $"Under another name, {name} would no longer implement {baseName}.",
          _ => $"Under another name, {name} would no longer override {baseName}, so the code would not compile.",
       };
-
-      return $"Cannot rename {name}: it {(isInterfaceMember ? "implements" : "overrides")} {baseName}, which is declared in metadata and keeps its name. {reason} Nothing was renamed.";
    }
 }

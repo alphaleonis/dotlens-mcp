@@ -387,6 +387,35 @@ public class AnalyzeChangeImpactToolTests : TestFixtureTestBase
          "Symbol is defined in metadata, not source code");
    }
 
+   [Fact]
+   public async Task AnalyzeChangeImpact_RenameOfALinkedMemberThatImplementsAMemberFromMetadata_IsNotSafeForTheSameReason()
+   {
+      var solution = InMemorySolution.CreateProjects(
+         "AnalyzeChangeImpactLinkedMetadata",
+         new InMemoryProject("A", [("A.cs", "namespace A;\npublic interface IA { void Dispose(); }\n")]),
+         new InMemoryProject("B", [("B.cs", "namespace B;\npublic interface IB { void Dispose(); }\npublic sealed class OwnB : IB, System.IDisposable { public void Dispose() { } }\n")]),
+         new InMemoryProject("C", [("C.cs", "namespace C;\npublic sealed class Both : A.IA, B.IB { public void Dispose() { } }\n")], "A", "B"));
+
+      await AssertRefusedByBothAsync(
+         InMemorySolution.FakeWorkspace(solution),
+         new LookupByName { Name = "IA.Dispose", Project = "A" },
+         ErrorCodes.NotSupported,
+         "Cannot rename A.IA.Dispose(): it would also rename B.OwnB.Dispose(), which implements System.IDisposable.Dispose(). System.IDisposable.Dispose() is declared in metadata and keeps its name. Under another name, B.OwnB.Dispose() would no longer implement System.IDisposable.Dispose(). Nothing was renamed.");
+   }
+
+   [Fact]
+   public async Task AnalyzeChangeImpact_RenameOfAnInterfaceMemberThatAMemberFromMetadataImplements_IsNotSafeForTheSameReason()
+   {
+      await AssertRefusedByBothAsync(
+         FakeWorkspace(CreateSolution("""
+            public interface IClear { void Clear(); }
+            public sealed class C : System.Collections.Generic.List<int>, IClear { }
+            """)),
+         new LookupByName { Name = "IClear.Clear" },
+         ErrorCodes.NotSupported,
+         "Cannot rename IClear.Clear(): System.Collections.Generic.List<int>.Clear() implements it for C. System.Collections.Generic.List<int>.Clear() is declared in metadata and keeps its name. Under another name, IClear.Clear() would have no implementation in C, so the code would not compile. Nothing was renamed.");
+   }
+
    private async Task AssertRefusedByBothAsync(IWorkspace workspace, SymbolLookup target, string expectedCode, string expectedReason)
    {
       var result = await new AnalyzeChangeImpactTool(workspace, new SymbolLookupService(workspace))

@@ -179,6 +179,85 @@ public sealed class OwnB : IB { public void M() { } public static void Call(OwnB
    }
 
    /// <summary>
+   /// Both links IA.Dispose to IB.Dispose, and OwnB.Dispose in B implements both IB.Dispose and IDisposable.Dispose.
+   /// </summary>
+   [Theory]
+   [InlineData(true)]
+   [InlineData(false)]
+   public async Task RenameSymbol_LinkedMemberImplementedAlongAMemberFromMetadata_RefusesTheRename(bool preview)
+   {
+      var solution = new AdhocWorkspace().CurrentSolution;
+      (solution, var aId) = AddProject(solution, "A", ("A.cs", """
+namespace A;
+public interface IA { void Dispose(); }
+public static class UsesA { public static void Run(IA x) => x.Dispose(); }
+"""), []);
+      (solution, var bId) = AddProject(solution, "B", ("B.cs", """
+namespace B;
+public interface IB { void Dispose(); }
+public sealed class OwnB : IB, System.IDisposable { public void Dispose() { } }
+"""), []);
+      (solution, _) = AddProject(solution, "C", ("C.cs", """
+namespace C;
+public sealed class Both : A.IA, B.IB { public void Dispose() { } }
+"""), [new ProjectReference(aId), new ProjectReference(bId)]);
+      await AssertNoErrorsAsync(solution);
+
+      await AssertRenameRefusedAsync(
+         solution,
+         new LookupByName { Name = "IA.Dispose", Project = "A" },
+         preview,
+         "Cannot rename A.IA.Dispose(): it would also rename B.OwnB.Dispose(), which implements System.IDisposable.Dispose(). System.IDisposable.Dispose() is declared in metadata and keeps its name. Under another name, B.OwnB.Dispose() would no longer implement System.IDisposable.Dispose(). Nothing was renamed.");
+   }
+
+   /// <summary>
+   /// First and Second each declare IClear, which List&lt;int&gt;.Clear implements for their C, so a search of either
+   /// IClear.Clear links the other and the calls of List&lt;int&gt;.Clear in Second and Third.
+   /// </summary>
+   [Theory]
+   [InlineData(true)]
+   [InlineData(false)]
+   public async Task RenameSymbol_SameNamedInterfacesThatAMemberFromMetadataImplements_RefusesTheRename(bool preview)
+   {
+      const string first = """
+using System.Collections.Generic;
+public interface IClear { void Clear(); }
+public sealed class C : List<int>, IClear { }
+public static class Uses
+{
+    public static void Run(C c, IClear m, List<int> l)
+    {
+        c.Clear();
+        m.Clear();
+        l.Clear();
+    }
+}
+""";
+      const string third = """
+using System.Collections.Generic;
+public static class ThirdUses
+{
+    public static void Run(List<int> l, Queue<int> q)
+    {
+        l.Clear();
+        q.Clear();
+    }
+}
+""";
+      var solution = new AdhocWorkspace().CurrentSolution;
+      (solution, var firstId) = AddProject(solution, "First", ("First.cs", first), []);
+      (solution, var secondId) = AddProject(solution, "Second", ("Second.cs", first + "\npublic sealed class D : Queue<int>, IClear { }\n"), []);
+      (solution, _) = AddProject(solution, "Third", ("Third.cs", third), [new ProjectReference(firstId), new ProjectReference(secondId)]);
+      await AssertNoErrorsAsync(solution);
+
+      await AssertRenameRefusedAsync(
+         solution,
+         new LookupByName { Name = "IClear.Clear", Project = "First" },
+         preview,
+         "Cannot rename IClear.Clear(): System.Collections.Generic.List<int>.Clear() implements it for C. System.Collections.Generic.List<int>.Clear() is declared in metadata and keeps its name. Under another name, IClear.Clear() would have no implementation in C, so the code would not compile. Nothing was renamed.");
+   }
+
+   /// <summary>
    /// D depends on B and E, and BothD links IB.M to IE.M. E depends on none of the others, so only a search from IB.M's
    /// links reaches E's call.
    /// </summary>
@@ -350,6 +429,18 @@ public sealed class BothD : B.IB, E.IE { public void M() { } }
          text.Lines.GetPosition(new LinePosition(
             (line ?? throw new InvalidOperationException("Full verbosity lists the span")) - 1,
             (column ?? throw new InvalidOperationException("Full verbosity lists the span")) - 1));
+   }
+
+   private static async Task AssertRenameRefusedAsync(Solution solution, SymbolLookup target, bool preview, string expectedMessage)
+   {
+      var workspace = FakeWorkspace(solution);
+
+      var exception = await Assert.ThrowsAsync<ToolException>(() => new RenameSymbolTool(workspace, new SymbolLookupService(workspace))
+         .RenameSymbolAsync(target, "Renamed", preview, cancellationToken: CT));
+
+      Assert.Equal(ErrorCodes.NotSupported, exception.Code);
+      Assert.Equal(expectedMessage, exception.Message);
+      A.CallTo(() => workspace.ApplyChanges(A<Solution>._, A<CancellationToken>._)).MustNotHaveHappened();
    }
 
    /// <summary>

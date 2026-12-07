@@ -184,6 +184,79 @@ public class Circle : Shape
          "Cannot rename Circle.ToString(): it overrides object.ToString(), which is declared in metadata and keeps its name. Under another name, Circle.ToString() would no longer override object.ToString(), so the code would not compile. Nothing was renamed.");
    }
 
+   /// <summary>
+   /// X.Dispose implements both IA.Dispose and IDisposable.Dispose, so the rename of IA.Dispose reaches it.
+   /// </summary>
+   [Theory]
+   [InlineData(true)]
+   [InlineData(false)]
+   public async Task RenameSymbol_InterfaceMemberWhoseImplementationImplementsAMemberFromMetadata_RefusesTheRename(bool preview)
+   {
+      const string source = """
+public interface IA { void Dispose(); }
+public sealed class X : IA, System.IDisposable
+{
+    public void Dispose() { }
+}
+
+""";
+
+      await AssertRefusedAsync(
+         source,
+         new LookupByName { Name = "IA.Dispose" },
+         preview,
+         "Cannot rename IA.Dispose(): it would also rename X.Dispose(), which implements System.IDisposable.Dispose(). System.IDisposable.Dispose() is declared in metadata and keeps its name. Under another name, X.Dispose() would no longer implement System.IDisposable.Dispose(). Nothing was renamed.");
+   }
+
+   [Theory]
+   [InlineData(true)]
+   [InlineData(false)]
+   public async Task RenameSymbol_InterfaceMemberThatAMemberFromMetadataImplements_RefusesTheRename(bool preview)
+   {
+      const string source = """
+using System.Collections.Generic;
+public interface IClear { void Clear(); }
+public sealed class C : List<int>, IClear { }
+public static class Uses
+{
+    public static void Run(C c, IClear m, List<int> l)
+    {
+        c.Clear();
+        m.Clear();
+        l.Clear();
+    }
+}
+
+""";
+
+      await AssertRefusedAsync(
+         source,
+         new LookupByName { Name = "IClear.Clear" },
+         preview,
+         "Cannot rename IClear.Clear(): System.Collections.Generic.List<int>.Clear() implements it for C. System.Collections.Generic.List<int>.Clear() is declared in metadata and keeps its name. Under another name, IClear.Clear() would have no implementation in C, so the code would not compile. Nothing was renamed.");
+   }
+
+   /// <summary>
+   /// P declares no ToString, so object.ToString implements IText.ToString for it.
+   /// </summary>
+   [Theory]
+   [InlineData(true)]
+   [InlineData(false)]
+   public async Task RenameSymbol_InterfaceToStringThatAMemberFromMetadataImplements_RefusesTheRename(bool preview)
+   {
+      const string source = """
+public interface IText { string ToString(); }
+public sealed class P : IText { }
+
+""";
+
+      await AssertRefusedAsync(
+         source,
+         new LookupByName { Name = "IText.ToString" },
+         preview,
+         "Cannot rename IText.ToString(): object.ToString() implements it for P. object.ToString() is declared in metadata and keeps its name. Under another name, IText.ToString() would have no implementation in P, so the code would not compile. Nothing was renamed.");
+   }
+
    [Fact]
    public async Task RenameSymbol_MemberThatHidesAMemberFromMetadataWithNew_RenamesItAndItsUses()
    {

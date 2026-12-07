@@ -27,6 +27,17 @@ internal sealed record SourceReference(ISymbol Definition, Document Document, Lo
 internal sealed record RenameNames(IReadOnlyList<Location> Kept, IReadOnlyList<Location> Renamed);
 
 /// <summary>
+/// A member in source that a rename reaches, tied to a member from metadata, see
+/// <see cref="ReferenceSearch.FindMetadataTieAsync"/>.
+/// </summary>
+/// <param name="Member">The member in source.</param>
+/// <param name="MetadataMember">The member from metadata.</param>
+/// <param name="Implementer">The type in source for which <paramref name="MetadataMember"/> implements
+/// <paramref name="Member"/>, or null when <paramref name="Member"/> overrides or implements
+/// <paramref name="MetadataMember"/>.</param>
+internal sealed record MetadataTie(ISymbol Member, ISymbol MetadataMember, INamedTypeSymbol? Implementer);
+
+/// <summary>
 /// A reference that find-callers reports, with the member that it binds to when that is not the searched member.
 /// </summary>
 /// <param name="Location">The reference's location in source.</param>
@@ -812,6 +823,73 @@ internal static class ReferenceSearch
    public static async Task<ISymbol?> FindMetadataBaseMemberAsync(ISymbol member, Solution solution, CancellationToken cancellationToken) =>
       (await GetBaseMembersAsync(member, new BaseMemberCache(), solution, cancellationToken))
          .FirstOrDefault(baseMember => !baseMember.Locations.Any(location => location.IsInSource));
+
+   /// <summary>
+   /// Returns the first member in source of the rename scope of <paramref name="symbol"/> that overrides or implements a
+   /// member from metadata, or that a member from metadata implements for a type in source.
+   /// </summary>
+   /// <remarks>
+   /// A member from metadata stays in the scope only as such a tie, see <see cref="FindLinkedThroughMetadataAsync"/>, so
+   /// a scope without one needs no search of the ties. The members are taken in the order of the scope, and each one's
+   /// members from metadata in the order of <see cref="GetBaseMembersAsync"/>.
+   /// </remarks>
+   /// <returns>The tie, or null when no member of the scope has one.</returns>
+   public static async Task<MetadataTie?> FindMetadataTieAsync(ISymbol symbol, Solution solution, CancellationToken cancellationToken)
+   {
+      if (!await HasHierarchyAsync(symbol, solution, cancellationToken))
+         return null;
+
+      var members = new List<ISymbol>();
+      foreach (var referenced in (await FindRenameScopeAsync(symbol, solution, cancellationToken)).All)
+      {
+         var member = GetNamedMember(referenced.Definition.OriginalDefinition);
+         if (member is IMethodSymbol or IPropertySymbol or IEventSymbol && !IsAmong(member, members))
+            members.Add(member);
+      }
+
+      if (members.All(IsInSource))
+         return null;
+
+      var baseMembers = new BaseMemberCache();
+      foreach (var member in members.Where(IsInSource))
+      {
+         if ((await GetBaseMembersAsync(member, baseMembers, solution, cancellationToken)).FirstOrDefault(baseMember => !IsInSource(baseMember)) is { } metadataBase)
+            return new MetadataTie(member, metadataBase, Implementer: null);
+
+         if (await FindMetadataImplementationAsync(member, solution, cancellationToken) is { } tie)
+            return tie;
+      }
+
+      return null;
+   }
+
+   /// <summary>
+   /// Returns the first type in source for which a member from metadata implements <paramref name="member"/>, with
+   /// that member.
+   /// </summary>
+   /// <returns>The tie, or null when <paramref name="member"/> is not an interface member or no such type exists.</returns>
+   private static async Task<MetadataTie?> FindMetadataImplementationAsync(ISymbol member, Solution solution, CancellationToken cancellationToken)
+   {
+      if (member.ContainingType is not { TypeKind: TypeKind.Interface } owner)
+         return null;
+
+      foreach (var type in await SymbolFinder.FindImplementationsAsync(owner, solution, cancellationToken: cancellationToken))
+      {
+         if (!IsInSource(type))
+            continue;
+
+         foreach (var implemented in type.AllInterfaces.Where(candidate => IsSameSymbol(candidate, owner)))
+         {
+            foreach (var candidate in implemented.GetMembers(member.Name).Where(candidate => IsSameSymbol(candidate, member)))
+            {
+               if (type.FindImplementationForInterfaceMember(candidate) is { } implementation && !IsInSource(implementation))
+                  return new MetadataTie(member, implementation, type);
+            }
+         }
+      }
+
+      return null;
+   }
 
    /// <summary>
    /// Returns the members among <paramref name="definitions"/>, the symbols that find-references cascades to from

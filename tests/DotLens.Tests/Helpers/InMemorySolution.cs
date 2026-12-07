@@ -8,7 +8,15 @@ using Microsoft.CodeAnalysis.Text;
 namespace DotLens.Tests.Helpers;
 
 /// <summary>
-/// Builds a one-project solution in memory, and a fake workspace that serves it to the tools.
+/// A project of <see cref="InMemorySolution.CreateProjects"/>.
+/// </summary>
+/// <param name="Name">The name of the project and of its assembly.</param>
+/// <param name="Files">The file name and the source of each file that the project compiles.</param>
+/// <param name="References">The names of the projects that it references, each listed before it.</param>
+public sealed record InMemoryProject(string Name, (string FileName, string Source)[] Files, params string[] References);
+
+/// <summary>
+/// Builds a solution in memory, and a fake workspace that serves it to the tools.
 /// </summary>
 public static class InMemorySolution
 {
@@ -16,30 +24,44 @@ public static class InMemorySolution
    /// Returns a solution with one project, App, that compiles each file under a temporary folder named
    /// <paramref name="folder"/>.
    /// </summary>
-   public static Solution Create(string folder, params (string FileName, string Source)[] files)
+   public static Solution Create(string folder, params (string FileName, string Source)[] files) =>
+      CreateProjects(folder, new InMemoryProject("App", files));
+
+   /// <summary>
+   /// Returns a solution with the projects, in order, each compiling its files under a temporary folder named
+   /// <paramref name="folder"/>.
+   /// </summary>
+   public static Solution CreateProjects(string folder, params InMemoryProject[] projects)
    {
-      var projectId = ProjectId.CreateNewId();
-      var solution = new AdhocWorkspace().CurrentSolution
-         .AddProject(ProjectInfo.Create(
+      var solution = new AdhocWorkspace().CurrentSolution;
+      var ids = new Dictionary<string, ProjectId>();
+      foreach (var project in projects)
+      {
+         var projectId = ProjectId.CreateNewId();
+         ids[project.Name] = projectId;
+         solution = solution.AddProject(ProjectInfo.Create(
             projectId,
             VersionStamp.Create(),
-            "App",
-            "App",
+            project.Name,
+            project.Name,
             LanguageNames.CSharp,
             compilationOptions: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable),
             parseOptions: new CSharpParseOptions(LanguageVersion.Preview),
-            metadataReferences: TestHelpers.CoreReferences));
+            metadataReferences: TestHelpers.CoreReferences,
+            projectReferences: project.References.Select(name => new ProjectReference(ids[name]))));
 
-      foreach (var (fileName, source) in files)
-         solution = solution.AddDocument(DocumentId.CreateNewId(projectId), fileName, SourceText.From(source), filePath: FilePath(folder, fileName));
+         foreach (var (fileName, source) in project.Files)
+            solution = solution.AddDocument(DocumentId.CreateNewId(projectId), fileName, SourceText.From(source), filePath: FilePath(folder, fileName, project.Name));
+      }
 
       return solution;
    }
 
    /// <summary>
-   /// Returns the path that <see cref="Create"/> gives the file <paramref name="fileName"/>.
+   /// Returns the path that <see cref="CreateProjects"/> gives the file <paramref name="fileName"/> of
+   /// <paramref name="project"/>.
    /// </summary>
-   public static string FilePath(string folder, string fileName) => Path.Combine(Path.GetTempPath(), folder, "App", fileName);
+   public static string FilePath(string folder, string fileName, string project = "App") => Path.Combine(Path.GetTempPath(), folder, project, fileName);
 
    /// <summary>
    /// Returns a workspace that holds <paramref name="solution"/> and finds its documents by file path.
