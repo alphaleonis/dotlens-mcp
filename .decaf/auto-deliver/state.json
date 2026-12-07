@@ -7,6 +7,6 @@
   "review_spec": "bugs",
   "exit": "",
   "started_at": "2026-12-07T15:22:38Z",
-  "updated_at": "2026-12-07T15:58:52Z",
-  "note": "Third run on nh23: five refined rename bugs became ready (nu10, j5vb, z8tp, ra4w, wtfc). deliver/dotlens-nh23 fast-forwarded to work/ajnf-6l7t-rename-metadata-refusals (3be6340), which they build on. Plan: group nu10+j5vb+z8tp (RenameRefusal cases, one implementer, commit per item), then ra4w, then wtfc. Group nu10+j5vb+z8tp in EXECUTE (current_phase names the group's first item). Group commits: nu10 23f80be, j5vb 9a1bdfe, z8tp f503b19; soft-reset to tag batch-nh23-group-nu10 for the bugs review (restore with git reset --soft f503b19 after). Group done (23f80be, 9a1bdfe, f503b19, review fixes 09185fb). Draft dotlens-b31b filed after wtfc. ra4w next, then wtfc."
+  "updated_at": "2026-12-07T16:37:17Z",
+  "note": "Third run on nh23: five refined rename bugs became ready (nu10, j5vb, z8tp, ra4w, wtfc). deliver/dotlens-nh23 fast-forwarded to work/ajnf-6l7t-rename-metadata-refusals (3be6340), which they build on. Plan: group nu10+j5vb+z8tp (RenameRefusal cases, one implementer, commit per item), then ra4w, then wtfc. Group nu10+j5vb+z8tp in EXECUTE (current_phase names the group's first item). Group commits: nu10 23f80be, j5vb 9a1bdfe, z8tp f503b19; soft-reset to tag batch-nh23-group-nu10 for the bugs review (restore with git reset --soft f503b19 after). Group done (23f80be, 9a1bdfe, f503b19, review fixes 09185fb). Draft dotlens-b31b filed after wtfc. ra4w next, then wtfc. ra4w done (e17a2db); draft dotlens-9vb3 filed after ra4w. wtfc next, last ready item."
 }

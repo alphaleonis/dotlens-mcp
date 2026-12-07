@@ -324,3 +324,8 @@
 - `git stash push -- <path>` still records the whole index; popping it after the soft-reset round trip conflicted on every staged file. To set the trail aside during a review, copy it out of the tree instead of stashing it.
 - A refusal ordered before the metadata-result check also fires for metadata symbols of the same shape (an indexer from metadata), so the two tools disagreed. When adding a shape check ahead of a "from metadata" branch, ask for a metadata instance of the same shape as a test case.
 - Three exploration agents for three small items in one function overlapped heavily; one explorer over the shared function would have done.
+
+## 2026-12-07 — dotlens-ra4w
+- A rename check keyed on "the symbol the lookup returns" misses lookups whose rename renames another symbol: a constructor or destructor position renames the type. Brief rename checks with "which symbol does the rename actually rename?" and test by position on constructors.
+- Limiting a check to the kinds the spec names can drop a correct refusal the broader version made (namespace renames that split a partly generated type). When narrowing after a false positive, ask the implementer for one case on each side of the new boundary.
+- Asking the implementer to close the edge it reported, before the review, cost one short turn and kept the review on new ground.
