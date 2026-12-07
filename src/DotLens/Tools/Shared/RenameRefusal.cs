@@ -23,6 +23,9 @@ internal static class RenameRefusal
       if (FindWithoutDeclaration(target.Symbol) is { } withoutDeclaration)
          return withoutDeclaration;
 
+      if (FindImplicit(target.Symbol) is { } implicitSymbol)
+         return implicitSymbol;
+
       if (target is MetadataSymbolResult<ISymbol>)
          return SymbolLookupService.InMetadataMessage;
 
@@ -64,6 +67,30 @@ internal static class RenameRefusal
    {
       IDiscardSymbol => "_ is a discard, which has no declaration to rename.",
       ITypeSymbol { TypeKind: TypeKind.Dynamic } => "dynamic is a built-in type, which has no declaration to rename.",
+      _ => null,
+   };
+
+   /// <summary>
+   /// Returns why rename_symbol refuses <paramref name="symbol"/>, which the compiler supplies for its owner, or an indexer.
+   /// </summary>
+   /// <remarks>
+   /// A symbol that the compiler supplies has the locations of its owner, so a refusal that reads a symbol's locations
+   /// comes after this one.
+   /// </remarks>
+   /// <returns>The message of the refusal, or null when the symbol is none of these.</returns>
+   private static string? FindImplicit(ISymbol symbol) => symbol switch
+   {
+      IParameterSymbol { IsThis: true } instance =>
+         $"this and base refer to the instance of {instance.Type.ToDisplayString()}, which has no declaration to rename.",
+      IParameterSymbol
+      {
+         IsImplicitlyDeclared: true,
+         Name: "value",
+         ContainingSymbol: IMethodSymbol { MethodKind: MethodKind.PropertySet or MethodKind.EventAdd or MethodKind.EventRemove } accessor,
+      } => $"value is the implicit parameter of {accessor.ToDisplayString()}, which has no declaration to rename.",
+      IFieldSymbol { IsImplicitlyDeclared: true, AssociatedSymbol: IPropertySymbol property } =>
+         $"field is the implicit backing field of {property.ToDisplayString()}, which has no declaration to rename.",
+      IPropertySymbol { IsIndexer: true } indexer => $"{indexer.ToDisplayString()} is an indexer, which has no name to rename.",
       _ => null,
    };
 

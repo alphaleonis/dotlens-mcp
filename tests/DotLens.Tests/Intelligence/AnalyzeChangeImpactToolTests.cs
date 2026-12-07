@@ -416,6 +416,173 @@ public class AnalyzeChangeImpactToolTests : TestFixtureTestBase
          preview);
    }
 
+   private const string ImplicitSymbolSource = """
+      public class Use
+      {
+          private int _x;
+          private int _y;
+
+          public void Run()
+          {
+              this.Other();
+              Take(this);
+              System.Func<int> read = () => this._x;
+          }
+
+          public void Other() { }
+
+          public static void Take(Use use) { }
+
+          public int X
+          {
+              get => this._y;
+              set => _x = value;
+          }
+
+          public int Q { get => field; set; }
+
+          public virtual string Name => "use";
+
+          public int this[int index]
+          {
+              get => index * 2;
+              set => _x = index;
+          }
+      }
+
+      public class Derived : Use
+      {
+          public override string Name => base.Name;
+      }
+
+      public struct S
+      {
+          public int A;
+
+          public S(int a)
+          {
+              this = default;
+              A = a;
+          }
+      }
+
+      public class Chained
+      {
+          public Chained() : this(1) { }
+
+          public Chained(int a) { }
+      }
+
+      public static class Extensions
+      {
+          public static int E(this string s) => s.Length;
+      }
+      """;
+
+   public static TheoryData<string, bool, string> ImplicitSymbolCases()
+   {
+      (string Text, string Reason)[] cases =
+      [
+         ("this.Other", "this and base refer to the instance of Use, which has no declaration to rename."),
+         ("this);", "this and base refer to the instance of Use, which has no declaration to rename."),
+         ("this._x", "this and base refer to the instance of Use, which has no declaration to rename."),
+         ("this = default", "this and base refer to the instance of S, which has no declaration to rename."),
+         ("this._y", "this and base refer to the instance of Use, which has no declaration to rename."),
+         ("base.Name", "this and base refer to the instance of Derived, which has no declaration to rename."),
+         ("value;", "value is the implicit parameter of Use.X.set, which has no declaration to rename."),
+         ("field;", "field is the implicit backing field of Use.Q, which has no declaration to rename."),
+         ("this[int", "Use.this[int] is an indexer, which has no name to rename."),
+      ];
+      var data = new TheoryData<string, bool, string>();
+      foreach (var (text, reason) in cases)
+      {
+         data.Add(text, true, reason);
+         data.Add(text, false, reason);
+      }
+
+      return data;
+   }
+
+   [Theory]
+   [MemberData(nameof(ImplicitSymbolCases))]
+   public async Task AnalyzeChangeImpact_RenameOfAnImplicitSymbolByPosition_IsNotSafeForTheSameReason(string text, bool preview, string expectedReason)
+   {
+      var solution = InMemorySolution.Create("AnalyzeChangeImpactImplicitSymbol", ("App.cs", ImplicitSymbolSource));
+
+      await AssertRefusedByBothAsync(
+         InMemorySolution.FakeWorkspace(solution),
+         await InMemorySolution.PositionOfAsync(solution, InMemorySolution.FilePath("AnalyzeChangeImpactImplicitSymbol", "App.cs"), text, CT),
+         ErrorCodes.NotSupported,
+         expectedReason,
+         preview);
+   }
+
+   /// <summary>
+   /// : this(1) resolves to the constructor it calls, whose rename renames its class.
+   /// </summary>
+   [Fact]
+   public async Task RenameSymbol_ConstructorInitializerByPosition_ImplicitSymbolUnchanged()
+   {
+      var renamed = await RenameAppliedAsync("this(1)");
+
+      Assert.Equal(ImplicitSymbolSource.Replace("Chained", "Renamed", StringComparison.Ordinal), renamed);
+   }
+
+   [Fact]
+   public async Task RenameSymbol_ExtensionReceiverThisByPosition_ImplicitSymbolUnchanged()
+   {
+      var renamed = await RenameAppliedAsync("this string");
+
+      Assert.Equal(ImplicitSymbolSource.Replace("E(this string s) => s.Length", "E(this string Renamed) => Renamed.Length", StringComparison.Ordinal), renamed);
+   }
+
+   /// <summary>
+   /// The use of index in the get accessor binds to the accessor's copy of the indexer's parameter.
+   /// </summary>
+   [Fact]
+   public async Task RenameSymbol_IndexerParameterInAnAccessorByPosition_ImplicitSymbolUnchanged()
+   {
+      var renamed = await RenameAppliedAsync("index * 2");
+
+      Assert.Equal(
+         ImplicitSymbolSource
+            .Replace("this[int index]", "this[int Renamed]", StringComparison.Ordinal)
+            .Replace("index * 2", "Renamed * 2", StringComparison.Ordinal)
+            .Replace("_x = index", "_x = Renamed", StringComparison.Ordinal),
+         renamed);
+   }
+
+   /// <summary>
+   /// Returns the text of App.cs after rename_symbol applies the rename of the symbol at <paramref name="text"/> in
+   /// <see cref="ImplicitSymbolSource"/>, which analyze_change_impact calls safe.
+   /// </summary>
+   private async Task<string> RenameAppliedAsync(string text)
+   {
+      var solution = InMemorySolution.Create("RenameImplicitSymbolUnchanged", ("App.cs", ImplicitSymbolSource));
+      var filePath = InMemorySolution.FilePath("RenameImplicitSymbolUnchanged", "App.cs");
+      var workspace = InMemorySolution.FakeWorkspace(solution);
+      Solution? applied = null;
+      A.CallTo(() => workspace.ApplyChanges(A<Solution>._, A<CancellationToken>._))
+         .ReturnsLazily((Solution changed, CancellationToken _) =>
+         {
+            applied = changed;
+            return true;
+         });
+      var target = await InMemorySolution.PositionOfAsync(solution, filePath, text, CT);
+
+      var impact = await new AnalyzeChangeImpactTool(workspace, new SymbolLookupService(workspace))
+         .AnalyzeChangeImpactAsync(target, ChangeType.Rename, "Renamed", cancellationToken: CT);
+      var result = await new RenameSymbolTool(workspace, new SymbolLookupService(workspace))
+         .RenameSymbolAsync(target, "Renamed", preview: false, cancellationToken: CT);
+
+      Assert.True(impact.Data.IsSafe);
+      Assert.True(result.Data.Applied);
+      var document = (applied ?? throw new InvalidOperationException("The rename applied no changes")).Projects
+         .SelectMany(project => project.Documents)
+         .Single(document => document.FilePath == filePath);
+      return (await document.GetTextAsync(CT)).ToString();
+   }
+
    [Fact]
    public async Task AnalyzeChangeImpact_RenameOfALinkedMemberThatImplementsAMemberFromMetadata_IsNotSafeForTheSameReason()
    {
