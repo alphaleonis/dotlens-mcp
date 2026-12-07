@@ -531,14 +531,21 @@ public sealed class BothD : B.IB, E.IE { public void M() { } }
 // Only the tests' own process loads this generator, so the rules for a generator that a compiler loads do not apply.
 #pragma warning disable RS1036, RS1038, RS1041
 /// <summary>
-/// Writes Generated.g.cs, which calls IB.M.
+/// Writes Generated.g.cs, which calls IB.M, in a compilation that sees B.IB.
 /// </summary>
+/// <remarks>
+/// Every project that references the test assembly as an analyzer runs it; see <see cref="TestGenerators"/>.
+/// </remarks>
 [Generator]
 internal sealed class CallOfIBGenerator : IIncrementalGenerator
 #pragma warning restore RS1036, RS1038, RS1041
 {
    public void Initialize(IncrementalGeneratorInitializationContext context) =>
-      context.RegisterPostInitializationOutput(output => output.AddSource(
-         "Generated.g.cs",
-         "public static class Generated { public static void Run(global::B.IB x) => x.M(); }"));
+      context.RegisterSourceOutput(
+         context.CompilationProvider.Select((compilation, _) => compilation.GetTypeByMetadataName("B.IB") is not null),
+         (output, seesIB) =>
+         {
+            if (seesIB)
+               output.AddSource("Generated.g.cs", "public static class Generated { public static void Run(global::B.IB x) => x.M(); }");
+         });
 }

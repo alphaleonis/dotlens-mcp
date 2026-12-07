@@ -30,6 +30,9 @@ internal static class RenameRefusal
          return SymbolLookupService.InMetadataMessage;
 
       var symbol = target.Symbol;
+      if (FindOnlyGeneratedFile(symbol, solution) is { } generatedFile)
+         return $"{symbol.ToDisplayString()} is declared only in generated code, in {generatedFile}, which a rename does not edit, so its uses would no longer compile. Nothing was renamed.";
+
       if (symbol is INamedTypeSymbol { IsExtension: true } extension)
          return $"{RoslynHelpers.GetExtensionBlockName(extension)} is an extension block, which has no name to rename. Rename its receiver parameter or its members instead.";
 
@@ -93,6 +96,38 @@ internal static class RenameRefusal
       IPropertySymbol { IsIndexer: true } indexer => $"{indexer.ToDisplayString()} is an indexer, which has no name to rename.",
       _ => null,
    };
+
+   /// <summary>
+   /// Returns the file name of the first declaration of <paramref name="symbol"/>, when every declaration of it in source is
+   /// in a generated document.
+   /// </summary>
+   /// <remarks>
+   /// The other part of a partial method, property or event counts as a declaration.
+   /// </remarks>
+   /// <returns>The file name, or null when the symbol has no declaration in source or one in a regular document.</returns>
+   internal static string? FindOnlyGeneratedFile(ISymbol symbol, Solution solution)
+   {
+      ISymbol? otherPart = symbol switch
+      {
+         IMethodSymbol method => method.PartialImplementationPart ?? method.PartialDefinitionPart,
+         IPropertySymbol property => property.PartialImplementationPart ?? property.PartialDefinitionPart,
+         IEventSymbol @event => @event.PartialImplementationPart ?? @event.PartialDefinitionPart,
+         _ => null,
+      };
+      string? first = null;
+      foreach (var location in otherPart is null ? symbol.Locations : symbol.Locations.AddRange(otherPart.Locations))
+      {
+         if (location.SourceTree is not { } tree)
+            continue;
+
+         if (solution.GetDocument(tree) is not SourceGeneratedDocument)
+            return null;
+
+         first ??= Path.GetFileName(tree.FilePath);
+      }
+
+      return first;
+   }
 
    /// <summary>
    /// Returns the message that refuses the rename of <paramref name="symbol"/>, which also renames the member of
