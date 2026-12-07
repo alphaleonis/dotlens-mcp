@@ -537,6 +537,40 @@ public class AnalyzeChangeImpactToolTests : TestFixtureTestBase
          preview);
    }
 
+   [Theory]
+   [InlineData("get => 1;", "get_Item is an accessor of C.this[int], an indexer, which has no name to rename.")]
+   [InlineData("set { }", "set_Item is an accessor of C.this[int], an indexer, which has no name to rename.")]
+   [InlineData("init { }", "set_Item is an accessor of Once<T>.this[T, string], an indexer, which has no name to rename.")]
+   [InlineData("get => 2;", "get_Cell is an accessor of Named.this[int], an indexer, which has no name to rename.")]
+   [InlineData("get => 3;", "I.get_Item is an accessor of Explicit.I.this[int], an indexer, which has no name to rename.")]
+   [InlineData("get => 4;", "get_Item is an accessor of Derived.this[int], an indexer, which has no name to rename.")]
+   [InlineData("get; }", "get_Item is an accessor of I.this[int], an indexer, which has no name to rename.")]
+   public async Task AnalyzeChangeImpact_RenameOfAnIndexerAccessorByPosition_IsNotSafeForTheSameReason(string text, string expectedReason)
+   {
+      const string source = """
+         public class C { public int this[int index] { get => 1; set { } } }
+         public class Once<T> { public int this[T first, string second] { get => 0; init { } } }
+         public class Named { [System.Runtime.CompilerServices.IndexerName("Cell")] public int this[int index] { get => 2; } }
+         public interface I { int this[int index] { get; } }
+         public class Explicit : I { int I.this[int index] { get => 3; } }
+         public class Derived : System.Collections.ArrayList { public override object? this[int index] { get => 4; set => _ = value; } }
+         """;
+      var solution = InMemorySolution.Create("AnalyzeChangeImpactIndexerAccessor", ("App.cs", source));
+      var workspace = InMemorySolution.FakeWorkspace(solution);
+      var target = await InMemorySolution.PositionOfAsync(solution, InMemorySolution.FilePath("AnalyzeChangeImpactIndexerAccessor", "App.cs"), text, CT);
+
+      await AssertRefusedByBothAsync(workspace, target, ErrorCodes.NotSupported, expectedReason, preview: true);
+      await AssertRefusedByBothAsync(workspace, target, ErrorCodes.NotSupported, expectedReason, preview: false);
+   }
+
+   [Fact]
+   public async Task AnalyzeChangeImpact_RenameOfAnIndexerAccessorFromMetadata_IsNotSafeAsAnySymbolFromMetadata() =>
+      await AssertRefusedByBothAsync(
+         InMemorySolution.FakeWorkspace(InMemorySolution.Create("AnalyzeChangeImpactIndexerAccessor", ("App.cs", "public class C { }"))),
+         new LookupByName { Name = "System.String.get_Chars" },
+         ErrorCodes.SymbolInMetadata,
+         SymbolLookupService.InMetadataMessage);
+
    /// <summary>
    /// : this(1) resolves to the constructor it calls, whose rename renames its class.
    /// </summary>

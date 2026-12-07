@@ -45,6 +45,9 @@ internal static partial class RenameRefusal
             AssociatedSymbol: { } owner,
          } accessor)
       {
+         if (owner is IPropertySymbol { IsIndexer: true })
+            return $"{accessor.Name} is an accessor of {owner.ToDisplayString()}, an indexer, which has no name to rename.";
+
          return $"{accessor.Name} is an accessor of {RoslynHelpers.GetName(owner)}, which takes its name from it. Rename {RoslynHelpers.GetName(owner)} instead.";
       }
 
