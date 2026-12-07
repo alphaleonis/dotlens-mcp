@@ -95,9 +95,15 @@ internal sealed partial class EvaluatedCompileItems(TimeSpan budget, Cancellatio
       if (targetFramework is not null)
          startInfo.ArgumentList.Add("-p:TargetFramework=" + targetFramework);
 
+      // MSBuild writes the items to standard output. It writes warnings to standard error, also when it succeeds.
+      var standardOutput = new StringBuilder();
       var output = new StringBuilder();
       using var process = new Process { StartInfo = startInfo };
-      process.OutputDataReceived += (_, e) => AppendLine(output, e.Data);
+      process.OutputDataReceived += (_, e) =>
+      {
+         AppendLine(standardOutput, e.Data);
+         AppendLine(output, e.Data);
+      };
       process.ErrorDataReceived += (_, e) => AppendLine(output, e.Data);
       try
       {
@@ -129,6 +135,9 @@ internal sealed partial class EvaluatedCompileItems(TimeSpan budget, Cancellatio
          Kill(process);
       }
 
+      string json;
+      lock (standardOutput)
+         json = standardOutput.ToString();
       string text;
       lock (output)
          text = output.ToString();
@@ -138,7 +147,7 @@ internal sealed partial class EvaluatedCompileItems(TimeSpan budget, Cancellatio
 
       try
       {
-         return Parse(text);
+         return Parse(json);
       }
       catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException)
       {

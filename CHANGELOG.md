@@ -62,6 +62,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - In a project that targets several frameworks, a file that `write_file`, `apply_code_action` or `fix_all` adds reaches the loaded project of every framework that compiles it, where it reached only one and the others reported errors until `reload_solution`.
 - `apply_code_action` applies the actions that rename or move a file, such as `Rename file to Other.cs` and `Move file to 'Sub'`, in a project with one or several target frameworks, where a rename always failed and a move failed with several frameworks. It refuses to overwrite a file that already exists, which a move did before. A rename of a file that the project links from another directory is still refused.
 - A tool that adds a file to a project leaves a project file that needs no edit with its own white space and line breaks, where it reformatted the project file.
+- A tool that adds or removes a file no longer fails with `MSBuild could not evaluate the project` when MSBuild evaluates the project but also prints a warning, such as MSB4011 for a file imported twice, or, at times with the .NET 11 SDK, that the MSBuild server is unavailable.
 
 ## v1.1.0
 
