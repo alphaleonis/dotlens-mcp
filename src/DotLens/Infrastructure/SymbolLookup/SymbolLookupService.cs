@@ -394,7 +394,20 @@ public class SymbolLookupService
       CancellationToken cancellationToken) where TSymbol : ISymbol
    {
       var allResults = await FindAtLeastOneAsync(lookup, filter, cancellationToken);
+      return await SelectSingleSourceSymbolAsync(allResults, cancellationToken);
+   }
 
+   /// <summary>
+   /// Returns the one source symbol among <paramref name="allResults"/>, the results of a lookup.
+   /// </summary>
+   /// <exception cref="ToolException">
+   /// Thrown with SYMBOL_IN_METADATA when every result is from metadata, or AMBIGUOUS_SYMBOL when more than one is from
+   /// source.
+   /// </exception>
+   public async Task<SourceSymbolResult<TSymbol>> SelectSingleSourceSymbolAsync<TSymbol>(
+      IReadOnlyList<SymbolLookupResult<TSymbol>> allResults,
+      CancellationToken cancellationToken) where TSymbol : ISymbol
+   {
       var sourceResults = allResults.OfType<SourceSymbolResult<TSymbol>>().ToList();
 
       if (sourceResults.Count == 0)

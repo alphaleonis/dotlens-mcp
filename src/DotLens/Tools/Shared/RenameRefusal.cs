@@ -14,11 +14,15 @@ internal static class RenameRefusal
    /// </summary>
    /// <remarks>
    /// rename_symbol's own lookup refuses a symbol from metadata with the same message, through
-   /// <see cref="SymbolLookupService.FindSingleSourceSymbolAsync{TSymbol}(SymbolLookup, CancellationToken)"/>.
+   /// <see cref="SymbolLookupService.SelectSingleSourceSymbolAsync{TSymbol}"/>. rename_symbol calls
+   /// <see cref="FindWithoutDeclaration"/> before that selection.
    /// </remarks>
    /// <returns>The message of the refusal, or null when the symbol does not stop the rename.</returns>
    public static async Task<string?> FindAsync(SymbolLookupResult<ISymbol> target, Solution solution, CancellationToken cancellationToken)
    {
+      if (FindWithoutDeclaration(target.Symbol) is { } withoutDeclaration)
+         return withoutDeclaration;
+
       if (target is MetadataSymbolResult<ISymbol>)
          return SymbolLookupService.InMetadataMessage;
 
@@ -47,6 +51,21 @@ internal static class RenameRefusal
 
       return null;
    }
+
+   /// <summary>
+   /// Returns why rename_symbol refuses <paramref name="symbol"/>, which the language provides without a declaration.
+   /// </summary>
+   /// <remarks>
+   /// The lookup gives such a symbol as one from metadata, so a caller checks it before anything that refuses a symbol
+   /// from metadata.
+   /// </remarks>
+   /// <returns>The message of the refusal, or null when the symbol is not a discard or dynamic.</returns>
+   public static string? FindWithoutDeclaration(ISymbol symbol) => symbol switch
+   {
+      IDiscardSymbol => "_ is a discard, which has no declaration to rename.",
+      ITypeSymbol { TypeKind: TypeKind.Dynamic } => "dynamic is a built-in type, which has no declaration to rename.",
+      _ => null,
+   };
 
    /// <summary>
    /// Returns the message that refuses the rename of <paramref name="symbol"/>, which also renames the member of

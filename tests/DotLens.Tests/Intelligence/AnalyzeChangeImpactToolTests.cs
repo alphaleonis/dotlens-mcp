@@ -387,6 +387,35 @@ public class AnalyzeChangeImpactToolTests : TestFixtureTestBase
          "Symbol is defined in metadata, not source code");
    }
 
+   /// <summary>
+   /// The lookup gives a discard and dynamic as symbols from metadata, so the refusal must not say they are from metadata.
+   /// </summary>
+   [Theory]
+   [InlineData("_ = value", true, "_ is a discard, which has no declaration to rename.")]
+   [InlineData("_ = value", false, "_ is a discard, which has no declaration to rename.")]
+   [InlineData("dynamic d", true, "dynamic is a built-in type, which has no declaration to rename.")]
+   [InlineData("dynamic d", false, "dynamic is a built-in type, which has no declaration to rename.")]
+   public async Task AnalyzeChangeImpact_RenameOfASymbolWithoutADeclarationByPosition_IsNotSafeForTheSameReason(string text, bool preview, string expectedReason)
+   {
+      var solution = InMemorySolution.Create("AnalyzeChangeImpactWithoutADeclaration", ("App.cs", """
+         public static class Uses
+         {
+             public static void Run(string value)
+             {
+                 _ = value.ToString();
+                 dynamic d = value;
+             }
+         }
+         """));
+
+      await AssertRefusedByBothAsync(
+         InMemorySolution.FakeWorkspace(solution),
+         await InMemorySolution.PositionOfAsync(solution, InMemorySolution.FilePath("AnalyzeChangeImpactWithoutADeclaration", "App.cs"), text, CT),
+         ErrorCodes.NotSupported,
+         expectedReason,
+         preview);
+   }
+
    [Fact]
    public async Task AnalyzeChangeImpact_RenameOfALinkedMemberThatImplementsAMemberFromMetadata_IsNotSafeForTheSameReason()
    {
@@ -416,18 +445,19 @@ public class AnalyzeChangeImpactToolTests : TestFixtureTestBase
          "Cannot rename IClear.Clear(): System.Collections.Generic.List<int>.Clear() implements it for C. System.Collections.Generic.List<int>.Clear() is declared in metadata and keeps its name. Under another name, IClear.Clear() would have no implementation in C, so the code would not compile. Nothing was renamed.");
    }
 
-   private async Task AssertRefusedByBothAsync(IWorkspace workspace, SymbolLookup target, string expectedCode, string expectedReason)
+   private async Task AssertRefusedByBothAsync(IWorkspace workspace, SymbolLookup target, string expectedCode, string expectedReason, bool preview = true)
    {
       var result = await new AnalyzeChangeImpactTool(workspace, new SymbolLookupService(workspace))
          .AnalyzeChangeImpactAsync(target, ChangeType.Rename, "Renamed", cancellationToken: CT);
       var refusal = await Assert.ThrowsAsync<ToolException>(() => new RenameSymbolTool(workspace, new SymbolLookupService(workspace))
-         .RenameSymbolAsync(target, "Renamed", cancellationToken: CT));
+         .RenameSymbolAsync(target, "Renamed", preview, cancellationToken: CT));
 
       Assert.False(result.Data.IsSafe);
       Assert.Equal(expectedReason, result.Data.BreakingChangeReason);
       Assert.Equal(expectedReason, refusal.Message);
       Assert.Equal(expectedCode, refusal.Code);
       Assert.Equal<string>([], result.Data.Suggestions);
+      A.CallTo(() => workspace.ApplyChanges(A<Solution>._, A<CancellationToken>._)).MustNotHaveHappened();
    }
 
    [Fact]

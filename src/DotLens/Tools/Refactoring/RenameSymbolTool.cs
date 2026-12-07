@@ -43,8 +43,11 @@ public class RenameSymbolTool
 
       var solution = _workspace.EnsureSolutionLoaded();
 
-      // Find the symbol using the unified lookup service (requires source symbol for refactoring)
-      var lookupResult = await _symbolLookup.FindSingleSourceSymbolAsync<ISymbol>(target, cancellationToken);
+      var results = await _symbolLookup.FindAtLeastOneAsync<ISymbol>(target, cancellationToken: cancellationToken);
+      if (results is [{ Symbol: var only }] && RenameRefusal.FindWithoutDeclaration(only) is { } withoutDeclaration)
+         throw new ToolException(ErrorCodes.NotSupported, withoutDeclaration);
+
+      var lookupResult = await _symbolLookup.SelectSingleSourceSymbolAsync(results, cancellationToken);
       var symbol = lookupResult.Symbol;
 
       if (await RenameRefusal.FindAsync(lookupResult, solution, cancellationToken) is { } refusal)
