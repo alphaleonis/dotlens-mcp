@@ -137,7 +137,8 @@ public class ImplementMissingMembersTool
             {
                FilePath = _workspaceManager.FormatPath(f.FilePath) ?? f.FilePath ?? "",
                ChangeCount = f.ChangeCount,
-               NewText = preview ? f.NewText : null
+               NewText = preview ? f.NewText : null,
+               ChangeType = f.ChangeType.ToString()
             }).ToList(),
             Preview = preview
          },

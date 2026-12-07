@@ -30,7 +30,7 @@ public record FixAllResponse
    [Description("Number of diagnostics that were fixed.")]
    public required int DiagnosticsFixed { get; init; }
 
-   [Description("Files modified by the fixes.")]
+   [Description("Files that the fixes edit, add or remove.")]
    public required IReadOnlyList<CodeFixChangedFile> ChangedFiles { get; init; }
 
    [Description("True if this was a preview, false if changes were applied.")]
@@ -260,32 +260,16 @@ public class FixAllTool
             SuggestedNextToolsNoChanges);
       }
 
-      // Collect changed documents
-      var changedDocuments = new List<CodeFixChangedFile>();
-      var solutionChanges = changedSolution.GetChanges(solution);
-
-      foreach (var projectChanges in solutionChanges.GetProjectChanges())
-      {
-         foreach (var changedDocId in projectChanges.GetChangedDocuments())
+      var changedFiles = (await RefactoringHelpers.GetChangedFilesAsync(solution, changedSolution, preview, cancellationToken))
+         .Select(file => new CodeFixChangedFile
          {
-            var oldDoc = solution.GetDocument(changedDocId);
-            var newDoc = changedSolution.GetDocument(changedDocId);
-            if (oldDoc == null || newDoc == null)
-               continue;
-
-            var newText = await newDoc.GetTextAsync(cancellationToken);
-            var changes = (await newDoc.GetTextChangesAsync(oldDoc, cancellationToken)).ToList();
-
-            changedDocuments.Add(new CodeFixChangedFile
-            {
-               FilePath = PathUtils.FormatPath(newDoc.FilePath, _workspaceManager.SolutionPath, _workspaceManager.UseAbsolutePaths),
-               FileName = newDoc.Name,
-               ChangeCount = changes.Count,
-               NewText = preview ? newText.ToString() : null,
-               ChangeType = "Modified"
-            });
-         }
-      }
+            FilePath = PathUtils.FormatPath(file.FilePath, _workspaceManager.SolutionPath, _workspaceManager.UseAbsolutePaths),
+            FileName = file.FileName,
+            ChangeCount = file.ChangeCount,
+            NewText = file.NewText,
+            ChangeType = file.ChangeType.ToString()
+         })
+         .ToList();
 
       // Apply changes to workspace (writes files and updates in-memory solution)
       if (!preview)
@@ -306,11 +290,11 @@ public class FixAllTool
             Scope = scope,
             DiagnosticsFound = diagnostics.Count,
             DiagnosticsFixed = diagnostics.Count,
-            ChangedFiles = changedDocuments,
+            ChangedFiles = changedFiles,
             Preview = preview,
             Message = preview
-               ? $"Preview: Would fix {diagnostics.Count} occurrence(s) of {diagnosticId} in {changedDocuments.Count} file(s)"
-               : $"Fixed {diagnostics.Count} occurrence(s) of {diagnosticId} in {changedDocuments.Count} file(s)"
+               ? $"Preview: Would fix {diagnostics.Count} occurrence(s) of {diagnosticId} in {changedFiles.Count} file(s)"
+               : $"Fixed {diagnostics.Count} occurrence(s) of {diagnosticId} in {changedFiles.Count} file(s)"
          },
          preview
             ? SuggestedNextToolsPreview

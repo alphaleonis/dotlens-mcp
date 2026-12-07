@@ -38,10 +38,10 @@ public record CodeFixChangedFile
    [Description("File name without path.")]
    public required string FileName { get; init; }
 
-   [Description("Number of text changes in this file.")]
+   [Description("Number of text changes in this file, or 1 for an added or removed file.")]
    public required int ChangeCount { get; init; }
 
-   [Description("Full file content after fix. Only populated in preview mode.")]
+   [Description("Full file content after fix. Only populated in preview mode, and not for a removed file.")]
    public string? NewText { get; init; }
 
    [Description("Type of change: Modified, Added, or Removed.")]

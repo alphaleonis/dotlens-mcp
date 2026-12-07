@@ -189,7 +189,7 @@ public record ApplyCodeActionResponse
    [Description("Kind of action that was applied (for apply_code_action)")]
    public CodeActionKind? ActionKind { get; init; }
 
-   [Description("Files modified by this action")]
+   [Description("Files that this action edits, adds or removes")]
    public required IReadOnlyList<ChangedFileInfo> ChangedFiles { get; init; }
 
    [Description("True if this was a preview (changes not saved)")]

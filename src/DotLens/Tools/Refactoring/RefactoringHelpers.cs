@@ -165,6 +165,13 @@ internal static class RefactoringHelpers
       return allActions;
    }
 
+   /// <summary>
+   /// Returns the files that <paramref name="newSolution"/> changes: the edited ones, then the added ones, then the
+   /// removed ones.
+   /// </summary>
+   /// <remarks>
+   /// An edited file is listed once for each project that compiles it. An added or removed file is listed once.
+   /// </remarks>
    public static async Task<List<ChangedFile>> GetChangedFilesAsync(
       Solution oldSolution,
       Solution newSolution,
@@ -172,32 +179,69 @@ internal static class RefactoringHelpers
       CancellationToken cancellationToken)
    {
       var changedFiles = new List<ChangedFile>();
-      var solutionChanges = newSolution.GetChanges(oldSolution);
+      var projectChanges = newSolution.GetChanges(oldSolution).GetProjectChanges().ToList();
 
-      foreach (var projectChanges in solutionChanges.GetProjectChanges())
+      foreach (var changedDocId in projectChanges.SelectMany(changes => changes.GetChangedDocuments()))
       {
          cancellationToken.ThrowIfCancellationRequested();
-         foreach (var changedDocId in projectChanges.GetChangedDocuments())
+         var oldDoc = oldSolution.GetDocument(changedDocId);
+         var newDoc = newSolution.GetDocument(changedDocId);
+         if (oldDoc == null || newDoc == null)
+            continue;
+
+         var newText = await newDoc.GetTextAsync(cancellationToken);
+         var changes = (await newDoc.GetTextChangesAsync(oldDoc, cancellationToken)).ToList();
+
+         changedFiles.Add(new ChangedFile
          {
-            cancellationToken.ThrowIfCancellationRequested();
-            var oldDoc = oldSolution.GetDocument(changedDocId);
-            var newDoc = newSolution.GetDocument(changedDocId);
-            if (oldDoc == null || newDoc == null)
-               continue;
+            FilePath = newDoc.FilePath,
+            FileName = newDoc.Name,
+            ChangeType = FileChangeType.Modified,
+            ChangeCount = changes.Count,
+            NewText = includeText ? newText.ToString() : null
+         });
+      }
 
-            var newText = await newDoc.GetTextAsync(cancellationToken);
-            var changes = (await newDoc.GetTextChangesAsync(oldDoc, cancellationToken)).ToList();
+      var addedPaths = new HashSet<string>(PathUtils.PathComparer);
+      foreach (var document in projectChanges.SelectMany(changes => changes.GetAddedDocuments()).Select(newSolution.GetDocument).OfType<Document>())
+      {
+         cancellationToken.ThrowIfCancellationRequested();
+         var workspacePath = document.Project.FilePath is { } projectPath ? DocumentChangePlan.WorkspaceAddedPath(document, projectPath) : null;
+         var filePath = workspacePath ?? document.FilePath;
+         if (!TryList(filePath, addedPaths))
+            continue;
 
-            changedFiles.Add(new ChangedFile
-            {
-               FilePath = newDoc.FilePath,
-               ChangeCount = changes.Count,
-               NewText = includeText ? newText.ToString() : null
-            });
-         }
+         changedFiles.Add(new ChangedFile
+         {
+            FilePath = filePath,
+            FileName = Path.GetFileName(filePath) ?? document.Name,
+            ChangeType = FileChangeType.Added,
+            ChangeCount = 1,
+            NewText = includeText ? (await document.GetTextAsync(cancellationToken)).ToString() : null
+         });
+      }
+
+      var removedPaths = new HashSet<string>(PathUtils.PathComparer);
+      foreach (var document in projectChanges.SelectMany(changes => changes.GetRemovedDocuments()).Select(oldSolution.GetDocument).OfType<Document>())
+      {
+         cancellationToken.ThrowIfCancellationRequested();
+         if (!TryList(document.FilePath, removedPaths))
+            continue;
+
+         changedFiles.Add(new ChangedFile
+         {
+            FilePath = document.FilePath,
+            FileName = document.Name,
+            ChangeType = FileChangeType.Removed,
+            ChangeCount = 1
+         });
       }
 
       return changedFiles;
+
+      // Documents without a path are separate files.
+      static bool TryList(string? filePath, HashSet<string> listedPaths) =>
+         string.IsNullOrEmpty(filePath) || listedPaths.Add(Path.GetFullPath(filePath));
    }
 }
 
@@ -207,8 +251,23 @@ internal static class RefactoringHelpers
 internal class ChangedFile
 {
    public string? FilePath { get; set; }
+   public string FileName { get; set; } = "";
+   public FileChangeType ChangeType { get; set; }
    public int ChangeCount { get; set; }
    public string? NewText { get; set; }
+}
+
+/// <summary>
+/// What a refactoring does to a file.
+/// </summary>
+/// <remarks>
+/// The tools report the names of the members.
+/// </remarks>
+internal enum FileChangeType
+{
+   Modified,
+   Added,
+   Removed,
 }
 
 /// <summary>
