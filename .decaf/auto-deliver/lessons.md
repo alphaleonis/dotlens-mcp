@@ -333,3 +333,8 @@
 ## 2026-12-07 — dotlens-wtfc
 - A spec that calls a change "one line" because a sibling call site already does it can hide a presentation step: the sibling (edit merging) needed only correct text, the preview needs correct spans. Ask what each call site's consumer reads before calling the change mechanical.
 - An implementer's deviation that reuses a helper built for another purpose needs the reviewer pointed at it explicitly; both of this item's first findings were in that reuse.
+
+## 2026-12-07 — group dotlens-9vb3 + 7nvn + b31b
+- A refusal rule stated as "X still exists after the change" refuses too much; comparing what source reaches before and after the change kept working renames allowed and needed few exceptions. The one rule that only tested existence was the one the review faulted.
+- Copy a guard's comparison only after checking the symbol's `Name`: an explicit implementation's carries its interface. An existing guard can become reachable with such a symbol when a new check widens its gate.
+- An APPROVED review can still carry regressions (a working rename now refused); the project's scope rule, not the verdict, decides what is fixed in the branch.

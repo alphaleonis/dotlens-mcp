@@ -2,11 +2,11 @@
   "plan": "dotlens-nh23",
   "tracker": "nibs",
   "integration_branch": "deliver/dotlens-nh23",
-  "current_phase": "dotlens-9vb3",
+  "current_phase": "dotlens-25bs",
   "step": "EXECUTE",
   "review_spec": "bugs",
   "exit": "",
   "started_at": "2026-12-07T18:07:20Z",
-  "updated_at": "2026-12-07T18:07:20Z",
-  "note": "Fourth run on nh23. Two groups by area, one implementer and one bugs review each, commit per item, full suite once per group by the conductor. Group 1 (RenameRefusal): 9vb3, 7nvn (blocked by 9vb3), b31b; tag batch-nh23-group-9vb3. Group 2 (files a tool adds or removes): 25bs, m7q5, k3zv (blocked by both)."
+  "updated_at": "2026-12-07T18:48:01Z",
+  "note": "Fourth run on nh23. Two groups by area, one implementer and one bugs review each, commit per item, full suite once per group by the conductor. Group 1 (RenameRefusal): 9vb3, 7nvn (blocked by 9vb3), b31b; tag batch-nh23-group-9vb3. Group 2 (files a tool adds or removes): 25bs, m7q5, k3zv (blocked by both). Group 1 done (95e2c46, 0bddfe0, bafb95c, 70dd413). Group 2 tag batch-nh23-group-25bs. CHANGELOG has no entry for anything after 3be6340: file a draft at STOP."
 }
