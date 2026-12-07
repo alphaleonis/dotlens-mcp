@@ -92,8 +92,14 @@ public class RenameSymbolTool
 
             totalFiles++;
             var oldText = await oldDocument.GetTextAsync(cancellationToken);
-            var newText = await newDocument.GetTextAsync(cancellationToken);
-            var textChanges = newText.GetTextChanges(oldText).ToList();
+            var oldRoot = await oldDocument.GetSyntaxRootAsync(cancellationToken)
+               ?? throw new InvalidOperationException($"The document {oldDocument.FilePath} has no syntax tree");
+            var newRoot = await newDocument.GetSyntaxRootAsync(cancellationToken)
+               ?? throw new InvalidOperationException($"The document {newDocument.FilePath} has no syntax tree");
+            var textChanges = WidenToNames(
+               (oldText, oldRoot),
+               (await newDocument.GetTextAsync(cancellationToken), newRoot),
+               await newDocument.GetTextChangesAsync(oldDocument, cancellationToken));
             totalChanges += textChanges.Count;
 
             if (changes.Count < maxFiles)
@@ -451,6 +457,154 @@ public class RenameSymbolTool
       }
 
       return [.. groups.Select(group => new TextChange(group.Span, GetEditedText(text, group.Span, group.Edits)))];
+   }
+
+   /// <summary>
+   /// Returns the edits of a rename's diff, each widened to the whole tokens of the original text that it changes, and
+   /// joined with the edits whose widened spans overlap it, then split so that each edit of a name lists the whole name.
+   /// </summary>
+   /// <remarks>
+   /// A text diff leaves out the characters that an edit shares with the old text, so the edit of <c>Take</c> to
+   /// <c>Taken</c> is an insertion of <c>n</c> after the name. An insertion inside a token widens to that token. An
+   /// insertion between tokens widens to the identifier that ends where it starts, or else to the identifier that
+   /// starts there, as two identifiers never touch. Any other edit widens to the tokens that hold its bounds, and to an
+   /// identifier that touches a bound that lies between tokens. Edits whose widened spans only touch stay apart, so two
+   /// names one token apart, as in <c>Take(Take(1))</c>, give one edit each. An edit keeps its own bound where it lies
+   /// in trivia or a directive.
+   ///
+   /// The diff can give one edit for several names, as it does for a documentation comment, so
+   /// <see cref="SplitByToken"/> splits each widened edit into one edit for each name. A widened edit stays whole when
+   /// it cannot be split.
+   /// </remarks>
+   /// <param name="old">The original text of the file and its syntax root.</param>
+   /// <param name="renamed">The renamed text of the file and its syntax root.</param>
+   /// <param name="edits">The edits of the original text that give the renamed text, none of which overlap another.</param>
+   private static List<TextChange> WidenToNames((SourceText Text, SyntaxNode Root) old, (SourceText Text, SyntaxNode Root) renamed, IEnumerable<TextChange> edits)
+   {
+      var groups = new List<(TextSpan Span, List<TextChange> Edits)>();
+      foreach (var edit in edits.OrderBy(edit => edit.Span.Start))
+      {
+         var span = edit.Span.IsEmpty
+            ? GetInsertedName(old.Root, edit.Span.Start)
+            : TextSpan.FromBounds(GetNameStart(old.Root, edit.Span.Start), GetNameEnd(old.Root, edit.Span.End));
+         if (groups.Count > 0 && span.Start < groups[^1].Span.End)
+            groups[^1] = (TextSpan.FromBounds(groups[^1].Span.Start, Math.Max(groups[^1].Span.End, span.End)), [.. groups[^1].Edits, edit]);
+         else
+            groups.Add((span, [edit]));
+      }
+
+      var changes = new List<TextChange>();
+      var shift = 0;
+      foreach (var group in groups)
+      {
+         var newText = GetEditedText(old.Text, group.Span, group.Edits);
+         var newSpan = new TextSpan(group.Span.Start + shift, newText.Length);
+         shift += newSpan.Length - group.Span.Length;
+         var change = new TextChange(group.Span, newText);
+         changes.AddRange(SplitByToken(old, renamed, change, newSpan) ?? [change]);
+      }
+
+      return changes;
+   }
+
+   /// <summary>
+   /// Returns one edit for each token that <paramref name="change"/> gives other text.
+   /// </summary>
+   /// <remarks>
+   /// The tokens of the old span and of <paramref name="newSpan"/> pair up in order, tokens of documentation comments
+   /// included. The text around and between the tokens of each pair must be the same in both, so the edits give the
+   /// same text as <paramref name="change"/>.
+   /// </remarks>
+   /// <param name="old">The original text of the file and its syntax root.</param>
+   /// <param name="renamed">The renamed text of the file and its syntax root.</param>
+   /// <param name="change">An edit of the original text, whose new text is the renamed text at
+   /// <paramref name="newSpan"/>.</param>
+   /// <param name="newSpan">The span of the edit's new text in the renamed text.</param>
+   /// <returns>The edits in source order, or null when the tokens do not pair up one to one or the text around them
+   /// differs.</returns>
+   private static List<TextChange>? SplitByToken((SourceText Text, SyntaxNode Root) old, (SourceText Text, SyntaxNode Root) renamed, TextChange change, TextSpan newSpan)
+   {
+      if (newSpan.End > renamed.Text.Length || renamed.Text.ToString(newSpan) != change.NewText)
+         return null;
+
+      var oldTokens = GetTokens(old.Root, change.Span);
+      var newTokens = GetTokens(renamed.Root, newSpan);
+      if (oldTokens.Count != newTokens.Count)
+         return null;
+
+      var split = new List<TextChange>();
+      var oldPosition = change.Span.Start;
+      var newPosition = newSpan.Start;
+      foreach (var (oldToken, newToken) in oldTokens.Zip(newTokens))
+      {
+         if (old.Text.ToString(TextSpan.FromBounds(oldPosition, oldToken.Span.Start)) != renamed.Text.ToString(TextSpan.FromBounds(newPosition, newToken.Span.Start)))
+            return null;
+
+         var newName = renamed.Text.ToString(newToken.Span);
+         if (old.Text.ToString(oldToken.Span) != newName)
+            split.Add(new TextChange(oldToken.Span, newName));
+
+         oldPosition = oldToken.Span.End;
+         newPosition = newToken.Span.End;
+      }
+
+      if (old.Text.ToString(TextSpan.FromBounds(oldPosition, change.Span.End)) != renamed.Text.ToString(TextSpan.FromBounds(newPosition, newSpan.End)))
+         return null;
+
+      return split.Count > 0 ? split : null;
+
+      static List<SyntaxToken> GetTokens(SyntaxNode root, TextSpan span) =>
+         [.. root.DescendantTokens(span, descendIntoTrivia: true).Where(token => token.Span.Length > 0 && span.Contains(token.Span)).OrderBy(token => token.SpanStart)];
+   }
+
+   /// <summary>
+   /// Returns where an edit that starts at <paramref name="position"/> starts once widened, by the rule of
+   /// <see cref="WidenToNames"/>.
+   /// </summary>
+   private static int GetNameStart(SyntaxNode root, int position)
+   {
+      var token = GetCodeToken(root, position);
+      if (token is { } inside && inside.Span.Start < position)
+         return inside.Span.Start;
+
+      if (position > 0 && GetCodeToken(root, position - 1) is { } before && before.Span.End == position && before.IsKind(SyntaxKind.IdentifierToken))
+         return before.Span.Start;
+
+      return token?.Span.Start ?? position;
+   }
+
+   /// <summary>
+   /// Returns where an edit that ends at <paramref name="position"/> ends once widened, by the rule of
+   /// <see cref="WidenToNames"/>.
+   /// </summary>
+   private static int GetNameEnd(SyntaxNode root, int position)
+   {
+      var token = GetCodeToken(root, position - 1);
+      if (token is { } inside && inside.Span.End > position)
+         return inside.Span.End;
+
+      if (GetCodeToken(root, position) is { } after && after.Span.Start == position && after.IsKind(SyntaxKind.IdentifierToken))
+         return after.Span.End;
+
+      return token?.Span.End ?? position;
+   }
+
+   /// <summary>
+   /// Returns the span of the token that an insertion at <paramref name="position"/> changes, by the rule of
+   /// <see cref="WidenToNames"/>, or the empty span at the position when the insertion changes no such token.
+   /// </summary>
+   private static TextSpan GetInsertedName(SyntaxNode root, int position)
+   {
+      if (GetCodeToken(root, position) is { } inside && inside.Span.Start < position)
+         return inside.Span;
+
+      if (position > 0 && GetCodeToken(root, position - 1) is { } before && before.Span.End == position && before.IsKind(SyntaxKind.IdentifierToken))
+         return before.Span;
+
+      if (GetCodeToken(root, position) is { } after && after.IsKind(SyntaxKind.IdentifierToken))
+         return after.Span;
+
+      return new TextSpan(position, 0);
    }
 
    /// <summary>

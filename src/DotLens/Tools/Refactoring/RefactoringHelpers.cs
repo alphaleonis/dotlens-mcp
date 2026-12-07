@@ -185,9 +185,8 @@ internal static class RefactoringHelpers
             if (oldDoc == null || newDoc == null)
                continue;
 
-            var oldText = await oldDoc.GetTextAsync(cancellationToken);
             var newText = await newDoc.GetTextAsync(cancellationToken);
-            var changes = newText.GetTextChanges(oldText).ToList();
+            var changes = (await newDoc.GetTextChangesAsync(oldDoc, cancellationToken)).ToList();
 
             changedFiles.Add(new ChangedFile
             {
