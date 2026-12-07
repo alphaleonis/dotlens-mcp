@@ -26,7 +26,7 @@ internal static partial class RenameRefusal
       var renamedSymbol = symbol is IMethodSymbol { MethodKind: MethodKind.Constructor or MethodKind.StaticConstructor or MethodKind.Destructor, ContainingType: { } type }
          ? type
          : symbol;
-      if (string.Equals(newName, renamedSymbol.Name, StringComparison.Ordinal))
+      if (string.Equals(newName, RenameSymbolTool.GetIdentifier(renamedSymbol), StringComparison.Ordinal))
          return null;
 
       return renamedSymbol switch
@@ -187,7 +187,7 @@ internal static partial class RenameRefusal
       {
          var uses = await CountSourceUsesAsync(type, solution, cancellationToken);
          if ((uses > 0 && await CountSourceUsesAsync(kept, renamed, cancellationToken) < uses)
-            || await LosesNamespaceAsync(type.ContainingNamespace, renamedNamespace, newName, solution, renamed, cancellationToken))
+            || await LosesNamespaceAsync(type.ContainingNamespace, kept.ContainingNamespace, renamedNamespace, newName, solution, renamed, cancellationToken))
             return message;
       }
 
@@ -302,34 +302,55 @@ internal static partial class RenameRefusal
 
    /// <summary>
    /// Returns whether source refers to <paramref name="container"/>, or to a namespace between it and
-   /// <paramref name="renamedNamespace"/>, in a project that has no namespace of the new name after the rename.
+   /// <paramref name="renamedNamespace"/>, in a project where the rename loses such a reference: the project has no
+   /// namespace of the new name, and the reference no longer finds the old one.
    /// </summary>
    /// <remarks>
    /// A namespace that only generated code declares keeps its old name, so a using directive for it would no longer
-   /// compile.
+   /// compile. A generated alias of it still refers to it.
    /// </remarks>
+   /// <param name="container">A namespace of <paramref name="solution"/>.</param>
+   /// <param name="keptContainer">The namespace of the same name in <paramref name="renamed"/>.</param>
    private static async Task<bool> LosesNamespaceAsync(
-      INamespaceSymbol container, INamespaceSymbol renamedNamespace, string newName, Solution solution, Solution renamed, CancellationToken cancellationToken)
+      INamespaceSymbol container, INamespaceSymbol keptContainer, INamespaceSymbol renamedNamespace, string newName, Solution solution, Solution renamed, CancellationToken cancellationToken)
    {
       var renamedDepth = GetNames(renamedNamespace).Count;
-      for (var current = container; GetNames(current) is var names && names.Count >= renamedDepth; current = current.ContainingNamespace)
+      for (var (current, kept) = (container, keptContainer); GetNames(current) is var names && names.Count >= renamedDepth; (current, kept) = (current.ContainingNamespace, kept.ContainingNamespace))
       {
          List<string> newNames = [.. names.Take(renamedDepth - 1), newName, .. names.Skip(renamedDepth)];
-         foreach (var projectId in (await FindSourceUsesAsync(current, solution, cancellationToken)).Select(use => use.Document.Project.Id).Distinct())
+         foreach (var (projectId, uses) in (await FindSourceUsesAsync(current, solution, cancellationToken)).CountBy(use => use.Document.Project.Id))
          {
-            if (renamed.GetProject(projectId) is not { } project || await project.GetCompilationAsync(cancellationToken) is not { } compilation)
+            if (renamed.GetProject(projectId) is not { } project
+               || await project.GetCompilationAsync(cancellationToken) is not { } compilation
+               || HasNamespace(compilation, newNames))
                continue;
 
-            var found = newNames.Aggregate(
-               (INamespaceSymbol?)compilation.GlobalNamespace,
-               (parent, name) => parent?.GetNamespaceMembers().FirstOrDefault(member => member.Name == name));
-            if (found is null)
+            if ((await FindSourceUsesAsync(kept, renamed, cancellationToken)).Count(use => use.Document.Project.Id == projectId) < uses)
                return true;
          }
       }
 
       return false;
    }
+
+   /// <summary>
+   /// Returns whether the compilation, or an assembly or module that it references, declares the namespace.
+   /// </summary>
+   /// <remarks>
+   /// The compilation's own global namespace leaves out the references under an extern alias.
+   /// </remarks>
+   private static bool HasNamespace(Compilation compilation, IReadOnlyList<string> names) =>
+      compilation.References
+         .Select(reference => compilation.GetAssemblyOrModuleSymbol(reference) switch
+         {
+            IAssemblySymbol assembly => assembly.GlobalNamespace,
+            IModuleSymbol module => module.GlobalNamespace,
+            _ => null,
+         })
+         .Prepend(compilation.GlobalNamespace)
+         .Any(globalNamespace => names.Aggregate(
+            globalNamespace,
+            (parent, name) => parent?.GetNamespaceMembers().FirstOrDefault(member => member.Name == name)) is not null);
 
    /// <summary>
    /// Returns the names of the namespaces from the outermost one to <paramref name="symbol"/>, none for the global

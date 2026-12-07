@@ -67,6 +67,10 @@ public class RenameSymbolGeneratorLinkedMemberTests
          [App("public interface II { void Do(); } public class S : II { public void Do() { } } public partial class C : II { }", "C.g.cs", "partial class C { public void Do() { } }")],
          "Do() {",
          Message("S.Do()", "C.Do()", "C.g.cs")),
+      ["another implementation, from an explicit one"] = new(
+         [App("public interface II { void Do(); } public class S : II { void II.Do() { } } public partial class C : II { }", "C.g.cs", "partial class C { public void Do() { } }")],
+         "Do() {",
+         Message("S.II.Do()", "C.Do()", "C.g.cs")),
       ["the overridden member of a fully generated class"] = new(
          [App("public class D : GB { public override void Do() { } }", "GB.g.cs", "public class GB { public virtual void Do() { } }")],
          "Do",
@@ -206,12 +210,33 @@ public class RenameSymbolGeneratorLinkedMemberTests
          symbol, "Renamed", new RenameMembers(symbol, solution), solution, () => throw new InvalidOperationException("The check renames the symbol"), CT));
    }
 
-   [Fact]
-   public async Task RenameSymbol_LinkedToAKeptMemberToItsOwnName_IsNotRefused()
+   private static readonly Dictionary<string, (Case Renamed, string Name)> OwnNames = new()
    {
-      var renamed = Kept["an implicit implementation of a method"];
+      ["an interface member"] = (Kept["an implicit implementation of a method"], "Do"),
+      ["an explicit implementation of a method"] = (Kept["another implementation, from an explicit one"], "Do"),
+      ["an explicit implementation of a property"] = (
+         new([App("public interface II<T> { T Size { get; } } public class S : II<int> { int II<int>.Size => 1; }", "G.g.cs", "class G : II<int> { public int Size => 1; }")], "Size =>"),
+         "Size"),
+      ["an explicit implementation of an event"] = (
+         new([App("public interface II { event System.Action Changed; } public class S : II { event System.Action II.Changed { add { } remove { } } }", "G.g.cs", "class G : II { public event System.Action Changed { add { } remove { } } }")], "Changed {"),
+         "Changed"),
+      ["an explicit implementation with a keyword as its name"] = (
+         new([App("public interface II { void @class(); } public class S : II { void II.@class() { } }", "G.g.cs", "class G : II { public void @class() { } }")], "@class() {"),
+         "class"),
+      ["a class with a keyword as its name"] = (new([App("public partial class @class { }", "C.g.cs", "partial class @class { }")], "@class"), "class"),
+      ["a constructor"] = (new([App("public partial class C { public C() { } }", "C.g.cs", "partial class C { }")], "C()"), "C"),
+      ["a destructor"] = (new([App("public partial class C { ~C() { } }", "C.g.cs", "partial class C { }")], "~C"), "C"),
+   };
+
+   public static TheoryData<string> OwnNameCases() => [.. OwnNames.Keys];
+
+   [Theory]
+   [MemberData(nameof(OwnNameCases))]
+   public async Task RenameSymbol_LinkedToAKeptMemberToItsOwnName_IsNotRefused(string name)
+   {
+      var (renamed, ownName) = OwnNames[name];
       var solution = Create(renamed);
 
-      await AssertRenamesAsync(solution, await PositionAsync(solution, renamed), "Do");
+      await AssertRenamesAsync(solution, await PositionAsync(solution, renamed), ownName);
    }
 }

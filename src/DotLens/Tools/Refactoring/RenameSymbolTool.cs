@@ -739,7 +739,7 @@ public class RenameSymbolTool
    /// Returns the identifier that names the symbol in source: the interface member's name for an explicit
    /// implementation, whose own name is qualified by the interface.
    /// </summary>
-   private static string GetIdentifier(ISymbol symbol) => symbol switch
+   internal static string GetIdentifier(ISymbol symbol) => symbol switch
    {
       IMethodSymbol { ExplicitInterfaceImplementations: [var implemented, ..] } => implemented.Name,
       IPropertySymbol { ExplicitInterfaceImplementations: [var implemented, ..] } => implemented.Name,

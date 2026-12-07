@@ -123,6 +123,18 @@ public class RenameSymbolGeneratorNamespaceTests
          [App("using A.B; namespace A { class User { } }", "Helper.g.cs", "namespace A.B { class Helper { } }")],
          "A { class",
          NamespaceMessage("A", "A.B.Helper", "Helper.g.cs", "A.B")),
+      ["an alias of a namespace that only generated code declares"] = new(
+         [App("using AB = A.B; namespace A { class User { } }", "Helper.g.cs", "namespace A.B { class Helper { } }")],
+         "A { class",
+         NamespaceMessage("A", "A.B.Helper", "Helper.g.cs", "A.B")),
+      ["a using directive beside a generated alias of the namespace"] = new(
+         [new("App", "using A.B; namespace A { class User { AB.Helper? Field; } }", [("Helper.g.cs", "namespace A.B { class Helper { } }"), ("Usings.g.cs", "global using AB = A.B;")])],
+         "A { class",
+         NamespaceMessage("A", "A.B.Helper", "Helper.g.cs", "A.B")),
+      ["a use through a generated alias of the renamed namespace, which the rename replaces"] = new(
+         [new("App", "namespace A { class User { Z.B.Helper? Field; } }", [("Helper.g.cs", "namespace A.B { class Helper { } }"), ("Usings.g.cs", "global using Z = A;")])],
+         "A {",
+         NamespaceMessage("A", "A.B.Helper", "Helper.g.cs", "A.B")),
       ["the second of two generated types"] = new(
          [new("App", "namespace Zo { class User { int U() => Helper.Run(); } }", [("A.g.cs", "namespace Zo { class Unused { } }"), ("Helper.g.cs", HelperGenerated)])],
          "Zo",
@@ -166,6 +178,9 @@ public class RenameSymbolGeneratorNamespaceTests
       ["a generated type that source finds through a generated global using"] = new(
          [new("App", "namespace Zo { class User { } } class Uses { int U() => Helper.Run(); }", [("Helper.g.cs", HelperGenerated), ("Usings.g.cs", "global using Zo;")])],
          "Zo"),
+      ["a generated type that source finds through a generated alias of its namespace"] = new(
+         [new("App", "namespace A { class User { AB.Helper? Field; } }", [("Helper.g.cs", "namespace A.B { class Helper { } }"), ("Usings.g.cs", "global using AB = A.B;")])],
+         "A {"),
       ["a generated type that only a documentation comment names"] = new([App("namespace Zo { /// <see cref=\"Helper\"/>\nclass User { } }", "Helper.g.cs", HelperGenerated)], "Zo"),
       ["a generated type that only a suppression names"] = new(
          [App("[assembly: System.Diagnostics.CodeAnalysis.SuppressMessage(\"A\", \"B\", Scope = \"type\", Target = \"~T:Zo.Helper\")] namespace Zo { class User { } }", "Helper.g.cs", HelperGenerated)],
@@ -235,6 +250,47 @@ public class RenameSymbolGeneratorNamespaceTests
 
       await RenameSymbolGeneratedCodeTests.AssertRefusedByBothAsync(
          solution, new LookupByPosition { FilePath = CopyPath, Line = 1, Column = 11 }, preview, PartMessage);
+   }
+
+   [Fact]
+   public async Task RenameSymbol_NamespaceUsedThroughAnExternAlias_RenamesAndTheResultCompiles()
+   {
+      var renamed = new Case(
+         [
+            new("Lib", "namespace Zo { public class InLib { } }", [("Helper.g.cs", "namespace Zo { class Helper { } }")]),
+            App("extern alias LX; class Uses { LX::Zo.InLib? Field; }", "Lib"),
+         ],
+         "Zo");
+      var solution = WithExternAlias(Create(renamed), "LX");
+
+      await AssertRenamesAsync(solution, await PositionAsync(solution, renamed), "Renamed", expectedFiles: 2);
+   }
+
+   [Theory]
+   [InlineData(true)]
+   [InlineData(false)]
+   public async Task RenameSymbol_NamespaceTheGeneratorKeepsUsedThroughAnExternAlias_IsRefused(bool preview)
+   {
+      var renamed = new Case(
+         [
+            new("Lib", "namespace A { public class InLib { } }", [("Helper.g.cs", "namespace A.B { public class Helper { } }")]),
+            App("extern alias LX; using LX::A.B; class Uses { }", "Lib"),
+         ],
+         "A");
+      var solution = WithExternAlias(Create(renamed), "LX");
+      await RenameSymbolGeneratedCodeTests.AssertNoErrorsAsync(solution);
+
+      await RenameSymbolGeneratedCodeTests.AssertRefusedByBothAsync(
+         solution, await PositionAsync(solution, renamed), preview, NamespaceMessage("A", "A.B.Helper", "Helper.g.cs", "A.B"));
+   }
+
+   /// <summary>
+   /// Returns the solution with App's reference to Lib only under the alias.
+   /// </summary>
+   private static Solution WithExternAlias(Solution solution, string alias)
+   {
+      var ids = solution.Projects.ToDictionary(project => project.Name, project => project.Id);
+      return solution.WithProjectReferences(ids["App"], [new ProjectReference(ids["Lib"], aliases: [alias])]);
    }
 
    [Theory]
@@ -347,7 +403,7 @@ public class RenameSymbolGeneratorNamespaceTests
          solution, await PositionAsync(solution, refused), preview, refused.Message ?? throw new InvalidOperationException("The case has a message"));
    }
 
-   internal static async Task AssertRenamesAsync(Solution solution, SymbolLookup target, string newName)
+   internal static async Task AssertRenamesAsync(Solution solution, SymbolLookup target, string newName, int expectedFiles = 1)
    {
       await RenameSymbolGeneratedCodeTests.AssertNoErrorsAsync(solution);
       var workspace = InMemorySolution.FakeWorkspace(solution);
@@ -367,7 +423,7 @@ public class RenameSymbolGeneratorNamespaceTests
       Assert.Null(impact.Data.BreakingChangeReason);
       Assert.True(impact.Data.IsSafe);
       Assert.True(result.Data.Applied);
-      Assert.Equal(1, result.Data.TotalFiles);
+      Assert.Equal(expectedFiles, result.Data.TotalFiles);
       await RenameSymbolGeneratedCodeTests.AssertNoErrorsAsync(applied ?? throw new InvalidOperationException("The rename applies a solution"));
    }
 
