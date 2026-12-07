@@ -329,3 +329,7 @@
 - A rename check keyed on "the symbol the lookup returns" misses lookups whose rename renames another symbol: a constructor or destructor position renames the type. Brief rename checks with "which symbol does the rename actually rename?" and test by position on constructors.
 - Limiting a check to the kinds the spec names can drop a correct refusal the broader version made (namespace renames that split a partly generated type). When narrowing after a false positive, ask the implementer for one case on each side of the new boundary.
 - Asking the implementer to close the edge it reported, before the review, cost one short turn and kept the review on new ground.
+
+## 2026-12-07 — dotlens-wtfc
+- A spec that calls a change "one line" because a sibling call site already does it can hide a presentation step: the sibling (edit merging) needed only correct text, the preview needs correct spans. Ask what each call site's consumer reads before calling the change mechanical.
+- An implementer's deviation that reuses a helper built for another purpose needs the reviewer pointed at it explicitly; both of this item's first findings were in that reuse.
