@@ -26,13 +26,13 @@ public class RenameSymbolGeneratorNamespaceTests
    /// <param name="Projects">The projects, each with the templates of its generated files.</param>
    /// <param name="Position">The text in the first project's Source.cs at which the rename starts.</param>
    /// <param name="Message">The refusal, or null when the rename is safe.</param>
-   private sealed record Case(Source[] Projects, string Position, string? Message = null);
+   internal sealed record Case(Source[] Projects, string Position, string? Message = null);
 
-   private sealed record Source(string Name, string Text, (string HintName, string Template)[] Generated, params string[] References);
+   internal sealed record Source(string Name, string Text, (string HintName, string Template)[] Generated, params string[] References);
 
-   private static Source App(string text, string hintName, string generated) => new("App", text, [(hintName, generated)]);
+   internal static Source App(string text, string hintName, string generated) => new("App", text, [(hintName, generated)]);
 
-   private static Source App(string text, params string[] references) => new("App", text, [], references);
+   internal static Source App(string text, params string[] references) => new("App", text, [], references);
 
    private static string NamespaceMessage(string renamed, string type, string file, string typeNamespace) =>
       $"{renamed} holds {type}, which is declared in generated code, in {file}, and its generator keeps it in {typeNamespace}, so the rename would separate it from the source that belongs to it or uses it. Nothing was renamed.";
@@ -181,7 +181,7 @@ public class RenameSymbolGeneratorNamespaceTests
       ["a using directive for a namespace that source also declares"] = new([App("using A.B; namespace A.B { class User { } }", "Helper.g.cs", "namespace A.B { class Helper { } }")], "A.B {"),
    };
 
-   private static TheoryData<string, bool> WithPreview(IEnumerable<string> names)
+   internal static TheoryData<string, bool> WithPreview(IEnumerable<string> names)
    {
       var data = new TheoryData<string, bool>();
       foreach (var name in names)
@@ -335,10 +335,10 @@ public class RenameSymbolGeneratorNamespaceTests
       var symbol = compilation.GlobalNamespace.GetNamespaceMembers().Single(member => member.Name == name);
 
       return await RenameRefusal.FindKeptByGeneratorAsync(
-         symbol, "Renamed", solution, () => throw new InvalidOperationException("The check renames the symbol"), CT);
+         symbol, "Renamed", new RenameMembers(symbol, solution), solution, () => throw new InvalidOperationException("The check renames the symbol"), CT);
    }
 
-   private static async Task AssertRefusedAsync(Case refused, bool preview)
+   internal static async Task AssertRefusedAsync(Case refused, bool preview)
    {
       var solution = Create(refused);
       await RenameSymbolGeneratedCodeTests.AssertNoErrorsAsync(solution);
@@ -347,7 +347,7 @@ public class RenameSymbolGeneratorNamespaceTests
          solution, await PositionAsync(solution, refused), preview, refused.Message ?? throw new InvalidOperationException("The case has a message"));
    }
 
-   private static async Task AssertRenamesAsync(Solution solution, SymbolLookup target, string newName)
+   internal static async Task AssertRenamesAsync(Solution solution, SymbolLookup target, string newName)
    {
       await RenameSymbolGeneratedCodeTests.AssertNoErrorsAsync(solution);
       var workspace = InMemorySolution.FakeWorkspace(solution);
@@ -371,14 +371,14 @@ public class RenameSymbolGeneratorNamespaceTests
       await RenameSymbolGeneratedCodeTests.AssertNoErrorsAsync(applied ?? throw new InvalidOperationException("The rename applies a solution"));
    }
 
-   private static Task<LookupByPosition> PositionAsync(Solution solution, Case renamed) =>
+   internal static Task<LookupByPosition> PositionAsync(Solution solution, Case renamed) =>
       InMemorySolution.PositionOfAsync(solution, InMemorySolution.FilePath(Folder, "Source.cs", renamed.Projects[0].Name), renamed.Position, CT);
 
    /// <summary>
    /// Returns the solution of the case. The projects that a project references come before it, whatever their order in
    /// the case.
    /// </summary>
-   private static Solution Create(Case renamed)
+   internal static Solution Create(Case renamed)
    {
       var projects = renamed.Projects.OrderBy(project => project.References.Length).ToList();
       var solution = InMemorySolution.CreateProjects(
@@ -392,9 +392,13 @@ public class RenameSymbolGeneratorNamespaceTests
       return solution;
    }
 
-   private static string CopyPath => InMemorySolution.FilePath(Folder, "Shared.cs");
+   internal static string CopyPath => InMemorySolution.FilePath(Folder, "Shared.cs");
 
-   private static Solution CreateWithCopies(string source, params (string HintName, string Source)[] generated)
+   /// <summary>
+   /// Returns a solution in which App(a) and App(b) compile one file. Only App(a) defines X, and only App(b) has the
+   /// generated files.
+   /// </summary>
+   internal static Solution CreateWithCopies(string source, params (string HintName, string Source)[] generated)
    {
       var solution = new AdhocWorkspace().CurrentSolution;
       foreach (var name in new[] { "App(a)", "App(b)" })
@@ -407,6 +411,7 @@ public class RenameSymbolGeneratorNamespaceTests
             "App",
             LanguageNames.CSharp,
             compilationOptions: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary),
+            parseOptions: new CSharpParseOptions(LanguageVersion.Preview, preprocessorSymbols: name == "App(a)" ? ["X"] : []),
             metadataReferences: TestHelpers.CoreReferences));
          solution = solution.AddDocument(DocumentId.CreateNewId(projectId), "Shared.cs", SourceText.From(source), filePath: CopyPath);
          if (name == "App(b)")

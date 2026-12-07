@@ -8,17 +8,19 @@ internal static partial class RenameRefusal
    /// </summary>
    /// <remarks>
    /// The check covers types, methods, properties, events, namespaces and the type parameters of types. It takes a
-   /// constructor or destructor as its type. Only a symbol with a declaration in a generated document, or a namespace
-   /// that holds a type with one, calls <paramref name="renameAsync"/>. Its check then compiles each project that holds
-   /// such a document, so the project's generators run on the renamed code. A generator that names its part after the
-   /// source declaration follows the rename, and the old name then declares nothing.
+   /// constructor or destructor as its type. Only a symbol with a declaration in a generated document, a member that the
+   /// rename links to a member with one, or a namespace that holds a type with one calls
+   /// <paramref name="renameAsync"/>. Its check then compiles each project that holds such a document, so the project's
+   /// generators run on the renamed code. A generator that names its part after the source declaration follows the
+   /// rename, and the old name then declares nothing.
    /// </remarks>
+   /// <param name="members">The members that the rename of <paramref name="symbol"/> reaches.</param>
    /// <param name="renameAsync">Returns <paramref name="solution"/> with the symbol renamed, as rename_symbol renames
    /// it.</param>
    /// <returns>The message of the refusal, or null when the new name is the old one or the rename leaves no generated
    /// declaration behind.</returns>
    public static async Task<string?> FindKeptByGeneratorAsync(
-      ISymbol symbol, string newName, Solution solution, Func<Task<Solution>> renameAsync, CancellationToken cancellationToken)
+      ISymbol symbol, string newName, RenameMembers members, Solution solution, Func<Task<Solution>> renameAsync, CancellationToken cancellationToken)
    {
       // The rename of a constructor or destructor renames its type.
       var renamedSymbol = symbol is IMethodSymbol { MethodKind: MethodKind.Constructor or MethodKind.StaticConstructor or MethodKind.Destructor, ContainingType: { } type }
@@ -31,41 +33,79 @@ internal static partial class RenameRefusal
       {
          INamespaceSymbol { IsGlobalNamespace: false } renamedNamespace => await FindKeptTypeAsync(renamedNamespace, newName, solution, renameAsync, cancellationToken),
          ITypeParameterSymbol { TypeParameterKind: TypeParameterKind.Type } typeParameter => await FindKeptTypeParameterAsync(typeParameter, solution, renameAsync, cancellationToken),
-         INamedTypeSymbol or IMethodSymbol or IPropertySymbol or IEventSymbol => await FindKeptPartAsync(renamedSymbol, solution, renameAsync, cancellationToken),
+         INamedTypeSymbol or IMethodSymbol or IPropertySymbol or IEventSymbol => await FindKeptDeclarationAsync(renamedSymbol, members, solution, renameAsync, cancellationToken),
          _ => null,
       };
    }
 
-   private static async Task<string?> FindKeptPartAsync(
-      ISymbol symbol, Solution solution, Func<Task<Solution>> renameAsync, CancellationToken cancellationToken)
+   /// <summary>
+   /// Returns why rename_symbol refuses to rename a type or member, when a generator keeps the old name of its generated
+   /// part, or of a generated member among <paramref name="members"/>.
+   /// </summary>
+   /// <remarks>
+   /// The symbol itself comes first, then the other members by project and name, as find-references gives them in no
+   /// stable order.
+   /// </remarks>
+   private static async Task<string?> FindKeptDeclarationAsync(
+      ISymbol symbol, RenameMembers members, Solution solution, Func<Task<Solution>> renameAsync, CancellationToken cancellationToken)
    {
-      var projectIds = GetDeclarationLocations(symbol)
-         .Select(location => location.SourceTree is { } tree ? solution.GetDocument(tree) : null)
-         .OfType<SourceGeneratedDocument>()
-         .Select(document => document.Project.Id)
-         .Distinct()
+      var linkedMembers = symbol is INamedTypeSymbol ? [] : await members.GetAsync(cancellationToken);
+      var generated = linkedMembers
+         .Prepend(symbol)
+         .Distinct(SymbolEqualityComparer.Default)
+         .SelectMany(member => GetDeclarationLocations(member)
+            .Select(location => solution.GetDocument(location.SourceTree))
+            .OfType<SourceGeneratedDocument>()
+            .Select(document => document.Project)
+            .Distinct()
+            .Select(project => (Member: member, IsSymbol: ReferenceSearch.IsSameSymbol(member, symbol), Project: project)))
+         .OrderByDescending(declared => declared.IsSymbol)
+         .ThenBy(declared => declared.Project.Name, StringComparer.Ordinal)
+         .ThenBy(declared => declared.Member.ToDisplayString(), StringComparer.Ordinal)
          .ToList();
-      if (projectIds.Count == 0 || DocumentationCommentId.CreateDeclarationId(symbol) is not { } declarationId)
+      if (generated.Count == 0)
          return null;
 
       var renamed = await renameAsync();
 
-      foreach (var projectId in projectIds)
+      foreach (var (member, isSymbol, project) in generated)
       {
-         if (renamed.GetProject(projectId) is not { } project || await project.GetCompilationAsync(cancellationToken) is not { } compilation)
+         if (await FindGeneratedFileAsync(member, project.Id, renamed, cancellationToken) is not { } file)
             continue;
 
-         foreach (var declared in DocumentationCommentId.GetSymbolsForDeclarationId(declarationId, compilation))
-         {
-            foreach (var location in GetDeclarationLocations(declared))
-            {
-               if (location.SourceTree is { } tree && renamed.GetDocument(tree) is SourceGeneratedDocument)
-                  return $"{symbol.ToDisplayString()} is partly declared in generated code, in {Path.GetFileName(tree.FilePath)}, and its generator keeps that part named {symbol.Name}, so after the rename the code would no longer compile. Nothing was renamed.";
-            }
-         }
+         return isSymbol
+            ? $"{symbol.ToDisplayString()} is partly declared in generated code, in {file}, and its generator keeps that part named {symbol.Name}, so after the rename the code would no longer compile. Nothing was renamed."
+            : $"Cannot rename {symbol.ToDisplayString()}: it must also rename {member.ToDisplayString()}, which is declared in generated code, in {file}, and its generator keeps that name. Nothing was renamed.";
       }
 
       return null;
+   }
+
+   /// <summary>
+   /// Returns the file name of the first generated document in which the project declares a type or member with the
+   /// declaration ID of <paramref name="symbol"/>, a symbol of another version of the solution.
+   /// </summary>
+   /// <remarks>
+   /// Roslyn finds no symbol for the ID of some explicit implementations, as of one of <c>I&lt;int[]&gt;</c>. So the IDs of
+   /// the members of the type decide for a member.
+   /// </remarks>
+   /// <returns>The file name, or null when no generated document declares it.</returns>
+   private static async Task<string?> FindGeneratedFileAsync(
+      ISymbol symbol, ProjectId projectId, Solution solution, CancellationToken cancellationToken)
+   {
+      var type = symbol as INamedTypeSymbol ?? symbol.ContainingType;
+      if (type is null || DocumentationCommentId.CreateDeclarationId(type) is not { } typeId)
+         return null;
+
+      var id = DocumentationCommentId.CreateDeclarationId(symbol);
+      return (await FindTypesAsync(typeId, projectId, solution, cancellationToken))
+         .SelectMany(declared => symbol is INamedTypeSymbol ? [declared] : declared.GetMembers().Where(member => DocumentationCommentId.CreateDeclarationId(member) == id))
+         .SelectMany(declared => GetDeclarationLocations(declared))
+         .Select(location => location.SourceTree)
+         .OfType<SyntaxTree>()
+         .Where(tree => solution.GetDocument(tree) is SourceGeneratedDocument)
+         .Select(tree => Path.GetFileName(tree.FilePath))
+         .FirstOrDefault();
    }
 
    private static async Task<string?> FindKeptTypeParameterAsync(
@@ -191,17 +231,25 @@ internal static partial class RenameRefusal
    }
 
    /// <summary>
-   /// Returns the type with the declaration ID that the project itself declares, or null when it declares none.
+   /// Returns the type with the declaration ID that the project itself declares, or null when it declares none. A
+   /// file-local type does not count.
    /// </summary>
    private static async Task<INamedTypeSymbol?> FindTypeAsync(
+      string declarationId, ProjectId projectId, Solution solution, CancellationToken cancellationToken) =>
+      (await FindTypesAsync(declarationId, projectId, solution, cancellationToken)).FirstOrDefault(type => !type.IsFileLocal);
+
+   /// <summary>
+   /// Returns the types with the declaration ID that the project itself declares, file-local ones included.
+   /// </summary>
+   private static async Task<IEnumerable<INamedTypeSymbol>> FindTypesAsync(
       string declarationId, ProjectId projectId, Solution solution, CancellationToken cancellationToken)
    {
       if (solution.GetProject(projectId) is not { } project || await project.GetCompilationAsync(cancellationToken) is not { } compilation)
-         return null;
+         return [];
 
       return DocumentationCommentId.GetSymbolsForDeclarationId(declarationId, compilation)
          .OfType<INamedTypeSymbol>()
-         .FirstOrDefault(type => !type.IsFileLocal && SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, compilation.Assembly));
+         .Where(type => SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, compilation.Assembly));
    }
 
    private static List<SyntaxReference> GetGeneratedDeclarations(INamedTypeSymbol type, Solution solution) =>

@@ -57,14 +57,15 @@ internal static class IntelligenceHelpers
       {
          case ChangeType.Rename:
             // A rename that rename_symbol refuses is unsafe, with rename_symbol's message as the reason.
-            if (await RenameRefusal.FindAsync(target, solution, cancellationToken) is { } refusal)
+            var members = new RenameMembers(symbol, solution);
+            if (await RenameRefusal.FindAsync(target, members, solution, cancellationToken) is { } refusal)
                return (false, refusal, suggestions);
 
             // Without a valid new name, any other name shows whether a generator keeps the old one.
             var newName = newValue is not null && SyntaxFacts.IsValidIdentifier(newValue) ? newValue : $"{symbol.Name}_{Guid.NewGuid():N}";
             try
             {
-               if (await RenameRefusal.FindKeptByGeneratorAsync(symbol, newName, solution, () => RenameSymbolTool.RenameAsync(solution, symbol, newName, cancellationToken), cancellationToken) is { } kept)
+               if (await RenameRefusal.FindKeptByGeneratorAsync(symbol, newName, members, solution, () => RenameSymbolTool.RenameAsync(solution, symbol, newName, cancellationToken), cancellationToken) is { } kept)
                   return (false, kept, suggestions);
             }
             catch (ToolException exception)

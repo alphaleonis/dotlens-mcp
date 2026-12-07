@@ -825,28 +825,41 @@ internal static class ReferenceSearch
          .FirstOrDefault(baseMember => !baseMember.Locations.Any(location => location.IsInSource));
 
    /// <summary>
-   /// Returns the first member in source of the rename scope of <paramref name="symbol"/> that overrides or implements a
-   /// member from metadata, or that a member from metadata implements for a type in source.
+   /// Returns the methods, properties and events that a rename of <paramref name="symbol"/> reaches through overriding or
+   /// interface implementation, the symbol included, those from metadata too.
    /// </summary>
    /// <remarks>
-   /// A member from metadata stays in the scope only as such a tie, see <see cref="FindLinkedThroughMetadataAsync"/>, so
-   /// a scope without one needs no search of the ties. The members are taken in the order of the scope, and each one's
-   /// members from metadata in the order of <see cref="GetBaseMembersAsync"/>.
+   /// The members are those of <see cref="FindRenameScopeAsync"/>. A file that several projects compile gives the copy of
+   /// each project.
    /// </remarks>
-   /// <returns>The tie, or null when no member of the scope has one.</returns>
-   public static async Task<MetadataTie?> FindMetadataTieAsync(ISymbol symbol, Solution solution, CancellationToken cancellationToken)
+   /// <returns>The members, or none when the symbol has no <see cref="HasHierarchyAsync"/>.</returns>
+   public static async Task<IReadOnlyList<ISymbol>> FindRenameMembersAsync(ISymbol symbol, Solution solution, CancellationToken cancellationToken)
    {
       if (!await HasHierarchyAsync(symbol, solution, cancellationToken))
-         return null;
+         return [];
 
-      var members = new List<ISymbol>();
-      foreach (var referenced in (await FindRenameScopeAsync(symbol, solution, cancellationToken)).All)
-      {
-         var member = GetNamedMember(referenced.Definition.OriginalDefinition);
-         if (member is IMethodSymbol or IPropertySymbol or IEventSymbol && !IsAmong(member, members))
-            members.Add(member);
-      }
+      return
+      [
+         .. (await FindRenameScopeAsync(symbol, solution, cancellationToken)).All
+            .Select(referenced => GetNamedMember(referenced.Definition.OriginalDefinition))
+            .Where(member => member is IMethodSymbol or IPropertySymbol or IEventSymbol)
+            .Distinct(SymbolEqualityComparer.Default),
+      ];
+   }
 
+   /// <summary>
+   /// Returns the first member in source among <paramref name="members"/>, the members of
+   /// <see cref="FindRenameMembersAsync"/>, that overrides or implements a member from metadata, or that a member from
+   /// metadata implements for a type in source.
+   /// </summary>
+   /// <remarks>
+   /// A member from metadata stays among the members only as such a tie, see <see cref="FindLinkedThroughMetadataAsync"/>,
+   /// so members without one need no search of the ties. The members are taken in their order, and each one's members
+   /// from metadata in the order of <see cref="GetBaseMembersAsync"/>.
+   /// </remarks>
+   /// <returns>The tie, or null when no member has one.</returns>
+   public static async Task<MetadataTie?> FindMetadataTieAsync(IReadOnlyList<ISymbol> members, Solution solution, CancellationToken cancellationToken)
+   {
       if (members.All(IsInSource))
          return null;
 

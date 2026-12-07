@@ -125,7 +125,8 @@ internal sealed class PartialImplementationGenerator : IIncrementalGenerator
 #pragma warning disable RS1036, RS1038, RS1041
 /// <summary>
 /// Writes each additional file X.template as the generated file X, with <c>{T:namespace}</c> replaced by the namespace of
-/// the type T in source, and <c>{T:parameter}</c> by the name of its first type parameter.
+/// the type T in source, <c>{T:parameter}</c> by the name of its first type parameter, and <c>{T:method}</c> by the name
+/// of its first method.
 /// </summary>
 [Generator]
 internal sealed class TemplateGenerator : IIncrementalGenerator
@@ -144,7 +145,8 @@ internal sealed class TemplateGenerator : IIncrementalGenerator
             {
                source = source
                   .Replace($"{{{type.Name}:namespace}}", type.ContainingNamespace.ToDisplayString(), StringComparison.Ordinal)
-                  .Replace($"{{{type.Name}:parameter}}", type.TypeParameters.FirstOrDefault()?.Name, StringComparison.Ordinal);
+                  .Replace($"{{{type.Name}:parameter}}", type.TypeParameters.FirstOrDefault()?.Name, StringComparison.Ordinal)
+                  .Replace($"{{{type.Name}:method}}", type.GetMembers().FirstOrDefault(member => member is IMethodSymbol { MethodKind: MethodKind.Ordinary })?.Name, StringComparison.Ordinal);
             }
 
             output.AddSource(template.Path[..^Extension.Length], source);

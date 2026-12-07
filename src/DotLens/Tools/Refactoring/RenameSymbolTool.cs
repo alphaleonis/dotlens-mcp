@@ -50,7 +50,8 @@ public class RenameSymbolTool
       var lookupResult = await _symbolLookup.SelectSingleSourceSymbolAsync(results, cancellationToken);
       var symbol = lookupResult.Symbol;
 
-      if (await RenameRefusal.FindAsync(lookupResult, solution, cancellationToken) is { } refusal)
+      var members = new RenameMembers(symbol, solution);
+      if (await RenameRefusal.FindAsync(lookupResult, members, solution, cancellationToken) is { } refusal)
          throw new ToolException(ErrorCodes.NotSupported, refusal);
 
       // Validate new name
@@ -69,7 +70,7 @@ public class RenameSymbolTool
       }
 
       var newSolution = await RenameAsync(solution, symbol, newName, cancellationToken);
-      if (await RenameRefusal.FindKeptByGeneratorAsync(symbol, newName, solution, () => Task.FromResult(newSolution), cancellationToken) is { } kept)
+      if (await RenameRefusal.FindKeptByGeneratorAsync(symbol, newName, members, solution, () => Task.FromResult(newSolution), cancellationToken) is { } kept)
          throw new ToolException(ErrorCodes.NotSupported, kept);
 
       // Collect changes

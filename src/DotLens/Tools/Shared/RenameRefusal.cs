@@ -18,8 +18,10 @@ internal static partial class RenameRefusal
    /// <see cref="SymbolLookupService.SelectSingleSourceSymbolAsync{TSymbol}"/>. rename_symbol calls
    /// <see cref="FindWithoutDeclaration"/> before that selection.
    /// </remarks>
+   /// <param name="members">The members that the rename of the symbol reaches.</param>
    /// <returns>The message of the refusal, or null when the symbol does not stop the rename.</returns>
-   public static async Task<string?> FindAsync(SymbolLookupResult<ISymbol> target, Solution solution, CancellationToken cancellationToken)
+   public static async Task<string?> FindAsync(
+      SymbolLookupResult<ISymbol> target, RenameMembers members, Solution solution, CancellationToken cancellationToken)
    {
       if (FindWithoutDeclaration(target.Symbol) is { } withoutDeclaration)
          return withoutDeclaration;
@@ -53,7 +55,7 @@ internal static partial class RenameRefusal
          return GetMetadataBaseMessage(symbol, metadataMember);
       }
 
-      if (await ReferenceSearch.FindMetadataTieAsync(symbol, solution, cancellationToken) is { } tie)
+      if (await ReferenceSearch.FindMetadataTieAsync(await members.GetAsync(cancellationToken), solution, cancellationToken) is { } tie)
          return GetMetadataTieMessage(symbol, tie);
 
       return null;
