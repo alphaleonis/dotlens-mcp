@@ -543,16 +543,7 @@ public class SymbolLookupService
          return [];
       }
 
-      // Position-based lookup always returns source symbols
-      var result = new SourceSymbolResult<TSymbol>
-      {
-         Symbol = typedSymbol,
-         Compilation = semanticModel.Compilation,
-         Document = document,
-         Syntax = await GetDeclaringSyntaxAsync(typedSymbol, cancellationToken)
-      };
-
-      return [result];
+      return [await CreateResultAsync(typedSymbol, semanticModel.Compilation, document.Project.Solution, cancellationToken)];
    }
 
    /// <summary>
@@ -1022,6 +1013,13 @@ public class SymbolLookupService
       return segments.ToArray();
    }
 
+   /// <summary>
+   /// Returns the result of a lookup by name or by position that finds <paramref name="symbol"/>.
+   /// </summary>
+   /// <returns>
+   /// A <see cref="SourceSymbolResult{TSymbol}"/> with the document of <paramref name="solution"/> that holds the symbol's
+   /// first declaration, or a <see cref="MetadataSymbolResult{TSymbol}"/> when no document of the solution declares it.
+   /// </returns>
    private static async Task<SymbolLookupResult<TSymbol>> CreateResultAsync<TSymbol>(
       TSymbol symbol,
       Compilation compilation,

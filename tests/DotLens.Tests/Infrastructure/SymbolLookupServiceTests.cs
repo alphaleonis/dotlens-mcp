@@ -386,9 +386,79 @@ public class SymbolLookupServiceTests : TestFixtureTestBase
       Assert.Equal(ErrorCodes.AmbiguousSymbol, ex.Code);
    }
 
-   // Note: SYMBOL_IN_METADATA path in FindSingleSourceSymbolAsync is currently unreachable
-   // because FindByNameAsync only searches source types. When metadata symbol lookup is
-   // implemented (tracked in nibs: dotlens-1h7n, dotlens-8c94), tests should be added here.
+   [Fact]
+   public async Task FindSingleSourceSymbolAsync_ByPositionOverAMemberFromMetadata_ThrowsSymbolInMetadata()
+   {
+      var (service, solution) = CreateTwoFileService();
+      var position = await InMemorySolution.PositionOfAsync(solution, UsePath, "WriteLine", CT);
+
+      var ex = await Assert.ThrowsAsync<ToolException>(() => service.FindSingleSourceSymbolAsync<IMethodSymbol>(position, CT));
+
+      Assert.Equal(ErrorCodes.SymbolInMetadata, ex.Code);
+      Assert.Equal(SymbolLookupService.InMetadataMessage, ex.Message);
+      Assert.Equal("Symbol is from assembly 'System.Console'", ex.Hint);
+   }
+
+   [Fact]
+   public async Task FindSingleAsync_ByPositionOverAMemberFromMetadata_ReturnsAMetadataResult()
+   {
+      var (service, solution) = CreateTwoFileService();
+
+      var result = await service.FindSingleAsync<IMethodSymbol>(
+         await InMemorySolution.PositionOfAsync(solution, UsePath, "WriteLine", CT), cancellationToken: CT);
+
+      var metadataResult = Assert.IsType<MetadataSymbolResult<IMethodSymbol>>(result);
+      Assert.Equal("System.Console.WriteLine(string?)", metadataResult.Symbol.ToDisplayString());
+      Assert.Equal("System.Console", metadataResult.AssemblyName);
+   }
+
+   [Fact]
+   public async Task FindSingleAsync_ByPositionOverACallOfAMethodDeclaredInAnotherFile_ReturnsTheDeclaringFile()
+   {
+      var (service, solution) = CreateTwoFileService();
+
+      var result = await service.FindSingleAsync<IMethodSymbol>(
+         await InMemorySolution.PositionOfAsync(solution, UsePath, "Take(value)", CT), cancellationToken: CT);
+
+      var sourceResult = Assert.IsType<SourceSymbolResult<IMethodSymbol>>(result);
+      Assert.Equal("Lib.Take(string?)", sourceResult.Symbol.ToDisplayString());
+      Assert.Equal(LibPath, sourceResult.Document.FilePath);
+      Assert.Equal("public static void Take(string? s)\n    {\n    }", sourceResult.Syntax?.ToString().ReplaceLineEndings("\n"));
+   }
+
+   private const string LookupFolder = "SymbolLookupTwoFiles";
+
+   private static string LibPath => InMemorySolution.FilePath(LookupFolder, "Lib.cs");
+
+   private static string UsePath => InMemorySolution.FilePath(LookupFolder, "Use.cs");
+
+   /// <summary>
+   /// Use.cs calls Lib.Take, which Lib.cs declares, and Console.WriteLine, a member from metadata.
+   /// </summary>
+   private static (SymbolLookupService Service, Solution Solution) CreateTwoFileService()
+   {
+      var solution = InMemorySolution.Create(
+         LookupFolder,
+         ("Lib.cs", """
+            public static class Lib
+            {
+                public static void Take(string? s)
+                {
+                }
+            }
+            """),
+         ("Use.cs", """
+            public static class Use
+            {
+                public static void Run(string value)
+                {
+                    Lib.Take(value);
+                    System.Console.WriteLine(value);
+                }
+            }
+            """));
+      return (new SymbolLookupService(InMemorySolution.FakeWorkspace(solution)), solution);
+   }
 
    // ===========================================
    // Nested type lookup tests (progressive resolution)

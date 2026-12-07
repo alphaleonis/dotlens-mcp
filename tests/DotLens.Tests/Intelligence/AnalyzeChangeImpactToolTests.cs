@@ -361,6 +361,32 @@ public class AnalyzeChangeImpactToolTests : TestFixtureTestBase
          "Symbol is defined in metadata, not source code");
    }
 
+   /// <summary>
+   /// string.ToString overrides object.ToString, a member from metadata, which rename_symbol refuses with another message.
+   /// </summary>
+   [Theory]
+   [InlineData("WriteLine")]
+   [InlineData("ToString")]
+   public async Task AnalyzeChangeImpact_RenameOfAMemberFromMetadataByPosition_IsNotSafeForTheSameReason(string memberName)
+   {
+      var solution = InMemorySolution.Create("AnalyzeChangeImpactByPosition", ("App.cs", """
+         public static class Uses
+         {
+             public static void Run(string value)
+             {
+                 System.Console.WriteLine(value);
+                 _ = value.ToString();
+             }
+         }
+         """));
+
+      await AssertRefusedByBothAsync(
+         InMemorySolution.FakeWorkspace(solution),
+         await InMemorySolution.PositionOfAsync(solution, InMemorySolution.FilePath("AnalyzeChangeImpactByPosition", "App.cs"), memberName, CT),
+         ErrorCodes.SymbolInMetadata,
+         "Symbol is defined in metadata, not source code");
+   }
+
    private async Task AssertRefusedByBothAsync(IWorkspace workspace, SymbolLookup target, string expectedCode, string expectedReason)
    {
       var result = await new AnalyzeChangeImpactTool(workspace, new SymbolLookupService(workspace))
