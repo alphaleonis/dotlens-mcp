@@ -83,6 +83,15 @@ public sealed class WorkspaceManager : IWorkspace, IDisposable
    public IReadOnlyList<LoadWarning> LoadWarnings => _loadWarnings;
 
    /// <summary>
+   /// The time that the MSBuild evaluations of one write share.
+   /// </summary>
+   /// <remarks>
+   /// The server ends a forwarded request after TimeoutSeconds (ForwardingMcpServerToolExtensions). Evaluations get half
+   /// of it, so the rest of the write has time left.
+   /// </remarks>
+   private TimeSpan EvaluationBudget => TimeSpan.FromSeconds(_options.TimeoutSeconds / 2.0);
+
+   /// <summary>
    /// Gets the MSBuildWorkspace's current solution, which every write leaves the same as <see cref="Solution"/>.
    /// </summary>
    internal Solution? WorkspaceSolution => _workspace?.CurrentSolution;
@@ -486,10 +495,8 @@ public sealed class WorkspaceManager : IWorkspace, IDisposable
       // applies every change except the removals, and DocumentChangePlan writes the rest.
       // https://github.com/dotnet/roslyn/blob/1324e1d34a0490454837a22370e75bbaeecffb87/src/Workspaces/MSBuild/Core/MSBuild/MSBuildWorkspace.cs#L476-L547
       var currentSolution = _workspace.CurrentSolution;
-      // The server ends a forwarded request after TimeoutSeconds (ForwardingMcpServerToolExtensions). Evaluations get
-      // half of it, so the rest of the write has time left; every evaluation runs before anything is written.
-      var evaluationBudget = TimeSpan.FromSeconds(_options.TimeoutSeconds / 2.0);
-      var plan = DocumentChangePlan.Create(currentSolution, newSolution, FormatPath, evaluationBudget, cancellationToken);
+      // Every evaluation runs before anything is written.
+      var plan = DocumentChangePlan.Create(currentSolution, newSolution, FormatPath, EvaluationBudget, cancellationToken);
       var stagedSolution = plan.RemovedDocumentIds.Count > 0
          ? currentSolution.RemoveDocuments([.. plan.RemovedDocumentIds])
          : currentSolution;
@@ -554,6 +561,10 @@ public sealed class WorkspaceManager : IWorkspace, IDisposable
          // TryApplyChanges updates workspace.CurrentSolution, so use that
          _solution = _workspace.CurrentSolution;
          ResetDocumentCache();
+
+         var withEveryCopy = AddToCompilingProjects(_solution, plan.ProjectsCompilingAddedDocuments);
+         if (withEveryCopy != _solution)
+            UpdateSolution(withEveryCopy);
       }
       else
       {
@@ -575,6 +586,34 @@ public sealed class WorkspaceManager : IWorkspace, IDisposable
       }
 
       return success;
+   }
+
+   /// <summary>
+   /// Returns the solution with a copy of each added document in every project that compiles its file.
+   /// </summary>
+   private static Solution AddToCompilingProjects(
+      Solution solution, IReadOnlyDictionary<DocumentId, List<ProjectId>> projectsCompilingAddedDocuments)
+   {
+      foreach (var (documentId, projectIds) in projectsCompilingAddedDocuments)
+      {
+         if (solution.GetDocument(documentId) is not { FilePath: { } filePath } document)
+            continue;
+
+         var holders = solution.GetDocumentIdsWithFilePath(filePath)
+            .Where(id => PathUtils.PathComparer.Equals(solution.GetDocument(id)?.FilePath, filePath))
+            .Select(id => id.ProjectId)
+            .ToHashSet();
+         var missing = projectIds.Where(id => !holders.Contains(id)).ToList();
+         if (missing.Count == 0)
+            continue;
+
+         // ApplyChanges is synchronous, and the text is read from a file that was just written.
+         var text = document.GetTextAsync(CancellationToken.None).GetAwaiter().GetResult();
+         foreach (var projectId in missing)
+            solution = solution.AddDocument(DocumentId.CreateNewId(projectId), document.Name, text, document.Folders, filePath);
+      }
+
+      return solution;
    }
 
    /// <summary>
@@ -686,11 +725,8 @@ public sealed class WorkspaceManager : IWorkspace, IDisposable
          ? []
          : relativePath.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
 
-      // Build new solution first (pure, non-destructive — validates before touching disk)
       var fileName = Path.GetFileName(resolvedPath);
-      var documentId = DocumentId.CreateNewId(project.Id);
       var sourceText = SourceText.From(content, Encoding.UTF8);
-      var newSolution = solution.AddDocument(documentId, fileName, sourceText, folders, resolvedPath);
 
       // Write file to disk (creates parent directories as needed)
       // Path already validated by ResolvePathSafely above — skip redundant validation in WriteFileSafelyAsync
@@ -699,10 +735,13 @@ public sealed class WorkspaceManager : IWorkspace, IDisposable
          Directory.CreateDirectory(parentDir);
       await File.WriteAllTextAsync(resolvedPath, content, cancellationToken);
 
-      // Commit the in-memory update
-      UpdateSolution(newSolution);
+      // Past this point nothing may throw before the update, so that the loaded solution holds the file on disk.
+      var projectIds = FindProjectsCompiling(resolvedPath, project, cancellationToken);
+      var documentIds = projectIds.Select(id => DocumentId.CreateNewId(id)).ToList();
+      UpdateSolution(documentIds.Aggregate(
+         solution, (current, id) => current.AddDocument(id, fileName, sourceText, folders, resolvedPath)));
 
-      var document = _solution!.GetDocument(documentId);
+      var document = _solution!.GetDocument(documentIds[0]);
       if (document is null)
       {
          throw new ToolException(
@@ -711,6 +750,37 @@ public sealed class WorkspaceManager : IWorkspace, IDisposable
       }
 
       return document;
+   }
+
+   /// <summary>
+   /// Returns the projects with the project file of <paramref name="project"/> that compile the file.
+   /// </summary>
+   /// <returns>
+   /// The projects whose evaluation includes the file, <paramref name="project"/> first when it is one of them. Only
+   /// <paramref name="project"/> is returned when it alone has the project file, when no evaluation includes the file,
+   /// and when an evaluation fails or is canceled.
+   /// </returns>
+   private List<ProjectId> FindProjectsCompiling(string filePath, Project project, CancellationToken cancellationToken)
+   {
+      var siblings = project.Solution.Projects.Where(p => PathUtils.PathComparer.Equals(p.FilePath, project.FilePath)).ToList();
+      if (siblings.Count == 1)
+         return [project.Id];
+
+      try
+      {
+         var evaluatedItems = new EvaluatedCompileItems(EvaluationBudget, cancellationToken);
+         var compiling = siblings
+            .Where(sibling => evaluatedItems.Get(sibling, reuse: false).Any(item => PathUtils.PathComparer.Equals(item.FullPath, filePath)))
+            .Select(sibling => sibling.Id)
+            .OrderByDescending(id => id == project.Id)
+            .ToList();
+         return compiling.Count > 0 ? compiling : [project.Id];
+      }
+      catch (Exception ex)
+      {
+         _logger.LogWarning(ex, "Added {FilePath} to project {Project} only, because its project file could not be evaluated", filePath, project.Name);
+         return [project.Id];
+      }
    }
 
    private static Project? FindContainingProject(string absoluteFilePath, Solution solution)

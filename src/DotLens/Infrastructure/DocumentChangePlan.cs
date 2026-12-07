@@ -32,11 +32,13 @@ internal sealed class DocumentChangePlan
 
    private DocumentChangePlan(
       List<DocumentId> removedDocumentIds,
+      Dictionary<DocumentId, List<ProjectId>> projectsCompilingAddedDocuments,
       Dictionary<string, ProjectFileEdit> projectFileEdits,
       List<string> filesToDelete,
       Func<string?, string> formatPath)
    {
       RemovedDocumentIds = removedDocumentIds;
+      ProjectsCompilingAddedDocuments = projectsCompilingAddedDocuments;
       _projectFileEdits = projectFileEdits;
       _filesToDelete = filesToDelete;
       _formatPath = formatPath;
@@ -46,6 +48,12 @@ internal sealed class DocumentChangePlan
    /// The documents that the change removes. The workspace must not apply their removal.
    /// </summary>
    public IReadOnlyList<DocumentId> RemovedDocumentIds { get; }
+
+   /// <summary>
+   /// The projects that compile each file that the change adds, by the id of one document of the file. They have the
+   /// same project file, and the change itself adds the file to one or more of them.
+   /// </summary>
+   public IReadOnlyDictionary<DocumentId, List<ProjectId>> ProjectsCompilingAddedDocuments { get; }
 
    /// <summary>
    /// The project files that <see cref="Apply"/> edits and the files that it deletes.
@@ -69,6 +77,7 @@ internal sealed class DocumentChangePlan
    {
       var evaluatedItems = new EvaluatedCompileItems(evaluationBudget, cancellationToken);
       var removedDocumentIds = new List<DocumentId>();
+      var projectsCompilingAddedDocuments = new Dictionary<DocumentId, List<ProjectId>>();
       var projectFileEdits = new Dictionary<string, ProjectFileEdit>(PathUtils.PathComparer);
       var filesToDelete = new List<string>();
 
@@ -168,10 +177,10 @@ internal sealed class DocumentChangePlan
             ErrorCodes.ApplyChangesFailed, $"Cannot add documents to project {projectName}: {reason}.", AdditionHint);
 
          var edit = EditOf(additions.Key, Refuse);
-         PlanAdditions(newSolution, additions.Key, [.. additions], edit, evaluatedItems, formatPath, Refuse);
+         PlanAdditions(newSolution, additions.Key, [.. additions], edit, evaluatedItems, projectsCompilingAddedDocuments, formatPath, Refuse);
       }
 
-      return new DocumentChangePlan(removedDocumentIds, projectFileEdits, filesToDelete, formatPath);
+      return new DocumentChangePlan(removedDocumentIds, projectsCompilingAddedDocuments, projectFileEdits, filesToDelete, formatPath);
    }
 
    /// <summary>
@@ -207,7 +216,8 @@ internal sealed class DocumentChangePlan
    }
 
    /// <summary>
-   /// Decides which Compile items that the workspace adds for the documents are duplicates to take out again.
+   /// Decides which Compile items that the workspace adds for the documents are duplicates to take out again, and which
+   /// projects then compile each document's file.
    /// </summary>
    /// <remarks>
    /// MSBuild includes only files that exist, so each added file that is missing gets a placeholder while the projects
@@ -220,10 +230,11 @@ internal sealed class DocumentChangePlan
       List<ProjectChanges> additions,
       ProjectFileEdit edit,
       EvaluatedCompileItems evaluatedItems,
+      Dictionary<DocumentId, List<ProjectId>> projectsCompilingAddedDocuments,
       Func<string?, string> formatPath,
       Func<string, ToolException> refuse)
    {
-      var addersByFilePath = new Dictionary<string, List<ProjectId>>(PathUtils.PathComparer);
+      var addedByFilePath = new Dictionary<string, List<DocumentId>>(PathUtils.PathComparer);
       foreach (var changes in additions)
       {
          foreach (var documentId in changes.GetAddedDocuments())
@@ -233,19 +244,19 @@ internal sealed class DocumentChangePlan
             if (edit.Original.Find(filePath) != CompileItemListing.NotListed)
                throw refuse($"the project file already lists {formatPath(filePath)}");
 
-            if (!addersByFilePath.TryGetValue(filePath, out var adders))
-               addersByFilePath[filePath] = adders = [];
-            adders.Add(changes.ProjectId);
+            if (!addedByFilePath.TryGetValue(filePath, out var added))
+               addedByFilePath[filePath] = added = [];
+            added.Add(documentId);
          }
       }
 
-      if (addersByFilePath.Count == 0)
+      if (addedByFilePath.Count == 0)
          return;
 
       var siblings = newSolution.Projects.Where(p => PathUtils.PathComparer.Equals(p.FilePath, projectPath)).ToList();
       var includedBefore = new Dictionary<ProjectId, HashSet<string>>();
       var projectDirectory = Path.GetDirectoryName(projectPath) ?? throw refuse("the project file has no directory");
-      using (var placeholders = EvaluationPlaceholders.Create(projectDirectory, addersByFilePath.Keys, refuse, formatPath))
+      using (var placeholders = EvaluationPlaceholders.Create(projectDirectory, addedByFilePath.Keys, refuse, formatPath))
       {
          foreach (var sibling in siblings)
          {
@@ -257,11 +268,12 @@ internal sealed class DocumentChangePlan
          placeholders.Delete();
       }
 
-      foreach (var (filePath, adders) in addersByFilePath)
+      foreach (var (filePath, added) in addedByFilePath)
       {
-         if (adders.All(id => includedBefore[id].Contains(filePath)))
+         if (added.All(id => includedBefore[id.ProjectId].Contains(filePath)))
          {
             edit.DuplicateFiles.Add(filePath);
+            projectsCompilingAddedDocuments[added[0]] = [.. siblings.Select(s => s.Id).Where(id => includedBefore[id].Contains(filePath))];
             continue;
          }
 
@@ -273,6 +285,7 @@ internal sealed class DocumentChangePlan
          }
 
          edit.ListedOnceFiles.Add(filePath);
+         projectsCompilingAddedDocuments[added[0]] = [.. siblings.Select(s => s.Id)];
       }
    }
 

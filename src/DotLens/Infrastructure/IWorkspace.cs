@@ -47,8 +47,9 @@ public interface IWorkspace : IReadOnlyWorkspace, IDisposable
    /// agree.
    /// </param>
    /// <remarks>
-   /// It writes added and removed documents as <see cref="DocumentChangePlan"/> describes. When a write fails partway,
-   /// it writes back the files it wrote and keeps the solution it had before.
+   /// It writes added and removed documents as <see cref="DocumentChangePlan"/> describes. In a project that
+   /// targets several frameworks, the solution then holds an added file in each framework's project that compiles it.
+   /// When a write fails partway, it writes back the files it wrote and keeps the solution it had before.
    /// </remarks>
    /// <returns>
    /// True if changes were applied successfully, or false when the workspace refused them. Nothing was written then.
@@ -74,6 +75,7 @@ public interface IWorkspace : IReadOnlyWorkspace, IDisposable
    /// Adds a new document to the workspace. Writes the file to disk, adds it to the
    /// in-memory Roslyn solution (without modifying the .csproj), and returns the new document.
    /// SDK-style projects auto-include *.cs files, so no project file modification is needed.
+   /// In a project that targets several frameworks, it adds the file to each framework's project that compiles it.
    /// </summary>
    /// <param name="filePath">Absolute or relative path for the new file.</param>
    /// <param name="content">The file content to write.</param>

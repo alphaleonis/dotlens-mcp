@@ -609,7 +609,7 @@ public sealed class ApplyChangesDocumentFilesTests : IAsyncLifetime
       Assert.True(await ApplyAdditionToProjectsAsync(projectNames, "Added.cs", addedPath, ClassText("Mt", "Added")));
 
       Assert.Equal(ClassText("Mt", "Added"), await File.ReadAllTextAsync(addedPath, CT));
-      Assert.Equal(projectNames, ProjectNamesCompiling(addedPath));
+      Assert.Equal(["Mt(net10.0)", "Mt(net11.0)"], ProjectNamesCompiling(addedPath));
       Assert.Equal(projectBytes, await ReadProjectBytesAsync());
       Assert.Equal((0, ""), await RunCheckForDuplicateItemsAsync(MtProjectPath, "net10.0"));
       Assert.Equal((0, ""), await RunCheckForDuplicateItemsAsync(MtProjectPath, "net11.0"));
@@ -692,7 +692,7 @@ public sealed class ApplyChangesDocumentFilesTests : IAsyncLifetime
       Assert.False(File.Exists(polyfillPath));
       Assert.Empty(ProjectNamesCompiling(polyfillPath));
       Assert.Equal(ClassText("Mt", "Added"), await File.ReadAllTextAsync(addedPath, CT));
-      Assert.Equal(["Mt(net10.0)"], ProjectNamesCompiling(addedPath));
+      Assert.Equal(["Mt(net10.0)", "Mt(net11.0)"], ProjectNamesCompiling(addedPath));
       Assert.Equal([one.Id], Workspace.EnsureSolutionLoaded().GetProject(mt11.Id)?.ProjectReferences.Select(r => r.ProjectId));
       Assert.Equal((0, ""), await RunCheckForDuplicateItemsAsync(MtProjectPath, "net10.0"));
       Assert.Equal((0, ""), await RunCheckForDuplicateItemsAsync(MtProjectPath, "net11.0"));
