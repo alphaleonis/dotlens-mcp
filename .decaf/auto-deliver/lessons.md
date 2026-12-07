@@ -338,3 +338,9 @@
 - A refusal rule stated as "X still exists after the change" refuses too much; comparing what source reaches before and after the change kept working renames allowed and needed few exceptions. The one rule that only tested existence was the one the review faulted.
 - Copy a guard's comparison only after checking the symbol's `Name`: an explicit implementation's carries its interface. An existing guard can become reachable with such a symbol when a new check widens its gate.
 - An APPROVED review can still carry regressions (a working rename now refused); the project's scope rule, not the verdict, decides what is fixed in the branch.
+
+## 2026-12-07 — group dotlens-25bs + m7q5 + k3zv
+- A test failure that comes and goes is a finding: asking for the cause instead of a retry turned a flake into a product bug (any MSBuild warning broke every evaluation of that project).
+- A helper process's stdout and stderr must be read apart when one of them is parsed; merge them only for error messages.
+- Deciding "was this file edited?" by comparing texts after another tool saved it is fragile; the plan already knows which edits it needs. The first fix of that comparison made it looser, and the review broke it at once.
+- For a change that deletes or overwrites files, ask the reviewer to say per finding whether it loses a user's file; it sorted the findings better than severity did.
