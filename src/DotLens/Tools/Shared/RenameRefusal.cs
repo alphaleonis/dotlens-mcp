@@ -8,7 +8,7 @@ namespace DotLens.Tools.Shared;
 /// Provides the refusals of rename_symbol that follow from the symbol, its lookup, the members its rename reaches and the
 /// code its rename gives, which analyze_change_impact reports as unsafe renames.
 /// </summary>
-internal static class RenameRefusal
+internal static partial class RenameRefusal
 {
    /// <summary>
    /// Returns why rename_symbol refuses to rename the symbol of <paramref name="target"/> before it renames anything.
@@ -121,61 +121,6 @@ internal static class RenameRefusal
       }
 
       return first;
-   }
-
-   /// <summary>
-   /// Returns why rename_symbol refuses the rename of <paramref name="symbol"/> to <paramref name="newName"/>, when a
-   /// generator still declares part of it under its old name after the rename.
-   /// </summary>
-   /// <remarks>
-   /// The check covers types, methods, properties and events, and takes a constructor or destructor as its type. Only a
-   /// symbol with a declaration in a generated document calls <paramref name="renameAsync"/>. Its check then
-   /// compiles each project that holds such a document, so the project's generators run on the renamed code. A generator
-   /// that names its part after the source declaration follows the rename, and the old name then declares nothing.
-   /// </remarks>
-   /// <param name="renameAsync">Returns <paramref name="solution"/> with the symbol renamed, as rename_symbol renames
-   /// it.</param>
-   /// <returns>The message of the refusal, or null when the symbol has no declaration in a generated document, the new
-   /// name is the old one, or no generated document declares the old name after the rename.</returns>
-   public static async Task<string?> FindKeptByGeneratorAsync(
-      ISymbol symbol, string newName, Solution solution, Func<Task<Solution>> renameAsync, CancellationToken cancellationToken)
-   {
-      // The rename of a constructor or destructor renames its type.
-      var renamedSymbol = symbol is IMethodSymbol { MethodKind: MethodKind.Constructor or MethodKind.StaticConstructor or MethodKind.Destructor, ContainingType: { } type }
-         ? type
-         : symbol;
-      if (renamedSymbol is not (INamedTypeSymbol or IMethodSymbol or IPropertySymbol or IEventSymbol))
-         return null;
-
-      var projectIds = GetDeclarationLocations(renamedSymbol)
-         .Select(location => location.SourceTree is { } tree ? solution.GetDocument(tree) : null)
-         .OfType<SourceGeneratedDocument>()
-         .Select(document => document.Project.Id)
-         .Distinct()
-         .ToList();
-      if (projectIds.Count == 0
-         || string.Equals(newName, renamedSymbol.Name, StringComparison.Ordinal)
-         || DocumentationCommentId.CreateDeclarationId(renamedSymbol) is not { } declarationId)
-         return null;
-
-      var renamed = await renameAsync();
-
-      foreach (var projectId in projectIds)
-      {
-         if (renamed.GetProject(projectId) is not { } project || await project.GetCompilationAsync(cancellationToken) is not { } compilation)
-            continue;
-
-         foreach (var declared in DocumentationCommentId.GetSymbolsForDeclarationId(declarationId, compilation))
-         {
-            foreach (var location in GetDeclarationLocations(declared))
-            {
-               if (location.SourceTree is { } tree && renamed.GetDocument(tree) is SourceGeneratedDocument)
-                  return $"{renamedSymbol.ToDisplayString()} is partly declared in generated code, in {Path.GetFileName(tree.FilePath)}, and its generator keeps that part named {renamedSymbol.Name}, so after the rename the code would no longer compile. Nothing was renamed.";
-            }
-         }
-      }
-
-      return null;
    }
 
    /// <summary>

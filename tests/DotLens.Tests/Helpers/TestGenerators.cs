@@ -2,6 +2,7 @@ using System.Reflection;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.CodeAnalysis.Text;
 
 namespace DotLens.Tests.Helpers;
 
@@ -18,6 +19,18 @@ public static class TestGenerators
    /// </summary>
    public static Solution AddTo(Solution solution, ProjectId projectId) =>
       solution.AddAnalyzerReference(projectId, new AnalyzerFileReference(typeof(TestGenerators).Assembly.Location, new LoadedAssemblyLoader()));
+
+   /// <summary>
+   /// Returns the solution with every generator of the test assembly in <paramref name="projectId"/>, and the files for
+   /// <see cref="TemplateGenerator"/> to write there.
+   /// </summary>
+   public static Solution AddTo(Solution solution, ProjectId projectId, params (string HintName, string Template)[] files)
+   {
+      foreach (var (hintName, template) in files)
+         solution = solution.AddAdditionalDocument(DocumentId.CreateNewId(projectId), hintName, SourceText.From(template), filePath: hintName + TemplateGenerator.Extension);
+
+      return AddTo(solution, projectId);
+   }
 
    private sealed class LoadedAssemblyLoader : IAnalyzerAssemblyLoader
    {
@@ -107,4 +120,33 @@ internal sealed class PartialImplementationGenerator : IIncrementalGenerator
          (output, method) => output.AddSource(
             $"{method.Type}.{method.Name}.g.cs",
             $"partial class {method.Type} {{ {method.Modifiers} int {method.Name}() => 42; }}"));
+}
+
+#pragma warning disable RS1036, RS1038, RS1041
+/// <summary>
+/// Writes each additional file X.template as the generated file X, with <c>{T:namespace}</c> replaced by the namespace of
+/// the type T in source, and <c>{T:parameter}</c> by the name of its first type parameter.
+/// </summary>
+[Generator]
+internal sealed class TemplateGenerator : IIncrementalGenerator
+#pragma warning restore RS1036, RS1038, RS1041
+{
+   public const string Extension = ".template";
+
+   public void Initialize(IncrementalGeneratorInitializationContext context) =>
+      context.RegisterSourceOutput(
+         context.AdditionalTextsProvider.Where(text => text.Path.EndsWith(Extension, StringComparison.Ordinal)).Combine(context.CompilationProvider),
+         (output, input) =>
+         {
+            var (template, compilation) = input;
+            var source = template.GetText(output.CancellationToken)?.ToString() ?? throw new InvalidOperationException("The template has text");
+            foreach (var type in compilation.GetSymbolsWithName(_ => true, SymbolFilter.Type, output.CancellationToken).OfType<INamedTypeSymbol>())
+            {
+               source = source
+                  .Replace($"{{{type.Name}:namespace}}", type.ContainingNamespace.ToDisplayString(), StringComparison.Ordinal)
+                  .Replace($"{{{type.Name}:parameter}}", type.TypeParameters.FirstOrDefault()?.Name, StringComparison.Ordinal);
+            }
+
+            output.AddSource(template.Path[..^Extension.Length], source);
+         });
 }

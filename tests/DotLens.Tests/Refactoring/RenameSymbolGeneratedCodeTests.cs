@@ -408,7 +408,7 @@ public class RenameSymbolGeneratedCodeTests
       return TestGenerators.AddTo(solution, solution.ProjectIds.Single());
    }
 
-   private static async Task AssertRefusedByBothAsync(Solution solution, SymbolLookup target, bool preview, string expectedMessage)
+   internal static async Task AssertRefusedByBothAsync(Solution solution, SymbolLookup target, bool preview, string expectedMessage)
    {
       var workspace = InMemorySolution.FakeWorkspace(solution);
 
@@ -425,7 +425,7 @@ public class RenameSymbolGeneratedCodeTests
       A.CallTo(() => workspace.ApplyChanges(A<Solution>._, A<CancellationToken>._)).MustNotHaveHappened();
    }
 
-   private static async Task AssertNoErrorsAsync(Solution solution)
+   internal static async Task AssertNoErrorsAsync(Solution solution)
    {
       foreach (var project in solution.Projects)
       {

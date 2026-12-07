@@ -67,7 +67,10 @@ public static class InMemorySolution
    /// Returns a workspace that holds <paramref name="solution"/> and finds its documents by file path.
    /// </summary>
    /// <remarks>
+   /// It finds the first project's copy of a file that several projects compile.
+   /// <para>
    /// ApplyChanges is left to the fake's default, which returns false. Configure it in a test that applies changes.
+   /// </para>
    /// </remarks>
    public static IWorkspace FakeWorkspace(Solution solution)
    {
@@ -81,7 +84,7 @@ public static class InMemorySolution
       A.CallTo(() => workspace.GetDocumentAsync(A<string>._, A<CancellationToken>._))
          .ReturnsLazily((string path, CancellationToken _) => solution.Projects
             .SelectMany(project => project.Documents)
-            .Single(document => document.FilePath == path));
+            .First(document => document.FilePath == path));
       return workspace;
    }
 
