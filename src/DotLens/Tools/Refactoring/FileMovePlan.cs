@@ -53,7 +53,8 @@ internal sealed class FileMovePlan
             var oldPath = Path.GetFullPath(documentPath);
             var projectPath = newDocument.Project.FilePath;
             var newPath = projectPath is null ? null : DocumentChangePlan.WorkspaceAddedPath(newDocument, projectPath);
-            solution = RemoveFromEveryTargetFramework(solution, oldSolution, oldDocument, oldPath);
+            var oldCopies = CopiesOf(solution, oldDocument, oldPath).Where(copy => oldSolution.ContainsDocument(copy.Id));
+            solution = solution.RemoveDocuments([.. oldCopies.Select(copy => copy.Id)]);
 
             // One new document is enough, because DocumentChangePlan finds every target framework that compiles the file.
             if (moves.Any(move => move.IsSameAs(projectPath, oldPath, newPath)))
@@ -79,7 +80,10 @@ internal sealed class FileMovePlan
 
             movedDocumentIds.Add(newId);
             if (projectPath is not null && newPath is not null)
-               moves.Add(new FileMove(projectPath, oldPath, newPath, isRename));
+            {
+               var oldProjects = CopiesOf(oldSolution, oldDocument, oldPath).Select(copy => copy.Project.Id).ToHashSet();
+               moves.Add(new FileMove(projectPath, oldPath, newPath, isRename, newId, oldProjects));
+            }
          }
       }
 
@@ -103,11 +107,8 @@ internal sealed class FileMovePlan
    {
       foreach (var move in _moves)
       {
-         var (_, oldPath, newPath, isRename) = move;
-         ToolException Refuse(string reason, string hint) => new(
-            ErrorCodes.ApplyChangesFailed,
-            $"Cannot {move.Verb} {formatPath(oldPath)} to {formatPath(newPath)}: {reason}.",
-            hint);
+         var (_, oldPath, newPath, isRename, _, _) = move;
+         ToolException Refuse(string reason, string hint) => move.Refusal(formatPath, reason, hint);
 
          if (isRename && !PathUtils.PathComparer.Equals(Path.GetDirectoryName(oldPath), Path.GetDirectoryName(newPath)))
          {
@@ -130,6 +131,54 @@ internal sealed class FileMovePlan
             throw Refuse("the action also adds a file at that path", OnePathHint);
       }
    }
+
+   /// <summary>
+   /// Applies <see cref="Solution"/> to the workspace, after the checks of <see cref="ThrowIfUnsafe"/>.
+   /// </summary>
+   /// <remarks>
+   /// It also refuses a rename or move that would change which target frameworks compile the file. That check needs
+   /// MSBuild's evaluation of the project, which the workspace runs as it applies the change.
+   /// </remarks>
+   /// <returns>The result of <see cref="IWorkspace.ApplyChanges(Solution, CancellationToken)"/>.</returns>
+   /// <exception cref="ToolException">
+   /// A rename or move is refused, which writes nothing, or <see cref="IWorkspace.ApplyChanges(Solution, CancellationToken)"/> failed.
+   /// </exception>
+   public bool ApplyTo(IWorkspace workspace, CancellationToken cancellationToken)
+   {
+      ThrowIfUnsafe(workspace.FormatPath);
+      return workspace.ApplyChanges(Solution, compiling => ThrowIfFrameworksChange(compiling, workspace.FormatPath), cancellationToken);
+   }
+
+   /// <summary>
+   /// Refuses a rename or move that would change which projects of the project file compile the file.
+   /// </summary>
+   /// <remarks>
+   /// A file's name or folder often decides which target frameworks compile it, and the build can break when a
+   /// framework gains or loses the file.
+   /// </remarks>
+   /// <param name="projectsCompilingAddedDocuments">
+   /// The projects that would compile each added file, as <see cref="DocumentChangePlan.ProjectsCompilingAddedDocuments"/> holds them.
+   /// </param>
+   /// <exception cref="ToolException">A rename or move is refused.</exception>
+   private void ThrowIfFrameworksChange(
+      IReadOnlyDictionary<DocumentId, List<ProjectId>> projectsCompilingAddedDocuments, Func<string?, string> formatPath)
+   {
+      foreach (var move in _moves)
+      {
+         if (!projectsCompilingAddedDocuments.TryGetValue(move.NewDocumentId, out var newProjects))
+            throw new InvalidOperationException($"No projects were planned to compile {move.NewPath}");
+         if (move.OldProjects.SetEquals(newProjects))
+            continue;
+
+         throw move.Refusal(
+            formatPath,
+            $"it is compiled for {ProjectNames(move.OldProjects)} and would be compiled for {ProjectNames(newProjects)}",
+            $"{(move.IsRename ? "Rename" : "Move")} the file on disk, edit the project file and call reload_solution.");
+      }
+   }
+
+   private string ProjectNames(IEnumerable<ProjectId> projectIds) =>
+      string.Join(", ", projectIds.Select(id => Solution.GetProject(id)?.Name ?? id.Id.ToString()).Order(StringComparer.Ordinal));
 
    private static IEnumerable<(Document Old, Document New)> RenamedDocuments(ProjectChanges changes) =>
       from id in changes.GetChangedDocuments()
@@ -156,16 +205,18 @@ internal sealed class FileMovePlan
       return [.. pairs.Where(pair => pairs.Count(other => other.Old == pair.Old || other.New == pair.New) == 1)];
    }
 
-   private static Solution RemoveFromEveryTargetFramework(Solution solution, Solution oldSolution, Document oldDocument, string filePath)
+   /// <summary>
+   /// Returns the documents in <paramref name="solution"/> of the file of <paramref name="oldDocument"/>, in every
+   /// project of its project file.
+   /// </summary>
+   private static IEnumerable<Document> CopiesOf(Solution solution, Document oldDocument, string filePath)
    {
       var project = oldDocument.Project;
-      var copies = solution.Projects
+      return solution.Projects
          .Where(other => other.Id == project.Id || (project.FilePath is not null && PathUtils.PathComparer.Equals(other.FilePath, project.FilePath)))
          .SelectMany(other => other.Documents)
-         .Where(document => oldSolution.ContainsDocument(document.Id))
          .Where(document => document.Id == oldDocument.Id
             || (document.FilePath is { } path && PathUtils.PathComparer.Equals(Path.GetFullPath(path), filePath)));
-      return solution.RemoveDocuments([.. copies.Select(document => document.Id)]);
    }
 
    /// <summary>
@@ -222,9 +273,15 @@ internal sealed class FileMovePlan
    /// <param name="OldPath">The full path of the file.</param>
    /// <param name="NewPath">The full path where the workspace writes the new file.</param>
    /// <param name="IsRename">Whether the action renames the file. It moves the file otherwise.</param>
-   private sealed record FileMove(string ProjectPath, string OldPath, string NewPath, bool IsRename)
+   /// <param name="NewDocumentId">The id of the document that the plan adds for the new file.</param>
+   /// <param name="OldProjects">The projects of the project file that compile the file.</param>
+   private sealed record FileMove(
+      string ProjectPath, string OldPath, string NewPath, bool IsRename, DocumentId NewDocumentId, HashSet<ProjectId> OldProjects)
    {
       public string Verb => IsRename ? "rename" : "move";
+
+      public ToolException Refusal(Func<string?, string> formatPath, string reason, string hint) => new(
+         ErrorCodes.ApplyChangesFailed, $"Cannot {Verb} {formatPath(OldPath)} to {formatPath(NewPath)}: {reason}.", hint);
 
       public bool IsSameAs(string? projectPath, string oldPath, string? newPath) =>
          PathUtils.PathComparer.Equals(ProjectPath, projectPath)

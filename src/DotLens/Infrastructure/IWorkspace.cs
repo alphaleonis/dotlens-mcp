@@ -65,6 +65,25 @@ public interface IWorkspace : IReadOnlyWorkspace, IDisposable
    bool ApplyChanges(Solution newSolution, CancellationToken cancellationToken);
 
    /// <summary>
+   /// Applies changes as <see cref="ApplyChanges(Solution, CancellationToken)"/> does, after a check of the projects
+   /// that would compile each added file.
+   /// </summary>
+   /// <param name="newSolution">The modified solution to apply.</param>
+   /// <param name="checkAdditions">
+   /// Receives the projects that would compile each added file, by the id of one document of the file, before anything
+   /// is written. It refuses the changes by throwing.
+   /// </param>
+   /// <param name="cancellationToken">
+   /// Cancels the write until it starts to write. Once it writes, it runs to its end, so the disk and the solution
+   /// agree.
+   /// </param>
+   /// <inheritdoc cref="ApplyChanges(Solution, CancellationToken)"/>
+   bool ApplyChanges(
+      Solution newSolution,
+      Action<IReadOnlyDictionary<DocumentId, List<ProjectId>>> checkAdditions,
+      CancellationToken cancellationToken);
+
+   /// <summary>
    /// Replaces the in-memory solution without writing it to disk or to the project files.
    /// A later <see cref="ApplyChanges"/> writes only what differs from this solution.
    /// For applying refactorings, use <see cref="ApplyChanges"/> instead.

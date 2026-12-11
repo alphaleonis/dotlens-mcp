@@ -481,7 +481,13 @@ public sealed class WorkspaceManager : IWorkspace, IDisposable
       return await RoslynHelpers.FindTypeWithCompilationAsync(_solution!, typeName, requireFullyQualifiedName, projectName, cancellationToken);
    }
 
-   public bool ApplyChanges(Solution newSolution, CancellationToken cancellationToken)
+   public bool ApplyChanges(Solution newSolution, CancellationToken cancellationToken) =>
+      ApplyChanges(newSolution, static _ => { }, cancellationToken);
+
+   public bool ApplyChanges(
+      Solution newSolution,
+      Action<IReadOnlyDictionary<DocumentId, List<ProjectId>>> checkAdditions,
+      CancellationToken cancellationToken)
    {
       Debug.Assert(_writeLock.IsHeld, "WriteLock must be held when calling ApplyChanges");
 
@@ -497,6 +503,7 @@ public sealed class WorkspaceManager : IWorkspace, IDisposable
       var currentSolution = _workspace.CurrentSolution;
       // Every evaluation runs before anything is written.
       var plan = DocumentChangePlan.Create(currentSolution, newSolution, FormatPath, EvaluationBudget, cancellationToken);
+      checkAdditions(plan.ProjectsCompilingAddedDocuments);
       var stagedSolution = plan.RemovedDocumentIds.Count > 0
          ? currentSolution.RemoveDocuments([.. plan.RemovedDocumentIds])
          : currentSolution;

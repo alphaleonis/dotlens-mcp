@@ -24,6 +24,10 @@ public sealed class ApplyCodeActionFileMoveTests : IDisposable
 
    private const string RenamedText = "namespace App;\n\npublic class Other\n{\n}\n";
 
+   private const string TwoText = "namespace App;\n\npublic class Two\n{\n}\n";
+
+   private const string Net10FolderItem = """<Compile Remove="Net10/**" Condition="'$(TargetFramework)' != 'net10.0'" />""";
+
    private const string MovedText = "namespace App.Sub;\n\npublic class Two\n{\n}\n";
 
    private const string RenameTitle = "Rename file to Other.cs";
@@ -353,28 +357,18 @@ public sealed class ApplyCodeActionFileMoveTests : IDisposable
    }
 
    /// <summary>
-   /// The action renames or moves every copy itself. In the second case net11.0 excludes the new path.
+   /// The action renames or moves every copy itself.
    /// </summary>
    [Theory]
-   [InlineData(true, "", "App(net10.0);App(net11.0)")]
-   [InlineData(true, """<Compile Remove="Other.cs" Condition="'$(TargetFramework)' == 'net11.0'" />""", "App(net10.0)")]
-   [InlineData(false, "", "App(net10.0);App(net11.0)")]
-   [InlineData(false, """<Compile Remove="Sub/Two.cs" Condition="'$(TargetFramework)' == 'net11.0'" />""", "App(net10.0)")]
-   public async Task RenamesOrMovesAFile_InEveryFrameworkItself_GivesTheResultOfOneCopy(bool renames, string item, string holders)
+   [InlineData(true)]
+   [InlineData(false)]
+   public async Task RenamesOrMovesAFile_InEveryFrameworkItself_GivesTheResultOfOneCopy(bool renames)
    {
-      var projectText = ProjectText(TwoFrameworks, item);
+      var projectText = ProjectText(TwoFrameworks);
       var newPath = renames ? "App/Other.cs" : "App/Sub/Two.cs";
       await LoadAsync(projectText, ("App/Two.cs", RenamedText), ("App/Use.cs", "class Use;\n"));
       var solution = _workspace.EnsureSolutionLoaded();
-      var changed = solution;
-      var copies = DocumentsAt(TwoPath);
-      Assert.Equal(2, copies.Count);
-      foreach (var copy in copies)
-      {
-         changed = renames
-            ? changed.WithDocumentName(copy.Id, "Other.cs")
-            : changed.RemoveDocument(copy.Id).AddDocument(DocumentId.CreateNewId(copy.Project.Id), "Two.cs", await copy.GetTextAsync(CT), ["Sub"]);
-      }
+      var changed = await RenameOrMoveEveryCopyAsync(solution, renames);
 
       var listed = await RefactoringHelpers.GetChangedFilesAsync(
          solution, (await FileMovePlan.CreateAsync(solution, changed, CT)).Solution, includeText: true, CT);
@@ -384,8 +378,36 @@ public sealed class ApplyCodeActionFileMoveTests : IDisposable
          [(FileChangeType.Added, newPath, RenamedText), (FileChangeType.Removed, "App/Two.cs", null)],
          listed.Select(file => (file.ChangeType, _workspace.FormatPath(file.FilePath), file.NewText)));
       Assert.Equal([("App/App.csproj", projectText), (newPath, RenamedText), ("App/Use.cs", "class Use;\n")], FilesOnDisk());
-      AssertHeldBy(newPath, holders.Split(';'));
+      AssertHeldBy(newPath, "App(net10.0)", "App(net11.0)");
       await AssertSameAsAfterReloadAsync();
+   }
+
+   /// <summary>
+   /// The action renames or moves every copy itself, and net11.0 excludes the new path. The preview still lists one
+   /// copy's result.
+   /// </summary>
+   [Theory]
+   [InlineData(true)]
+   [InlineData(false)]
+   public async Task RenamesOrMovesAFile_InEveryFrameworkItselfToAPathThatAFrameworkExcludes_IsRefused(bool renames)
+   {
+      var newPath = renames ? "App/Other.cs" : "App/Sub/Two.cs";
+      var item = $"""<Compile Remove="{newPath["App/".Length..]}" Condition="'$(TargetFramework)' == 'net11.0'" />""";
+      await LoadAsync(ProjectText(TwoFrameworks, item), ("App/Two.cs", RenamedText), ("App/Use.cs", "class Use;\n"));
+      var solution = _workspace.EnsureSolutionLoaded();
+      var changed = await RenameOrMoveEveryCopyAsync(solution, renames);
+
+      var listed = await RefactoringHelpers.GetChangedFilesAsync(
+         solution, (await FileMovePlan.CreateAsync(solution, changed, CT)).Solution, includeText: true, CT);
+      var ex = await AssertRefusedAsync(() => ApplyAsync(changed));
+
+      Assert.Equal(
+         [(FileChangeType.Added, newPath, RenamedText), (FileChangeType.Removed, "App/Two.cs", null)],
+         listed.Select(file => (file.ChangeType, _workspace.FormatPath(file.FilePath), file.NewText)));
+      Assert.Equal(
+         $"Cannot {(renames ? "rename" : "move")} App/Two.cs to {newPath}: it is compiled for App(net10.0), App(net11.0) "
+            + "and would be compiled for App(net10.0).",
+         ex.Message);
    }
 
    /// <summary>
@@ -429,29 +451,21 @@ public sealed class ApplyCodeActionFileMoveTests : IDisposable
    }
 
    /// <summary>
-   /// The action also edits the file's copy in net11.0 and another file, and net11.0 excludes the new name.
+   /// The action also edits the file's copy in net11.0 and another file.
    /// </summary>
    [Fact]
-   public async Task RenamesOrMovesAFile_WithOtherEditsInAProjectThatExcludesTheNewName_WritesEachChange()
+   public async Task RenamesOrMovesAFile_WithOtherEdits_WritesEachChange()
    {
-      var projectText = ProjectText(TwoFrameworks, """<Compile Remove="Other.cs" Condition="'$(TargetFramework)' == 'net11.0'" />""");
+      var projectText = ProjectText(TwoFrameworks);
       await LoadAsync(projectText, ("App/Two.cs", RenamedText), ("App/Use.cs", "namespace App;\n"));
       var solution = _workspace.EnsureSolutionLoaded();
-      var two10 = Assert.Single(DocumentsAt(TwoPath), document => document.Project.Name == "App(net10.0)");
-      var two11 = Assert.Single(DocumentsAt(TwoPath), document => document.Project.Name == "App(net11.0)");
-      var use10 = Assert.Single(DocumentsAt(FullPath("App/Use.cs")), document => document.Project.Name == "App(net10.0)");
       var editedText = RenamedText + "// Edited.\n";
-      var changed = solution
-         .WithDocumentName(two10.Id, "Other.cs")
-         .WithDocumentText(two10.Id, SourceText.From(editedText))
-         .WithDocumentText(two11.Id, SourceText.From("// Lost.\n"))
-         .WithDocumentText(use10.Id, SourceText.From("namespace App;\n\n// Used.\n", new UTF8Encoding(false)));
+      var changed = RenameWithOtherEdits(solution, editedText);
 
       var plan = await FileMovePlan.CreateAsync(solution, changed, CT);
       var listed = await RefactoringHelpers.GetChangedFilesAsync(solution, plan.Solution, includeText: true, CT);
-      plan.ThrowIfUnsafe(_workspace.FormatPath);
       using (await _workspace.WriteLock.AcquireAsync(CT))
-         Assert.True(_workspace.ApplyChanges(plan.Solution, CT));
+         Assert.True(plan.ApplyTo(_workspace, CT));
 
       Assert.Equal(
          [
@@ -464,8 +478,26 @@ public sealed class ApplyCodeActionFileMoveTests : IDisposable
          [("App/App.csproj", projectText), ("App/Other.cs", editedText), ("App/Use.cs", "namespace App;\n\n// Used.\n")],
          FilesOnDisk());
       Assert.Equal(Encoding.UTF8.GetBytes(editedText), await File.ReadAllBytesAsync(OtherPath, CT));
-      AssertHeldBy("App/Other.cs", "App(net10.0)");
+      AssertHeldBy("App/Other.cs", "App(net10.0)", "App(net11.0)");
       await AssertSameAsAfterReloadAsync();
+   }
+
+   /// <summary>
+   /// The action also edits the file's copy in net11.0 and another file, and net11.0 excludes the new name.
+   /// </summary>
+   [Fact]
+   public async Task RenamesOrMovesAFile_WithOtherEditsInAProjectThatExcludesTheNewName_IsRefused()
+   {
+      var projectText = ProjectText(TwoFrameworks, """<Compile Remove="Other.cs" Condition="'$(TargetFramework)' == 'net11.0'" />""");
+      await LoadAsync(projectText, ("App/Two.cs", RenamedText), ("App/Use.cs", "namespace App;\n"));
+      var solution = _workspace.EnsureSolutionLoaded();
+      var changed = RenameWithOtherEdits(solution, RenamedText + "// Edited.\n");
+
+      var ex = await AssertRefusedAsync(() => ApplyAsync(changed));
+
+      Assert.Equal(
+         "Cannot rename App/Two.cs to App/Other.cs: it is compiled for App(net10.0), App(net11.0) and would be compiled for App(net10.0).",
+         ex.Message);
    }
 
    [Fact]
@@ -513,6 +545,80 @@ public sealed class ApplyCodeActionFileMoveTests : IDisposable
          ex = Assert.Throws<ToolException>(() => _workspace.ApplyChanges(plan.Solution, CT));
       Assert.Equal(
          "Cannot remove App/Two.cs from project App(net10.0): project App(net11.0) has the same project file and still compiles it.", ex.Message);
+   }
+
+   [Fact]
+   public async Task RenameOrMoveAcrossFrameworks_OutOfAFrameworkSuffix_IsRefused()
+   {
+      var items = """
+         <Compile Remove="**/*.net10.cs" Condition="'$(TargetFramework)' != 'net10.0'" />
+             <Compile Remove="**/*.net11.cs" Condition="'$(TargetFramework)' != 'net11.0'" />
+         """;
+      await LoadAsync(ProjectText(TwoFrameworks, items), ("App/Two.net10.cs", TwoText), ("App/Two.net11.cs", TwoText));
+
+      await AssertRefusedAcrossFrameworksAsync(
+         "App/Two.net10.cs", "Rename file to Two.cs", "App/Two.cs", "App(net10.0)", "App(net10.0), App(net11.0)");
+   }
+
+   [Fact]
+   public async Task RenameOrMoveAcrossFrameworks_OutOfAConditionalWildcardInclude_IsRefused()
+   {
+      var items = """
+         <Compile Remove="**/*.cs" />
+             <Compile Include="**/*.net10.cs" Condition="'$(TargetFramework)' == 'net10.0'" />
+         """;
+      await LoadAsync(ProjectText(TwoFrameworks, items), ("App/Two.net10.cs", TwoText));
+
+      await AssertRefusedAcrossFrameworksAsync(
+         "App/Two.net10.cs", "Rename file to Two.cs", "App/Two.cs", "App(net10.0)", "App(net10.0), App(net11.0)");
+   }
+
+   [Fact]
+   public async Task RenameOrMoveAcrossFrameworks_OutOfAFrameworkFolder_IsRefused()
+   {
+      await LoadAsync(ProjectText(TwoFrameworks, Net10FolderItem), ("App/Net10/Two.cs", TwoText));
+
+      await AssertRefusedAcrossFrameworksAsync(
+         "App/Net10/Two.cs", "Move file to project root folder", "App/Two.cs", "App(net10.0)", "App(net10.0), App(net11.0)");
+   }
+
+   [Fact]
+   public async Task RenameOrMoveAcrossFrameworks_OfAConditionalCompileItem_IsRefused()
+   {
+      var item = """<Compile Include="Two.cs" Condition="'$(TargetFramework)' == 'net10.0'" />""";
+      await LoadAsync(ProjectText(TwoFrameworks + ListsFiles, item), ("App/Two.cs", RenamedText));
+
+      await AssertRefusedAcrossFrameworksAsync(
+         "App/Two.cs", RenameTitle, "App/Other.cs", "App(net10.0)", "App(net10.0), App(net11.0)");
+   }
+
+   [Theory]
+   [InlineData(true)]
+   [InlineData(false)]
+   public async Task RenameOrMoveAcrossFrameworks_ToAPathThatAFrameworkExcludes_IsRefused(bool renames)
+   {
+      var newPath = renames ? "App/Other.cs" : "App/Sub/Two.cs";
+      var removed = renames ? "Other.cs" : "Sub/**";
+      var item = $"""<Compile Remove="{removed}" Condition="'$(TargetFramework)' == 'net11.0'" />""";
+      await LoadAsync(ProjectText(TwoFrameworks, item), ("App/Two.cs", renames ? RenamedText : MovedText));
+
+      await AssertRefusedAcrossFrameworksAsync(
+         "App/Two.cs", renames ? RenameTitle : MoveTitle, newPath, "App(net10.0), App(net11.0)", "App(net10.0)");
+   }
+
+   [Fact]
+   public async Task RenameOrMoveAcrossFrameworks_InsideAFrameworkFolder_KeepsTheFrameworkAndApplies()
+   {
+      var projectText = ProjectText(TwoFrameworks, Net10FolderItem);
+      await LoadAsync(projectText, ("App/Net10/Two.cs", RenamedText));
+
+      var result = await RenameAsync(FullPath("App/Net10/Two.cs"), preview: false);
+
+      Assert.Equal(
+         [("App/Net10/Other.cs", "Added"), ("App/Net10/Two.cs", "Removed")], result.ChangedFiles.Select(file => (file.FilePath, file.ChangeType)));
+      Assert.Equal([("App/App.csproj", projectText), ("App/Net10/Other.cs", RenamedText)], FilesOnDisk());
+      AssertHeldBy("App/Net10/Other.cs", "App(net10.0)");
+      await AssertSameAsAfterReloadAsync();
    }
 
    [Theory]
@@ -590,9 +696,42 @@ public sealed class ApplyCodeActionFileMoveTests : IDisposable
    private async Task ApplyAsync(Solution changed)
    {
       var plan = await FileMovePlan.CreateAsync(_workspace.EnsureSolutionLoaded(), changed, CT);
-      plan.ThrowIfUnsafe(_workspace.FormatPath);
       using (await _workspace.WriteLock.AcquireAsync(CT))
-         Assert.True(_workspace.ApplyChanges(plan.Solution, CT));
+         Assert.True(plan.ApplyTo(_workspace, CT));
+   }
+
+   /// <summary>
+   /// Returns the solution with each copy of App/Two.cs renamed to Other.cs, or moved to the folder Sub.
+   /// </summary>
+   private async Task<Solution> RenameOrMoveEveryCopyAsync(Solution solution, bool renames)
+   {
+      var changed = solution;
+      var copies = DocumentsAt(TwoPath);
+      Assert.Equal(2, copies.Count);
+      foreach (var copy in copies)
+      {
+         changed = renames
+            ? changed.WithDocumentName(copy.Id, "Other.cs")
+            : changed.RemoveDocument(copy.Id).AddDocument(DocumentId.CreateNewId(copy.Project.Id), "Two.cs", await copy.GetTextAsync(CT), ["Sub"]);
+      }
+
+      return changed;
+   }
+
+   /// <summary>
+   /// Returns the solution with App/Two.cs renamed to Other.cs in net10.0 with <paramref name="editedText"/>, its copy in
+   /// net11.0 edited, and App/Use.cs edited in net10.0.
+   /// </summary>
+   private Solution RenameWithOtherEdits(Solution solution, string editedText)
+   {
+      var two10 = Assert.Single(DocumentsAt(TwoPath), document => document.Project.Name == "App(net10.0)");
+      var two11 = Assert.Single(DocumentsAt(TwoPath), document => document.Project.Name == "App(net11.0)");
+      var use10 = Assert.Single(DocumentsAt(FullPath("App/Use.cs")), document => document.Project.Name == "App(net10.0)");
+      return solution
+         .WithDocumentName(two10.Id, "Other.cs")
+         .WithDocumentText(two10.Id, SourceText.From(editedText))
+         .WithDocumentText(two11.Id, SourceText.From("// Lost.\n"))
+         .WithDocumentText(use10.Id, SourceText.From("namespace App;\n\n// Used.\n", new UTF8Encoding(false)));
    }
 
    /// <summary>
@@ -601,15 +740,36 @@ public sealed class ApplyCodeActionFileMoveTests : IDisposable
    private async Task<ToolException> AssertRefusedAsync(Func<Task> apply)
    {
       var solution = _workspace.EnsureSolutionLoaded();
-      var files = FilesOnDisk();
+      var files = FileBytesOnDisk();
 
       var ex = await Assert.ThrowsAsync<ToolException>(apply);
 
       Assert.Equal(ErrorCodes.ApplyChangesFailed, ex.Code);
-      Assert.Equal(files, FilesOnDisk());
+      Assert.Equal(files, FileBytesOnDisk());
       Assert.Same(solution, _workspace.EnsureSolutionLoaded());
       Assert.Same(solution, _workspace.WorkspaceSolution);
       return ex;
+   }
+
+   /// <summary>
+   /// Asserts that the preview lists the rename or move, and that applying it is refused because it changes which
+   /// projects compile the file.
+   /// </summary>
+   /// <param name="oldFrameworks">The projects that compile the file, as the message lists them.</param>
+   /// <param name="newFrameworks">The projects that would compile the new file, as the message lists them.</param>
+   private async Task AssertRefusedAcrossFrameworksAsync(
+      string oldPath, string title, string newPath, string oldFrameworks, string newFrameworks)
+   {
+      var renames = title.StartsWith("Rename", StringComparison.Ordinal);
+      var (line, column) = renames ? (3, 14) : (1, 11);
+
+      var preview = await ApplyAsync(FullPath(oldPath), line, column, title, preview: true);
+      var ex = await AssertRefusedAsync(() => ApplyAsync(FullPath(oldPath), line, column, title, preview: false));
+
+      Assert.Equal([(newPath, "Added"), (oldPath, "Removed")], preview.ChangedFiles.Select(file => (file.FilePath, file.ChangeType)));
+      var verb = renames ? "rename" : "move";
+      Assert.Equal($"Cannot {verb} {oldPath} to {newPath}: it is compiled for {oldFrameworks} and would be compiled for {newFrameworks}.", ex.Message);
+      Assert.Equal($"{(renames ? "Rename" : "Move")} the file on disk, edit the project file and call reload_solution.", ex.Hint);
    }
 
    /// <summary>
@@ -623,6 +783,12 @@ public sealed class ApplyCodeActionFileMoveTests : IDisposable
          .Select(path => (Path: PathUtils.NormalizePath(Path.GetRelativePath(_directory.FullPath, path)), Text: File.ReadAllText(path)))
          .Where(file => !file.Path.Contains("/obj/", StringComparison.Ordinal))
          .OrderBy(file => file.Path, StringComparer.Ordinal)];
+
+   /// <summary>
+   /// Returns the path, with '/' separators, and the bytes in Base64 of each file that <see cref="FilesOnDisk"/> returns.
+   /// </summary>
+   private List<(string Path, string Bytes)> FileBytesOnDisk() =>
+      [.. FilesOnDisk().Select(file => (file.Path, Convert.ToBase64String(File.ReadAllBytes(FullPath(file.Path)))))];
 
    private List<Document> DocumentsAt(string filePath) =>
       [.. _workspace.EnsureSolutionLoaded().Projects.SelectMany(project => project.Documents).Where(document => document.FilePath == filePath)];

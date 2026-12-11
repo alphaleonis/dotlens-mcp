@@ -212,8 +212,7 @@ public class ApplyCodeActionTool
 
       if (!preview)
       {
-         movePlan.ThrowIfUnsafe(_workspaceManager.FormatPath);
-         if (!_workspaceManager.ApplyChanges(movePlan.Solution, cancellationToken))
+         if (!movePlan.ApplyTo(_workspaceManager, cancellationToken))
          {
             throw new ToolException(ErrorCodes.ApplyChangesFailed, "Failed to apply code action changes to workspace");
          }
