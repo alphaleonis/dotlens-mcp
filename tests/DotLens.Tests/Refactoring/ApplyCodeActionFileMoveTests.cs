@@ -215,7 +215,7 @@ public sealed class ApplyCodeActionFileMoveTests : IDisposable
    }
 
    /// <summary>
-   /// The loaded text of a file that write_file created has an encoding with a byte order mark, which the file lacks.
+   /// write_file creates the file without a byte order mark.
    /// </summary>
    [Theory]
    [InlineData(true)]

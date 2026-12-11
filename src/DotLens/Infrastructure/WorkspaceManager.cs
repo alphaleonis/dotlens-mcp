@@ -21,6 +21,7 @@ public sealed class WorkspaceManager : IWorkspace, IDisposable
 {
    private static readonly string[] LoadSolutionSuggestedTools = ["get_project_structure to see solution structure", "search_symbols to find code", "get_diagnostics to check for issues"];
    private static readonly string[] SyncDocumentsSuggestedTools = ["get_diagnostics to check for errors after sync", "search_symbols to find updated code"];
+   private static readonly UTF8Encoding Utf8WithoutByteOrderMark = new(encoderShouldEmitUTF8Identifier: false);
 
    // Workspace.SetCurrentSolution is protected, and MSBuildWorkspace is sealed.
    private static readonly Lazy<Func<Workspace, Solution, Solution>> SetWorkspaceCurrentSolution = new(() =>
@@ -728,14 +729,15 @@ public sealed class WorkspaceManager : IWorkspace, IDisposable
          : relativePath.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
 
       var fileName = Path.GetFileName(resolvedPath);
-      var sourceText = SourceText.From(content, Encoding.UTF8);
+      // Every later write of the document uses its text's encoding, so the encoding matches the bytes written here.
+      var sourceText = SourceText.From(content, Utf8WithoutByteOrderMark);
 
       // Write file to disk (creates parent directories as needed)
       // Path already validated by ResolvePathSafely above — skip redundant validation in WriteFileSafelyAsync
       var parentDir = Path.GetDirectoryName(resolvedPath);
       if (!string.IsNullOrEmpty(parentDir))
          Directory.CreateDirectory(parentDir);
-      await File.WriteAllTextAsync(resolvedPath, content, cancellationToken);
+      await File.WriteAllTextAsync(resolvedPath, content, Utf8WithoutByteOrderMark, cancellationToken);
 
       // Past this point nothing may throw before the update, so that the loaded solution holds the file on disk.
       var projectIds = FindProjectsCompiling(resolvedPath, project, cancellationToken);
