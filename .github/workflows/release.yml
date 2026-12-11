@@ -65,6 +65,7 @@ jobs:
           fi
 
       - name: Create and push tag
+        id: tag
         run: |
           git tag "${{ inputs.version }}"
           git push origin "${{ inputs.version }}"
@@ -126,5 +127,5 @@ jobs:
         run: dotnet nuget push ./artifacts/*.nupkg --api-key ${{ steps.login.outputs.NUGET_API_KEY }} --source https://api.nuget.org/v3/index.json --skip-duplicate
 
       - name: Delete tag on failure
-        if: failure()
+        if: failure() && steps.tag.outcome == 'success'
         run: git push origin --delete "${{ inputs.version }}" || true

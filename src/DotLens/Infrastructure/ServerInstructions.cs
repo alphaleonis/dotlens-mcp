@@ -18,7 +18,7 @@ public static class ServerInstructions
       - Type info: get_type_members, get_type_overview
       - Compiler errors: get_diagnostics
 
-      CRITICAL: After Edit/Write on .cs files, call sync_documents to update the workspace.
+      CRITICAL: After Edit/Write on existing .cs files, call sync_documents to update the workspace. For a new .cs file, call reload_solution, or create it with write_file.
 
       AUTO-LOAD: If one .sln/.slnx exists in the working directory, it loads automatically.
       WORKFLOW: analysis tools -> sync_documents after edits (load_solution only if auto-load didn't apply)
@@ -46,7 +46,7 @@ public static class ServerInstructions
       ## Critical Workflow
 
       1. **Auto-load**: If one .sln/.slnx exists in the working directory, it loads automatically on startup. Call load_solution only if no solution was auto-loaded or to switch solutions.
-      2. **Sync after edits**: After Edit/Write on .cs files, call sync_documents to update the workspace
+      2. **Sync after edits**: After Edit/Write on existing .cs files, call sync_documents to update the workspace. For a new .cs file, call reload_solution, or create it with write_file
       3. **Verify**: Use get_diagnostics after modifications to catch compiler errors
 
       ## Efficient Patterns

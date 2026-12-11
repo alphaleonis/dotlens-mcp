@@ -96,7 +96,7 @@ All options use the `DOTLENS_` prefix for environment variables:
 | `DOTLENS_EnableSemanticCache` | Enable document caching | `true` | - |
 | `DOTLENS_MaxSortableResults` | Maximum symbols a search collects to sort by name or kind | `10000` | 100-100000 |
 
-Options can also be set via command-line arguments: `dotlens --LogLevel=Debug`
+Command-line arguments such as `dotlens --LogLevel=Debug` set options for the server process only. The worker processes that load solutions do not receive them, so set the options the workers use (such as `DOTLENS_MaxDiagnostics`, the cache options, `DOTLENS_TimeoutSeconds` and the worker's `DOTLENS_LogLevel`) as environment variables.
 
 ### Solution Auto-Loading
 
@@ -181,7 +181,7 @@ Relative `SolutionPath` values are resolved relative to the working directory. S
 ### Formatting
 | Tool | Description |
 |------|-------------|
-| `organize_usings` | Sort/remove unused (document/project/solution scope) |
+| `organize_usings` | Sort/remove unused (file/project/solution scope) |
 | `format_document_batch` | Format documents using Roslyn's Formatter (respects .editorconfig) |
 
 ### Editing
@@ -226,7 +226,7 @@ DotLens maintains an in-memory representation of your solution for fast queries.
 | Action | Call sync_documents? |
 |--------|---------------------|
 | Used Edit tool to modify .cs files | **Yes** |
-| Used Write tool to create new .cs files | **Yes** |
+| Used Write tool to create new .cs files | No (use `reload_solution`, or create them with `write_file`) |
 | Deleted .cs files | **Yes** |
 | Used DotLens refactoring tools (rename_symbol, apply_code_action, etc.) | No (auto-updated) |
 | Used DotLens editing tools (edit_file, write_file) | No (auto-updated + returns diagnostics) |
@@ -242,7 +242,7 @@ sync_documents()
 
 This mirrors how LSP works — the client (editor) notifies the server of changes. This approach eliminates race conditions, avoids file watcher complexity, and gives agents explicit control over workspace state.
 
-**If you don't sync**, queries may return stale data (old method signatures, missing new files, etc.).
+**If you don't sync**, queries may return stale data (old method signatures, deleted files, etc.). `sync_documents` updates only files the solution already holds: it reports a new file as untracked, and `reload_solution` picks it up.
 
 ## Architecture
 

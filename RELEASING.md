@@ -45,7 +45,7 @@ Pre-releases skip changelog validation. Release notes are auto-generated as "Pre
 6. Builds, tests, and packs the NuGet package
 7. Creates a GitHub Release with the `.nupkg` and `.snupkg` attached
 8. Pushes to NuGet.org with a one-hour API key that Trusted Publishing issues for the run
-9. On failure: cleans up the tag automatically
+9. On a failure after it pushed the tag: deletes the tag. A GitHub Release or NuGet push that already happened stays
 
 ## Version Format
 
