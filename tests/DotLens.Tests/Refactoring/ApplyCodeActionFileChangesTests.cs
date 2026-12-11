@@ -60,6 +60,28 @@ public sealed class ApplyCodeActionFileChangesTests : IDisposable
          SourceFilesOnDisk());
    }
 
+   /// <summary>
+   /// The code action writes the lines it generates, such as the namespace declaration, with the platform's line ending.
+   /// </summary>
+   [Theory]
+   [InlineData(true, "\n")]
+   [InlineData(false, "\n")]
+   [InlineData(true, "\r\n")]
+   [InlineData(false, "\r\n")]
+   public async Task AddedOrRemovedFile_MoveTypeToFile_GivesTheAddedFileTheLineEndingOfTheFileItComesFrom(bool preview, string newLine)
+   {
+      var twoPath = await LoadAsync("App/Two.cs", MovedTypeSource.Replace("\n", newLine, StringComparison.Ordinal));
+
+      var result = await ApplyAsync(twoPath, line: 7, column: 14, "Move type to Other.cs", preview);
+
+      var otherText = OtherText.Replace("\n", newLine, StringComparison.Ordinal);
+      Assert.Equal(
+         ("App/Other.cs", preview ? otherText : null),
+         result.Data.ChangedFiles.Where(file => file.ChangeType == "Added").Select(file => (file.FilePath, file.NewText)).Single());
+      if (!preview)
+         Assert.Equal(otherText, SourceFilesOnDisk().Single(file => file.Item1 == "App/Other.cs").Item2);
+   }
+
    [Theory]
    [InlineData(true)]
    [InlineData(false)]

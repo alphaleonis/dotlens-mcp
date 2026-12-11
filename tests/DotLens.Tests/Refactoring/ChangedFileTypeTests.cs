@@ -19,6 +19,11 @@ public class ChangedFileTypeTests
 
    private static readonly string FilePath = InMemorySolution.FilePath(Folder, "App.cs");
 
+   /// <summary>
+   /// <see cref="FilePath"/> as fix_all reports it, with forward slashes on every platform.
+   /// </summary>
+   private static readonly string FixAllPath = FilePath.Replace('\\', '/');
+
    private static CancellationToken CT => TestContext.Current.CancellationToken;
 
    [Fact]
@@ -57,7 +62,7 @@ public class ChangedFileTypeTests
       var result = await new FixAllTool(workspace).FixAllAsync("CS0168", "document", CT, FilePath);
 
       var file = Assert.Single(result.Data.ChangedFiles);
-      Assert.Equal((FilePath, "App.cs", "Modified"), (file.FilePath, file.FileName, file.ChangeType));
+      Assert.Equal((FixAllPath, "App.cs", "Modified"), (file.FilePath, file.FileName, file.ChangeType));
    }
 
    /// <summary>
@@ -72,7 +77,7 @@ public class ChangedFileTypeTests
 
       var result = await new FixAllTool(workspace).FixAllAsync(MoveEmptyStatementFixProvider.DiagnosticId, "document", CT, FilePath);
 
-      var addedPath = InMemorySolution.FilePath(Folder, MoveEmptyStatementFixProvider.AddedFileName);
+      var addedPath = InMemorySolution.FilePath(Folder, MoveEmptyStatementFixProvider.AddedFileName).Replace('\\', '/');
       Assert.Equal(
          [
             new CodeFixChangedFile
@@ -83,7 +88,7 @@ public class ChangedFileTypeTests
                ChangeCount = 1,
                NewText = MoveEmptyStatementFixProvider.AddedText,
             },
-            new CodeFixChangedFile { FilePath = FilePath, FileName = "App.cs", ChangeType = "Removed", ChangeCount = 1 },
+            new CodeFixChangedFile { FilePath = FixAllPath, FileName = "App.cs", ChangeType = "Removed", ChangeCount = 1 },
          ],
          result.Data.ChangedFiles);
       Assert.Equal("Preview: Would fix 1 occurrence(s) of CS0642 in 2 file(s)", result.Data.Message);

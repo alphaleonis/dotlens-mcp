@@ -472,7 +472,7 @@ public class Plain
          .GetMethodSourceAsync(BodyLookup(document.FilePath ?? "", type, kind), cancellationToken: CT)).Data;
 
       var (source, initializers) = PrimarySources[type];
-      Assert.Equal(source, result.Source);
+      Assert.Equal(source, result.Source?.ReplaceLineEndings("\n"));
       Assert.Equal(
          initializers,
          (result.Initializers ?? throw new InvalidOperationException("A primary constructor lists its initializers"))
@@ -504,7 +504,7 @@ public class Plain
       var result = (await new GetMethodSourceTool(view, new SymbolLookupService(view))
          .GetMethodSourceAsync(new LookupByName { Name = name }, cancellationToken: CT)).Data;
 
-      Assert.Equal((source, null), (result.Source, result.Initializers));
+      Assert.Equal((source, null), (result.Source?.ReplaceLineEndings("\n"), result.Initializers));
    }
 
    /// <summary>

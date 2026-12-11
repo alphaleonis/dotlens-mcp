@@ -77,6 +77,13 @@ internal sealed partial class ProjectFileCompileItems
    public string Text => _text;
 
    /// <summary>
+   /// Returns the text with each line break in the line ending of this project file, or the text unchanged when this
+   /// project file has no single line ending, as <see cref="LineEndings.Of"/> finds it.
+   /// </summary>
+   public string WithLineEndingsOfThis(string text) =>
+      LineEndings.Of(_text) is { } lineEnding ? LineEndings.Convert(text, lineEnding) : text;
+
+   /// <summary>
    /// Returns the text without each Compile item that lists one of the files as its only entry.
    /// </summary>
    /// <param name="filePaths">The files whose items all go.</param>

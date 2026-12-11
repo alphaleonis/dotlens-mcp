@@ -148,7 +148,7 @@ public class SourceOfSymbolAtPositionTests
                  System.ArgumentNullException.ThrowIfNull(s);
              }
          }
-         """,
+         """.ReplaceLineEndings("\n"),
          (await TextAtAsync(applied, LibPath)).ReplaceLineEndings("\n"));
       Assert.Equal(UseSource, await TextAtAsync(applied, UsePath));
    }

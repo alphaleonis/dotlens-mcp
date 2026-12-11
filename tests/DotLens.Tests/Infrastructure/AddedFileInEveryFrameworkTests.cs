@@ -157,7 +157,10 @@ public sealed class AddedFileInEveryFrameworkTests : IDisposable
       using (await _workspace.WriteLock.AcquireAsync(CT))
          Assert.True(_workspace.ApplyChanges(Assert.Single(operations.OfType<ApplyChangesOperation>()).ChangedSolution, CT));
 
-      Assert.Equal((TwoText, OtherText), (await File.ReadAllTextAsync(TwoPath, CT), await File.ReadAllTextAsync(OtherPath, CT)));
+      // apply_code_action gives the added file the line ending of Two.cs; this test applies the action's solution directly.
+      Assert.Equal(
+         (TwoText, OtherText),
+         (await File.ReadAllTextAsync(TwoPath, CT), (await File.ReadAllTextAsync(OtherPath, CT)).ReplaceLineEndings("\n")));
       Assert.Equal(Encoding.UTF8.GetBytes(projectText), await File.ReadAllBytesAsync(ProjectPath, CT));
       await AssertHeldByAsync(OtherPath, "App(net10.0)");
       Assert.Equal(["App(net11.0) CS0246 App/Two.cs:5:12", "App(net11.0) CS0246 App/Two.cs:5:33"], await ErrorsAsync());

@@ -41,7 +41,7 @@ public static class C
 
       Assert.Equal((2, 2), (result.Data.DiagnosticsFound, result.Data.DiagnosticsFixed));
       var file = Assert.Single(result.Data.ChangedFiles);
-      Assert.Equal((filePath, "App.cs", 2), (file.FilePath, file.FileName, file.ChangeCount));
+      Assert.Equal((filePath.Replace('\\', '/'), "App.cs", 2), (file.FilePath, file.FileName, file.ChangeCount));
       Assert.Equal("""
 public static class C
 {

@@ -93,7 +93,7 @@ public class ApplyCodeActionTool
                : "No actions available. Try get_code_actions first.");
       }
 
-      return await ApplyActionAsync(matchingAction, kind, null, null, preview, cancellationToken);
+      return await ApplyActionAsync(document, matchingAction, kind, null, null, preview, cancellationToken);
    }
 
    private async Task<ToolResult<ApplyCodeActionResponse>> ApplyForDiagnosticAsync(
@@ -176,10 +176,41 @@ public class ApplyCodeActionTool
             hint);
       }
 
-      return await ApplyActionAsync(matchingAction.Action, CodeActionKind.Fix, actionKey, diag.DiagnosticId, preview, cancellationToken);
+      return await ApplyActionAsync(document, matchingAction.Action, CodeActionKind.Fix, actionKey, diag.DiagnosticId, preview, cancellationToken);
    }
 
+   /// <summary>
+   /// Gives each document that <paramref name="changedSolution"/> adds the line ending of <paramref name="document"/>,
+   /// when that document has a single one.
+   /// </summary>
+   /// <remarks>
+   /// A code action copies lines from the document it runs on, and writes the lines it generates, such as a namespace
+   /// declaration, with the platform's line ending.
+   /// </remarks>
+   private static async Task<Solution> WithAddedDocumentsInLineEndingOfAsync(
+      Document document, Solution solution, Solution changedSolution, CancellationToken cancellationToken)
+   {
+      if (LineEndings.Of((await document.GetTextAsync(cancellationToken)).ToString()) is not { } lineEnding)
+         return changedSolution;
+
+      var addedIds = changedSolution.GetChanges(solution).GetProjectChanges().SelectMany(changes => changes.GetAddedDocuments()).ToList();
+      foreach (var id in addedIds)
+      {
+         if (changedSolution.GetDocument(id) is not { } added)
+            continue;
+
+         var text = await added.GetTextAsync(cancellationToken);
+         var converted = LineEndings.Convert(text.ToString(), lineEnding);
+         if (converted != text.ToString())
+            changedSolution = changedSolution.WithDocumentText(id, SourceText.From(converted, text.Encoding, text.ChecksumAlgorithm));
+      }
+
+      return changedSolution;
+   }
+
+   /// <param name="document">The document that the code action runs on.</param>
    private async Task<ToolResult<ApplyCodeActionResponse>> ApplyActionAsync(
+      Document document,
       CodeAction action,
       CodeActionKind kind,
       string? actionKey,
@@ -207,6 +238,7 @@ public class ApplyCodeActionTool
          throw new ToolException(ErrorCodes.AnalysisFailed, "Code action did not produce any changes");
       }
 
+      changedSolution = await WithAddedDocumentsInLineEndingOfAsync(document, solution, changedSolution, cancellationToken);
       var movePlan = await FileMovePlan.CreateAsync(solution, changedSolution, cancellationToken);
       var changedFiles = await RefactoringHelpers.GetChangedFilesAsync(solution, movePlan.Solution, preview, cancellationToken);
 

@@ -114,6 +114,25 @@ public sealed class ApplyCodeActionFileMoveTests : IDisposable
    }
 
    /// <summary>
+   /// The workspace saves the project file with the platform's line ending.
+   /// </summary>
+   [Theory]
+   [InlineData("\n")]
+   [InlineData("\r\n")]
+   public async Task RenamesOrMovesAFile_OfAProjectThatListsItsFiles_KeepsTheProjectFilesLineEndings(string newLine)
+   {
+      var projectText = ProjectText(OneFramework + ListsFiles, """<Compile Include="Two.cs" />""").TrimEnd().Replace("\n", newLine, StringComparison.Ordinal);
+      await LoadAsync(projectText, ("App/Two.cs", RenamedText));
+
+      await RenameAsync(TwoPath, preview: false);
+
+      Assert.Equal(
+         [("App/App.csproj", projectText.Replace("Two.cs", "Other.cs", StringComparison.Ordinal)), ("App/Other.cs", RenamedText)],
+         FilesOnDisk());
+      await AssertSameAsAfterReloadAsync();
+   }
+
+   /// <summary>
    /// MSBuild saves a project file in its own format, with other white space and a byte order mark.
    /// </summary>
    [Fact]
