@@ -67,6 +67,14 @@ internal static class DiagnosticMerge
             byKey.Add(key, entry);
             merged.Add(entry);
          }
+         else if (string.CompareOrdinal(lineSpan.Path, entry.Diagnostic.Location.GetLineSpan().Path) < 0)
+         {
+            // Spellings that differ in case merge where the platform ignores case; the ordinal-least one is shown.
+            var index = merged.IndexOf(entry);
+            entry = entry with { Diagnostic = diagnostic };
+            byKey[key] = entry;
+            merged[index] = entry;
+         }
 
          entry.Projects.Add(project.Id);
       }

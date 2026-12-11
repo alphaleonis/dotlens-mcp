@@ -374,17 +374,21 @@ internal sealed class DocumentChangePlan
       /// <remarks>
       /// The workspace reformats a project file that it saves, which it does for an added file or a changed reference.
       /// When the duplicate items are its only edits, the planned items are taken out of the bytes before that save.
-      /// Otherwise the saved text gets the original's line endings back, since the workspace writes the platform's.
+      /// Otherwise, when the workspace saved the file, the text gets the original's line endings back, since the workspace
+      /// writes the platform's.
       /// </remarks>
       /// <param name="bytesBeforeWorkspace">The project file's bytes before the workspace applied the change.</param>
       public void Write(byte[] bytesBeforeWorkspace)
       {
          var currentBytes = File.ReadAllBytes(ProjectPath);
+         var workspaceSaved = DuplicateFiles.Count > 0 || ListedOnceFiles.Count > 0 || HasReferenceChanges;
          var undoesWorkspaceSave = DuplicateFiles.Count > 0 && ListedOnceFiles.Count == 0 && !HasReferenceChanges;
          var items = ProjectFileCompileItems.Parse(ProjectPath, undoesWorkspaceSave ? bytesBeforeWorkspace : currentBytes);
          var text = undoesWorkspaceSave
             ? items.TextWithout(RemovedFiles)
-            : Original.WithLineEndingsOfThis(items.TextWithout([.. RemovedFiles, .. DuplicateFiles], ListedOnceFiles));
+            : items.TextWithout([.. RemovedFiles, .. DuplicateFiles], ListedOnceFiles);
+         if (workspaceSaved && !undoesWorkspaceSave)
+            text = Original.WithLineEndingsOfThis(text);
          var bytes = items.Encode(text);
          if (!bytes.AsSpan().SequenceEqual(currentBytes))
             File.WriteAllBytes(ProjectPath, bytes);

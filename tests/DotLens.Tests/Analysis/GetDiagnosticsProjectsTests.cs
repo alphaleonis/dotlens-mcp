@@ -1,5 +1,6 @@
 using DotLens.Infrastructure;
 using DotLens.Tools.Analysis;
+using DotLens.Tools.Shared;
 using FakeItEasy;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -149,6 +150,32 @@ public class GetDiagnosticsProjectsTests
          expected,
          result.Data.Diagnostics.Select(d => (d.Id, Path.GetFileName(d.Location.FilePath))).OrderBy(d => d.Item2, StringComparer.Ordinal));
       Assert.Equal(expected.Length, result.Data.ErrorCount);
+   }
+
+   [Theory]
+   [InlineData(false)]
+   [InlineData(true)]
+   public async Task Merge_SameErrorInFilesDifferingInCase_KeepsTheOrdinalLeastSpellingInEitherOrder(bool reversed)
+   {
+      var (workspace, _) = CreateWorkspaceWithCaseVariants("class A { int M() => x; }", "class B { int M() => x; }");
+      var solution = workspace.EnsureSolutionLoaded();
+      var project = Assert.Single(solution.Projects);
+      var compilation = await project.GetCompilationAsync(CT) ?? throw new InvalidOperationException("The project compiles");
+      var reported = compilation.GetDiagnostics(CT)
+         .Where(diagnostic => diagnostic.Id == "CS0103")
+         .OrderBy(diagnostic => diagnostic.Location.GetLineSpan().Path, StringComparer.Ordinal)
+         .Select(diagnostic => new ReportedDiagnostic(diagnostic, project))
+         .ToList();
+      Assert.Equal(2, reported.Count);
+      if (reversed)
+         reported.Reverse();
+
+      var merged = DiagnosticMerge.Merge(solution, reported, [project.Id]);
+
+      var expected = PathUtils.PathComparison == StringComparison.Ordinal ? new[] { "Foo.cs", "foo.cs" } : ["Foo.cs"];
+      Assert.Equal(
+         expected,
+         merged.Select(entry => Path.GetFileName(entry.Diagnostic.Location.GetLineSpan().Path)).Order(StringComparer.Ordinal));
    }
 
    [Theory]
