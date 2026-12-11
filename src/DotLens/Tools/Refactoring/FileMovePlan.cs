@@ -139,9 +139,12 @@ internal sealed class FileMovePlan
    /// It also refuses a rename or move that would change which target frameworks compile the file. That check needs
    /// MSBuild's evaluation of the project, which the workspace runs as it applies the change.
    /// </remarks>
-   /// <returns>The result of <see cref="IWorkspace.ApplyChanges(Solution, CancellationToken)"/>.</returns>
+   /// <returns>
+   /// The result of
+   /// <see cref="IWorkspace.ApplyChanges(Solution, Action{IReadOnlyDictionary{DocumentId, List{ProjectId}}}, CancellationToken)"/>.
+   /// </returns>
    /// <exception cref="ToolException">
-   /// A rename or move is refused, which writes nothing, or <see cref="IWorkspace.ApplyChanges(Solution, CancellationToken)"/> failed.
+   /// A rename or move is refused, which writes nothing, or the workspace failed to apply the change.
    /// </exception>
    public bool ApplyTo(IWorkspace workspace, CancellationToken cancellationToken)
    {
